@@ -38,15 +38,22 @@ class Regeln:
     """Schwellen für die Markierungen. Bewusst einfach und sichtbar."""
 
     nach_lueften_min: float = 30.0  # nach Fenster zu: Luft kalt, Wände warm (bleibt im Fit)
-    lueften_vermutet_abfall: float = 0.4  # K ...
-    lueften_vermutet_fenster_min: int = 10  # ... in so vielen Minuten, ohne Heizen
+    # Lüften vermutet: Abfall ohne Heizen in `lueften_fenster_min` Minuten, entweder
+    lueften_fenster_min: int = 10
+    lueften_abfall_stark: float = 0.6  # K (angezeigt; real etwa ≥ 0,4 K wegen 0,2-K-Raster)
+    # ... oder ab 0,4 K, wenn die Luft danach ohne Heizen wieder steigt (warme Wände)
+    lueften_abfall_mit_erholung: float = 0.4
+    erholung_anstieg: float = 0.2  # K
+    erholung_min: int = 30
     kochen_feuchte_spanne: float = 5.0  # wie Feuchte-Filter im Blueprint (KU)
     # Startwert für die Nachtpause der Hausheizung; das echte Ende (03:35–04:40)
     # und den Anlauf schätzt das Modell selbst.
     hausheizung_pause_von: int = 23
     hausheizung_pause_bis: int = 4
     verlust_referenz: float = 17.0  # °C, wie im Blueprint
-    fuehler_max_alter_min: float = 180.0  # länger ohne Meldung -> nicht in den Fit
+    # Fühler gilt als ausgefallen, wenn das Lebenszeichen (last_seen) länger fehlt.
+    # Normal sind bis ~60 min; Router-Ausfall 01.12. ~5,5 h.
+    lebenszeichen_max_min: float = 90.0
 
 
 @dataclass(frozen=True)
@@ -168,6 +175,37 @@ def abfall_ohne_heizen(
     return (markiert > 0).to_numpy()
 
 
+def abfall_mit_erholung(
+    fuehler: pd.Series,
+    heizt: pd.Series,
+    abfall: float,
+    fenster_min: int,
+    anstieg: float,
+    erholung_min: int,
+) -> np.ndarray:
+    """Abfall ≥ `abfall` in `fenster_min` ohne Heizen, und innerhalb von `erholung_min`
+    danach steigt die Temperatur ohne Heizen wieder um ≥ `anstieg` (typisch nach Lüften:
+    warme Wände heizen die Luft nach; beim nächtlichen Abkühlen passiert das nicht).
+
+    Markiert wird das Zeitfenster des Abfalls.
+    """
+    n = fenster_min + 1
+    f = fuehler.to_numpy(dtype=float)
+    h = heizt.fillna(False).to_numpy(dtype=bool)
+    hoechst = fuehler.rolling(n, min_periods=2).max().to_numpy()
+    heizte = pd.Series(h.astype(float)).rolling(n, min_periods=1).max().to_numpy()
+    kandidaten = np.flatnonzero((hoechst - f >= abfall - 1e-6) & (heizte == 0))
+    markiert = np.zeros(len(f), dtype=bool)
+    for t in kandidaten:
+        ende = min(len(f), t + erholung_min + 1)
+        heiz = np.flatnonzero(h[t:ende])
+        if len(heiz):
+            ende = t + heiz[0]  # nur bis zum ersten Heizen
+        if ende > t + 1 and np.nanmax(f[t + 1 : ende]) >= f[t] + anstieg - 1e-6:
+            markiert[max(0, t - fenster_min) : t + 1] = True
+    return markiert
+
+
 # ---------------------------------------------------------------- Aufbereitung
 
 
@@ -203,6 +241,22 @@ def bereite_raum_auf(
     t_letzte = letzte_aenderung(f, gitter)
     df["fuehler_alter_min"] = ((gitter.to_series() - t_letzte).dt.total_seconds() / 60).round(1)
     df["feuchte"] = mess(f"sensor.temperatursensor_{r}_humidity")
+    # Lebenszeichen: Zustand von last_seen ist der Zeitpunkt der letzten Funkmeldung
+    ls = verlauf(roh, f"sensor.temperatursensor_{r}_last_seen")
+    gesehen = pd.to_datetime(ls.dropna(), errors="coerce", utc=True, format="ISO8601").dropna()
+    if len(gesehen):
+        zeiten = pd.Series(pd.DatetimeIndex(gesehen).tz_convert(TZ), index=gesehen.index)
+        zuletzt = zeiten.reindex(gitter, method="ffill")
+        df["lebenszeichen_alter_min"] = (
+            (gitter.to_series() - zuletzt).dt.total_seconds() / 60
+        ).round(1)
+    else:
+        df["lebenszeichen_alter_min"] = np.nan
+    # vor dem ersten Lebenszeichen (Entität erst ab 28.11.) nur über unavailable urteilen
+    df["fuehler_lebt"] = df["fuehler"].notna() & (
+        df["lebenszeichen_alter_min"].isna()
+        | (df["lebenszeichen_alter_min"] <= regeln.lebenszeichen_max_min)
+    )
 
     # Thermostat
     klima = f"climate.thermostat_{r}"
@@ -220,11 +274,16 @@ def bereite_raum_auf(
     # Fenster (WZ/AZ: kein eigener Kontakt, alle_fenster_offen nur als grober Hinweis)
     df["fenster_offen"] = auf_raster(_bool_text(verlauf(roh, FENSTER[kuerzel]), "on"), gitter)
     df["fenster_offen"] = df["fenster_offen"].astype("boolean")
-    df["nach_lueften"] = nachlauf_maske(gitter, df["fenster_offen"], regeln.nach_lueften_min)
-    df["lueften_vermutet"] = abfall_ohne_heizen(
-        df["fuehler_korr"], df["heizt"],
-        regeln.lueften_vermutet_abfall, regeln.lueften_vermutet_fenster_min,
+    stark = abfall_ohne_heizen(
+        df["fuehler_korr"], df["heizt"], regeln.lueften_abfall_stark, regeln.lueften_fenster_min
     )
+    mit_erholung = abfall_mit_erholung(
+        df["fuehler_korr"], df["heizt"], regeln.lueften_abfall_mit_erholung,
+        regeln.lueften_fenster_min, regeln.erholung_anstieg, regeln.erholung_min,
+    )
+    df["lueften_vermutet"] = stark | mit_erholung
+    gelueftet = df["fenster_offen"].fillna(False) | df["lueften_vermutet"]
+    df["nach_lueften"] = nachlauf_maske(gitter, gelueftet, regeln.nach_lueften_min)
 
     # Umgebung
     df["aussen"] = mess("sensor.aussentemperatur")
@@ -279,8 +338,7 @@ def bereite_raum_auf(
         & ~df["fenster_offen"].fillna(False)
         & ~df["lueften_vermutet"]
         & ~df["kochen"]
-        & df["fuehler"].notna()
-        & (df["fuehler_alter_min"] <= regeln.fuehler_max_alter_min)
+        & df["fuehler_lebt"]
         & df["modus"].notna()
         & df["ventil"].notna()
         & df["heizt"].notna()

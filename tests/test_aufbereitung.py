@@ -138,3 +138,49 @@ def test_raum_aufbereitung(tmp_path: Path) -> None:
     assert df["ausschluss"].iloc[56] and not df["fit_ok"].iloc[56]
     assert abs(df["nachwaerme_erwartet"].iloc[15] - 0.75) < 1e-9
     assert df["fuehler_alter_min"].iloc[40] == 7.0
+
+
+def test_abfall_mit_erholung_nur_nach_lueften() -> None:
+    from heizung_mpc.aufbereitung import abfall_mit_erholung
+
+    g = raster(T0, T0 + pd.Timedelta(minutes=80))
+    heizt = pd.Series(False, index=g)
+    # Lüften: 0,4 K Abfall, danach ohne Heizen wieder +0,2 K
+    lueften = pd.Series(17.0, index=g)
+    lueften.iloc[20:] = 16.8
+    lueften.iloc[25:] = 16.6
+    lueften.iloc[40:] = 16.8
+    m = abfall_mit_erholung(lueften, heizt, 0.4, 10, 0.2, 30)
+    assert m[25] and m[16] and not m[40]
+    # nächtliches Abkühlen: gleicher Abfall, aber keine Erholung
+    nacht = pd.Series(17.0, index=g)
+    nacht.iloc[20:] = 16.8
+    nacht.iloc[25:] = 16.6
+    nacht.iloc[50:] = 16.4
+    assert not abfall_mit_erholung(nacht, heizt, 0.4, 10, 0.2, 30).any()
+    # Erholung nur durch Heizen zählt nicht
+    heizt.iloc[30:] = True
+    assert not abfall_mit_erholung(lueften, heizt, 0.4, 10, 0.2, 30).any()
+
+
+def test_lebenszeichen_statt_fuehleralter() -> None:
+    r = "schlafzimmer"
+    fz = f"sensor.temperatursensor_{r}_temperature"
+    ls = f"sensor.temperatursensor_{r}_last_seen"
+
+    def gesehen(minute: float) -> dict:
+        t = (T0 + pd.Timedelta(minutes=minute)).tz_convert("UTC").isoformat()
+        return _zeile(ls, minute, t)
+
+    roh = pd.DataFrame([
+        _zeile(fz, 0, 17.0),  # danach 5 h keine neue Temperatur: stabil, gültig
+        *[gesehen(m) for m in range(0, 121, 20)],  # Lebenszeichen bis Minute 120
+        gesehen(300),  # dann 180 min Funkstille
+        _zeile(f"climate.thermostat_{r}", 0, "heat", {"hvac_action": "idle", "temperature": 17}),
+        _zeile(f"number.thermostat_{r}_valve_opening_degree", 0, 0),
+    ])
+    g = raster(T0, T0 + pd.Timedelta(minutes=320))
+    df = bereite_raum_auf(roh, "SZ", g, None, [])
+    assert df["fit_ok"].iloc[200 - 90] and df["fuehler_alter_min"].iloc[110] == 110
+    assert not df["fit_ok"].iloc[250]  # > 90 min ohne Lebenszeichen
+    assert df["fit_ok"].iloc[310]
