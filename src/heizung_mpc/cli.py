@@ -47,6 +47,34 @@ def _bericht() -> int:
     return 0
 
 
+def _standort() -> int:
+    from .aufbereitung import KONFIG_ORDNER
+
+    with HaClient(lade_ha_settings()) as ha:
+        c = ha.get("/api/config")
+    KONFIG_ORDNER.mkdir(parents=True, exist_ok=True)
+    datei = KONFIG_ORDNER / "standort.toml"
+    datei.write_text(
+        "# Standort für die Sonnenhöhe (aus HA /api/config). Privat, nicht ins Repo.\n"
+        f"breite = {round(c['latitude'], 3)}\nlaenge = {round(c['longitude'], 3)}\n"
+        f'zeitzone = "{c["time_zone"]}"\n',
+        encoding="utf-8",
+    )
+    print(f"Standort gespeichert: {datei}")
+    return 0
+
+
+def _aufbereiten(mit_plots: bool) -> int:
+    from .aufbereitung import bereite_auf
+
+    bereite_auf()
+    if mit_plots:
+        from .plots import erstelle_plots
+
+        erstelle_plots()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     from .export import ERSTER_TAG
 
@@ -60,6 +88,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--bis", type=date.fromisoformat, default=None)
     p.add_argument("--neu", action="store_true", help="auch vorhandene Tage neu holen")
     unter.add_parser("bericht", help="Plausibilitätsbericht über die Rohdaten")
+    unter.add_parser("standort", help="Standort aus HA nach privat/config/ holen")
+    p = unter.add_parser("aufbereiten", help="1-Minuten-Tabellen je Raum erzeugen")
+    p.add_argument("--ohne-plots", action="store_true")
+    unter.add_parser("plots", help="Übersichtsplots je Raum und Tag")
     args = parser.parse_args(argv)
     if args.befehl == "check":
         return _check()
@@ -67,6 +99,15 @@ def main(argv: list[str] | None = None) -> int:
         return _export(args.von, args.bis, args.neu)
     if args.befehl == "bericht":
         return _bericht()
+    if args.befehl == "standort":
+        return _standort()
+    if args.befehl == "aufbereiten":
+        return _aufbereiten(not args.ohne_plots)
+    if args.befehl == "plots":
+        from .plots import erstelle_plots
+
+        erstelle_plots()
+        return 0
     return 2
 
 

@@ -1,0 +1,5 @@
+# Beispiel. Die echte Datei liegt unter privat/config/standort.toml
+# (wird mit `heizung-mpc standort` aus Home Assistant gelesen).
+breite = 51.477
+laenge = 0.0
+zeitzone = "Europe/London"

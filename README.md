@@ -20,3 +20,15 @@ uv sync
 uv run pytest
 uv run heizung-mpc check   # Verbindungstest: "API running."
 ```
+
+## Daten holen und aufbereiten
+Alle Daten und die lokale Konfiguration liegen unter `privat/` (nicht im Repo).
+
+```powershell
+uv run heizung-mpc export        # Verlauf tageweise nach privat/data/raw/ (nur fehlende Tage)
+uv run heizung-mpc standort      # Standort für die Sonnenhöhe nach privat/config/standort.toml
+uv run heizung-mpc aufbereiten   # 1-Minuten-Tabellen je Raum + Übersichtsplots je Tag
+```
+
+Harte Ausschlüsse (Zeiträume, die nicht in den Modell-Fit dürfen) stehen in
+`privat/config/ausschluesse.toml`; Format siehe `config/ausschluesse.beispiel.toml`.
