@@ -15,7 +15,7 @@ Jeder Schritt endet mit einem Ergebnis, das der Nutzer ansehen kann. Nach jedem 
 - **Ergebnis:** Projekt läuft, öffentliches Repo ohne persönliche Daten, Verbindung zu HA steht.
 
 ## 1. Export
-- Skript, das den Verlauf aller Entitäten aus `privat/reference/ENTITAETEN.md` ab 26.11.2026 tageweise holt und unverändert als Parquet nach `data/raw/<datum>/` schreibt. Erneuter Lauf holt nur fehlende Tage (und den laufenden Tag neu). Die Entitätenliste im Code als Konfiguration ablegen (nur Raum-Entitäten der Heizung, Fenster, Außentemperatur, Wetter, Sonne).
+- Skript, das den Verlauf aller Entitäten aus `privat/reference/ENTITAETEN.md` ab 26.11.2026 tageweise holt und unverändert als Parquet nach `privat/data/raw/<datum>/` schreibt. Erneuter Lauf holt nur fehlende Tage (und den laufenden Tag neu). Die Entitätenliste im Code als Konfiguration ablegen (nur Raum-Entitäten der Heizung, Fenster, Außentemperatur, Wetter, Sonne).
 - Plausibilität: Werte je Entität und Tag, größte Lücken, Einheiten.
 - **Ergebnis:** vollständige Rohdaten, kurzer Bericht (Tabelle: Entität × Tag).
 
@@ -23,7 +23,7 @@ Jeder Schritt endet mit einem Ergebnis, das der Nutzer ansehen kann. Nach jedem 
 - Je Raum eine Tabelle im 1-Minuten-Raster: Fühler (letzter Wert + Zeit seit Meldung), Soll, Ventilöffnung, `hvac_action`, an das Thermostat gesendeter externer Wert, Fenster, Feuchte, Außentemperatur, Sonnenhöhe, Hausheizungspause, Restwärme und erwartete Nachwärme des heutigen Modells.
 - Störungen markieren (Lüften, Kochen, Sonne) statt sie zu löschen; harte Ausschlüsse (CLAUDE.md) in einer Konfigurationsdatei, damit der Nutzer sie sieht und ändern kann.
 - Kalibrierwechsel KU/AZ am 05.12. berücksichtigen.
-- **Ergebnis:** aufbereitete Daten + Übersichtsplot je Raum und Tag (Plots nicht committen).
+- **Ergebnis:** aufbereitete Daten + Übersichtsplot je Raum und Tag, beides unter `privat/data/` (nicht committen).
 
 ## 3. Raummodell schätzen
 - Graues Modell (grey box) mit drei Wärmespeichern je Raum:

@@ -17,11 +17,11 @@ Einweisung für Claude Code. Bitte zu Beginn jeder Sitzung lesen, dazu `PLAN.md`
 1. **Öffentliches Repo – keine persönlichen Daten:** Nichts aus `privat/` in versionierte Dateien, Commit-Nachrichten, Issues, Tests oder Abbildungen übernehmen. Insbesondere nie: HA-Adresse oder Domain, IP-Adressen, Namen von Personen, Wohnort oder Straße, Handy-/Personen-/Tracker-Entitäten (`person.*`, `notify.*`, `device_tracker.*`), Anwesenheits- und Zeitpläne, echte Verlaufsdaten. Raum-Entitäten der Heizung (z. B. `climate.thermostat_wohnzimmer`) sind in Ordnung. Tests mit synthetischen Daten. Vor jedem Push prüfen (siehe `PLAN.md`, Schritt 0).
 2. **Home Assistant nur lesen.** Keine Service-Aufrufe, keine Helfer, Automationen, Blueprints oder Thermostate ändern – bis der Nutzer den Schreibbetrieb ausdrücklich freigibt. Auch dann nur über einen Schalter pro Raum, Standard aus. Achtung: Das Token gehört zu einem Benutzer ohne Admin-Rechte, kann über die API aber trotzdem Dienste aufrufen – die Lese-Regel ist also Disziplin, nicht technisch erzwungen.
 3. Der Blueprint bleibt Rückfallebene. Eine spätere Übernahme braucht einen Wächter (Lebenszeichen des Dienstes); fehlt es, regelt der Blueprint.
-4. **Token:** nur aus `.env` (`HA_URL`, `HA_TOKEN`) laden. Niemals ausgeben, loggen, in Dateien schreiben oder committen. `.env`, `data/` und `privat/` stehen in `.gitignore`.
+4. **Token:** nur aus `.env` (`HA_URL`, `HA_TOKEN`) laden. Niemals ausgeben, loggen, in Dateien schreiben oder committen. `.env` und `privat/` (inkl. `privat/data/`) stehen in `.gitignore`.
 5. Antworten auf Deutsch. Vor größeren Änderungen kurz erklären, was und warum; der Nutzer entscheidet. Fachbegriffe erklären, wenn sie neu sind.
 6. Git: Der Nutzer möchte, dass du das Repo anlegst und pushst. Vor dem Anlegen des GitHub-Repos und vor jedem Push kurz zeigen, was hineingeht.
 7. Virtuelle Umgebung **nicht** im Projektordner anlegen (der liegt in OneDrive, das würde Tausende Dateien synchronisieren), z. B. unter `%USERPROFILE%\.venvs\` bzw. mit `UV_PROJECT_ENVIRONMENT`.
-8. Rohdaten unverändert aufheben (`data/raw/`), alles Weitere reproduzierbar daraus ableiten.
+8. Alle Daten (Rohdaten, aufbereitete Daten, Plots) liegen unter `privat/data/`. Rohdaten unverändert aufheben (`privat/data/raw/`), alles Weitere reproduzierbar daraus ableiten.
 
 ## Physik und Eigenheiten, die das Modell kennen muss
 - **Raumfühler SNZB-02D:** meldet nur bei Änderung, in 0,2-K-Stufen; Lücken bis ~2,7 h ohne Meldung sind normal. Zwischen zwei Meldungen liegt die echte Temperatur grob im Band ±0,1…0,2 K um den letzten Wert → als Band behandeln, nicht als exakten Wert.
