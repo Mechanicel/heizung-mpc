@@ -25,13 +25,17 @@ Einweisung für Claude Code. Bitte zu Beginn jeder Sitzung lesen, dazu `PLAN.md`
 
 ## Physik und Eigenheiten, die das Modell kennen muss
 - **Raumfühler SNZB-02D:** meldet nur bei Änderung, in 0,2-K-Stufen; Lücken bis ~2,7 h ohne Meldung sind normal. Zwischen zwei Meldungen liegt die echte Temperatur grob im Band ±0,1…0,2 K um den letzten Wert → als Band behandeln, nicht als exakten Wert.
-- **Kalibrierung:** KU und AZ hatten bis 05.12.2026 ~17:20 Kalibrierung −0,1 (ungerades Raster x,1/x,3), seitdem 0 (gerades Raster wie WZ/SZ). Beim Zusammenführen berücksichtigen.
+- **Kalibrierung:** KU und AZ hatten vom 01.12. ~13:50 bis 05.12.2026 17:17 Kalibrierung −0,1 (ungerades Raster x,1/x,3), sonst 0 (gerades Raster wie WZ/SZ). Eine Änderung wirkt erst ab der nächsten Fühlermeldung danach (KU 17:23:53).
 - **TRVZB:** bekommt den Raumfühler als externen Wert (`number.thermostat_<raum>_external_temperature_input`) und heizt nur, wenn dieser ≤ Soll − 0,2 ist (Schaltschwelle −0,2), unabhängig von der Ventilöffnung. Ob wirklich geheizt wird, zeigt `hvac_action` (heating/idle) am `climate.thermostat_<raum>`. Ventilöffnung: `number.thermostat_<raum>_valve_opening_degree`. Beim Haltepuls (seit 05.12. 17:42) schickt der Blueprint absichtlich Raum − 0,3 K, damit das Thermostat heizt.
-- **Hausheizung** (Zentralheizung des Hauses, nicht steuerbar, Vorlauftemperatur unbekannt): Nachtpause etwa 23–4 Uhr, warmes Wasser kommt real ~03:35–04:40; morgens langsamer Anlauf (Küche heizte 04./05.12. 95–136 min fast ohne Wirkung).
+- **Thermostat aus:** Bei offenem Fenster stellt der Blueprint `hvac_mode` auf `off`. Das Soll zeigt dann die Frostschutz-Temperatur des TRVZB (7 °C), `hvac_action` kann im Modus off trotzdem noch „heating“ melden → „aus“ über `hvac_mode` erkennen, Heizen nur bei Modus heat werten.
+- `sensor.thermostat_<raum>_local_temperature` spiegelt nur den externen Wert und taugt nicht als Ersatz für die Heizkörpertemperatur.
+- `unavailable`/`unknown` (z. B. Zigbee2MQTT- oder Router-Neustart) sind Lücken: nicht vorwärts füllen, fehlendes Ventil nicht als 0 werten.
+- **Hausheizung** (Zentralheizung des Hauses, nicht steuerbar, Vorlauftemperatur unbekannt): Nachtpause etwa 23–4 Uhr (nur Startwert, im Modell mitschätzen), warmes Wasser kommt real ~03:35–04:40; morgens langsamer Anlauf (Küche heizte 04./05.12. 95–136 min fast ohne Wirkung).
 - **Fremdwärme:** ungedämmte Steigleitungen durch WZ (zwei) und AZ (eine); AZ morgens/abends deutlich. Sonne (WZ), Kochen (KU, Feuchte-Sprung), Personen/Laptops (AZ).
-- **Lüften:** Luft fällt 0,8–1,6 K, Wände bleiben warm, Raum erholt sich in ~20 min um 0,4–1,4 K von selbst. Fenster: WZ/AZ `binary_sensor.alle_fenster_offen`, SZ/KU `binary_sensor.fenstersensor_<raum>_contact`.
+- **Lüften:** Luft fällt 0,8–1,6 K, Wände bleiben warm, Raum erholt sich in ~20 min um 0,4–1,4 K von selbst. Zeit mit offenem Fenster nicht in den Fit (Luftwechsel unbekannt) oder als Eingang mit eigenem Verlustwert; die ~30 min nach dem Schließen im Fit behalten (beste Stelle für die Kopplung Luft ↔ Wände). Fenster: SZ/KU `binary_sensor.fenstersensor_<raum>_contact`. WZ und AZ haben keinen eigenen Kontakt; `binary_sensor.alle_fenster_offen` schaltet nur, wenn SZ, KU und Bad gleichzeitig offen sind → zusätzlich „Lüften vermutet“ aus schnellem Temperaturabfall ohne Heizen.
+- **Sonne:** als Modell-Eingang sin(Sonnenhöhe)·(1 − Bewölkung) mit eigenem Faktor je Raum (HA speichert die Sonnenhöhe nicht im Verlauf → selbst berechnen).
 - **Aus dem Fit herausnehmen** (Daten verfälscht):
-  - WZ 02.12. 11:18–20:16 (Ventilstift klemmte, Heizkörper warm bei Ventil 0), WZ 05.12. 12:18–15:00 (Ventil undicht bis Kalibrierung ~14:05, danach Abkühlen).
+  - WZ 02.12. 11:18–20:16 (Ventilstift klemmte, Heizkörper warm bei Ventil 0; evtl. schon früher – nach dem ersten Fit Residuen 28.11.–02.12. bei Ventil 0 prüfen), WZ 05.12. 12:18–15:00 (Ventil undicht bis Kalibrierung ~14:05, danach Abkühlen).
   - 01.12. 02:49–08:17 Router-/Zigbee-Ausfall (Fühler stumm, Thermostate ohne Sollwerte).
   - Thermostat-Neustarts/Kalibrierungen: 02.12. 14:48–14:57 und 20:10–20:22 (WZ), 03.12. 18:31–18:37 (alle).
   - Zeiten in lokaler Zeit (Europe/Berlin); HA liefert UTC.

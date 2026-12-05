@@ -16,7 +16,8 @@ RAEUME: dict[str, str] = {
     "AZ": "arbeitszimmer",
 }
 
-# Fenster je Raum
+# Fenster je Raum. WZ/AZ haben keinen eigenen Kontakt: alle_fenster_offen schaltet nur,
+# wenn SZ, KU und Bad gleichzeitig offen sind (grober Hinweis, siehe lueften_vermutet).
 FENSTER: dict[str, str] = {
     "WZ": "binary_sensor.alle_fenster_offen",
     "AZ": "binary_sensor.alle_fenster_offen",

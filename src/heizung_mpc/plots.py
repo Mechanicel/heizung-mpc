@@ -25,7 +25,7 @@ NAMEN = {"WZ": "Wohnzimmer", "SZ": "Schlafzimmer", "KU": "Küche", "AZ": "Arbeit
 
 def _flaechen(ax, x: pd.DatetimeIndex, maske: np.ndarray, **kw) -> None:
     """Zusammenhängende True-Bereiche als senkrechte Bänder einfärben."""
-    m = np.asarray(maske, dtype=bool)
+    m = np.asarray(pd.Series(maske).fillna(False), dtype=bool)
     if not m.any():
         return
     d = np.diff(np.r_[0, m.astype(int), 0])
@@ -43,15 +43,20 @@ def plot_tag(df: pd.DataFrame, kuerzel: str, tag: pd.Timestamp, datei: Path) -> 
 
     # Hintergründe (in allen Feldern gleich)
     for ax in (a1, a2, a3):
-        _flaechen(ax, x, df["hausheizung_pause"], color="0.92", label="Hausheizung Pause")
+        _flaechen(ax, x, df["hausheizung_pause_annahme"], color="0.92",
+                  label="Hausheizung Pause (Annahme 23–4)")
         _flaechen(ax, x, df["ausschluss"], color="0.6", alpha=0.35, hatch="//",
                   label="Ausschluss")
-    _flaechen(a1, x, df["stoer_lueften"], color="tab:blue", alpha=0.15, label="Lüften (+30 min)")
-    _flaechen(a1, x, df["fenster"], color="tab:blue", alpha=0.25, label="Fenster offen")
-    _flaechen(a1, x, df["stoer_kochen"], color="tab:olive", alpha=0.25, label="Kochen")
-    _flaechen(a1, x, df["stoer_sonne"], color="gold", alpha=0.25, label="Sonne")
-    _flaechen(a1, x, df["blueprint_pause"], color="tab:red", alpha=0.12,
-              label="Blueprint-Pause (Soll 7 °C)")
+    _flaechen(a1, x, df["fenster_offen"], color="tab:blue", alpha=0.3, label="Fenster offen")
+    _flaechen(a1, x, df["nach_lueften"], color="tab:blue", alpha=0.1,
+              label="nach Lüften 30 min (im Fit)")
+    _flaechen(a1, x, df["lueften_vermutet"], color="tab:cyan", alpha=0.35,
+              label="Lüften vermutet")
+    _flaechen(a1, x, df["kochen"], color="tab:olive", alpha=0.25, label="Kochen")
+    _flaechen(a1, x, df["thermostat_aus"], color="tab:red", alpha=0.12,
+              label="Thermostat aus (Frostschutz 7 °C)")
+    _flaechen(a1, x, ~df["fit_ok"], color="tab:red", alpha=0.7, ymin=0.97, ymax=1.0,
+              label="nicht im Fit")
 
     # 1) Temperaturen
     a1.step(x, df["fuehler_korr"], where="post", color="k", lw=1.6, label="Fühler (korr.)")
@@ -61,10 +66,10 @@ def plot_tag(df: pd.DataFrame, kuerzel: str, tag: pd.Timestamp, datei: Path) -> 
     a1.step(x, df["soll"], where="post", color="tab:red", lw=1.3, label="Soll")
     a1.step(x, df["extern"], where="post", color="tab:orange", lw=0.8, alpha=0.8,
             label="an TRV gesendet")
-    a1.plot(x, df["trv_lokal"], color="tab:brown", lw=0.6, alpha=0.6, label="TRV eigen")
     a1.plot(x, df["fuehler"] + df["nachwaerme_erwartet"], color="tab:purple", lw=0.8, ls="--",
             label="Fühler + Nachwärme (heute)")
-    werte = pd.concat([df["fuehler_korr"], df["soll"].where(~df["blueprint_pause"])]).dropna()
+    soll_an = df["soll"].where(~df["thermostat_aus"].fillna(False))
+    werte = pd.concat([df["fuehler_korr"], soll_an]).dropna()
     if len(werte):
         a1.set_ylim(werte.min() - 0.8, werte.max() + 0.8)
     a1.set_ylabel("°C")
@@ -86,8 +91,9 @@ def plot_tag(df: pd.DataFrame, kuerzel: str, tag: pd.Timestamp, datei: Path) -> 
     a3.grid(alpha=0.3)
     b3 = a3.twinx()
     b3.plot(x, df["feuchte"], color="tab:gray", lw=0.8, label="Feuchte %")
-    b3.plot(x, df["sonnenhoehe"].clip(lower=0), color="goldenrod", lw=0.8, label="Sonnenhöhe °")
-    b3.set_ylabel("% / °")
+    b3.plot(x, df["sonne"] * 100, color="goldenrod", lw=1.0,
+            label="Sonne: sin(Höhe)·(1−Bewölkung) ×100")
+    b3.set_ylabel("%")
     h1, l1 = a3.get_legend_handles_labels()
     h2, l2 = b3.get_legend_handles_labels()
     a3.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=7, ncol=3)

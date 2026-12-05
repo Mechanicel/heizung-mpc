@@ -1,7 +1,12 @@
 """Rohdaten je Raum in ein 1-Minuten-Raster bringen und Störungen markieren.
 
-Jede Spalte zeigt den letzten bekannten Wert zu Beginn der Minute. Nichts wird
-gelöscht: Störungen (Lüften, Kochen, Sonne) und harte Ausschlüsse sind Spalten.
+Grundsätze:
+- Jede Spalte zeigt den letzten bekannten Wert zu Beginn der Minute.
+- Messwerte: `unavailable`/`unknown` sind Lücken (NaN) bis zur nächsten gültigen
+  Meldung. Ein fehlendes Ventil ist NaN, nicht 0. Nur Einstellungen (input_number,
+  Kalibrierung) werden über solche Lücken hinweg weitergeführt.
+- Nichts wird gelöscht. Markierungen sind Spalten; `fit_ok` fasst zusammen, welche
+  Minuten in den Modell-Fit dürfen.
 
 Ergebnis: privat/data/aufbereitet/<KÜRZEL>.parquet
 """
@@ -25,21 +30,23 @@ from .sonne import sonnenhoehe
 
 KONFIG_ORDNER = PROJEKT_ORDNER / "privat" / "config"
 AUFBEREITET_ORDNER = PROJEKT_ORDNER / "privat" / "data" / "aufbereitet"
+UNGUELTIG = ("unavailable", "unknown", "", "None")
 
 
 @dataclass(frozen=True)
 class Regeln:
     """Schwellen für die Markierungen. Bewusst einfach und sichtbar."""
 
-    lueften_nachlauf_min: float = 30.0  # nach Fenster zu: Raum erholt sich ~20 min
+    nach_lueften_min: float = 30.0  # nach Fenster zu: Luft kalt, Wände warm (bleibt im Fit)
+    lueften_vermutet_abfall: float = 0.4  # K ...
+    lueften_vermutet_fenster_min: int = 10  # ... in so vielen Minuten, ohne Heizen
     kochen_feuchte_spanne: float = 5.0  # wie Feuchte-Filter im Blueprint (KU)
-    sonne_min_hoehe: float = 5.0  # Grad
-    sonne_max_bewoelkung: float = 60.0  # Prozent
-    sonne_raeume: tuple[str, ...] = ("WZ",)
-    hausheizung_pause_von: int = 23  # Uhr (lokal)
+    # Startwert für die Nachtpause der Hausheizung; das echte Ende (03:35–04:40)
+    # und den Anlauf schätzt das Modell selbst.
+    hausheizung_pause_von: int = 23
     hausheizung_pause_bis: int = 4
     verlust_referenz: float = 17.0  # °C, wie im Blueprint
-    blueprint_pause_unter: float = 10.0  # Soll darunter = Lüft-Pause des Blueprints
+    fuehler_max_alter_min: float = 180.0  # länger ohne Meldung -> nicht in den Fit
 
 
 @dataclass(frozen=True)
@@ -86,31 +93,40 @@ def raster(start: pd.Timestamp, ende: pd.Timestamp) -> pd.DatetimeIndex:
     ).tz_convert(TZ)
 
 
-def _verlauf(roh: pd.DataFrame, entity_id: str, attribut: str | None = None) -> pd.Series:
-    """Zeitreihe einer Entität (Index: Zeit, sortiert, eindeutig; letzter Wert gewinnt)."""
+def verlauf(roh: pd.DataFrame, entity_id: str, attribut: str | None = None) -> pd.Series:
+    """Zeitreihe einer Entität (Index: Zeit, sortiert, eindeutig; letzter Wert gewinnt).
+
+    Ungültige Zustände (`unavailable`, `unknown`) werden zu None – auch bei Attributen.
+    """
     d = roh[roh["entity_id"] == entity_id]
+    ungueltig = d["state"].isin(UNGUELTIG).to_numpy()
     if attribut is None:
-        werte = d["state"]
+        werte = d["state"].astype(object).to_numpy()
     else:
         werte = d["attributes"].map(
             lambda a: json.loads(a).get(attribut) if isinstance(a, str) else None
-        )
-    s = pd.Series(werte.to_numpy(), index=d["zeit"].to_numpy())
-    s.index = pd.DatetimeIndex(s.index).tz_convert(TZ) if len(s) else pd.DatetimeIndex([], tz=TZ)
+        ).to_numpy()
+    werte = np.where(ungueltig, None, werte)
+    idx = pd.DatetimeIndex(d["zeit"]).tz_convert(TZ) if len(d) else pd.DatetimeIndex([], tz=TZ)
+    s = pd.Series(werte, index=idx, dtype=object)
     s = s[~s.index.duplicated(keep="last")].sort_index()
     return s
 
 
-def _zahl(s: pd.Series) -> pd.Series:
+def zahl(s: pd.Series) -> pd.Series:
     return pd.to_numeric(s, errors="coerce")
 
 
-def auf_raster(s: pd.Series, gitter: pd.DatetimeIndex, nur_gueltige: bool = True) -> pd.Series:
-    """Letzter Wert zu jedem Rasterpunkt. `nur_gueltige`: NaN/unavailable überspringen."""
-    if nur_gueltige:
+def auf_raster(s: pd.Series, gitter: pd.DatetimeIndex, luecken: bool = True) -> pd.Series:
+    """Letzter Wert zu jedem Rasterpunkt.
+
+    luecken=True: ein ungültiger Wert (NaN/None) gilt bis zur nächsten Meldung (Messwerte).
+    luecken=False: ungültige Werte überspringen (Einstellungen).
+    """
+    if not luecken:
         s = s.dropna()
     if s.empty:
-        return pd.Series(np.nan, index=gitter)
+        return pd.Series(np.nan, index=gitter, dtype=object if s.dtype == object else float)
     return s.reindex(gitter, method="ffill")
 
 
@@ -122,17 +138,34 @@ def letzte_aenderung(s: pd.Series, gitter: pd.DatetimeIndex) -> pd.Series:
     return zeiten.reindex(gitter, method="ffill")
 
 
-def _bool(s: pd.Series, wahr: str = "on") -> pd.Series:
-    return s.map(lambda v: np.nan if v in (None, "unavailable", "unknown") else v == wahr)
+def _bool_text(s: pd.Series, wahr: str) -> pd.Series:
+    """Text -> nullable bool (None bleibt <NA>)."""
+    return s.map(lambda v: pd.NA if v is None or pd.isna(v) else v == wahr).astype("boolean")
 
 
-def zeitraeume_maske(gitter: pd.DatetimeIndex, an: pd.Series, nachlauf_min: float) -> np.ndarray:
-    """True, solange `an` gilt, und noch `nachlauf_min` Minuten danach."""
-    an = an.fillna(False).astype(bool)
-    zuletzt_an = pd.Series(np.where(an, gitter, pd.NaT), index=gitter, dtype=f"datetime64[ns, {TZ}]")
-    zuletzt_an = zuletzt_an.ffill()
-    abstand = (gitter.to_series() - zuletzt_an).dt.total_seconds() / 60
-    return (abstand <= nachlauf_min).fillna(False).to_numpy()
+def nachlauf_maske(gitter: pd.DatetimeIndex, an: pd.Series, minuten: float) -> np.ndarray:
+    """True in den `minuten` nach dem Ende einer True-Phase (nicht während der Phase)."""
+    an = an.fillna(False).astype(bool).to_numpy()
+    zeit = pd.Series(gitter, index=gitter)
+    zuletzt_an = zeit.where(an).ffill()
+    abstand = (zeit - zuletzt_an).dt.total_seconds() / 60
+    return ((abstand > 0) & (abstand <= minuten)).fillna(False).to_numpy() & ~an
+
+
+def abfall_ohne_heizen(
+    fuehler: pd.Series, heizt: pd.Series, abfall: float, fenster_min: int
+) -> np.ndarray:
+    """Raum fällt in `fenster_min` Minuten um ≥ `abfall` K, ohne dass geheizt wurde.
+
+    Markiert wird das ganze Zeitfenster, in dem der Abfall passiert.
+    """
+    n = fenster_min + 1
+    hoechst = fuehler.rolling(n, min_periods=2).max()
+    heizte = heizt.fillna(False).astype(float).rolling(n, min_periods=1).max()
+    ende = ((hoechst - fuehler) >= abfall - 1e-6) & (heizte == 0)
+    # rückwärts ausdehnen: Minute t markiert, wenn ein Fensterende in [t, t+fenster_min] liegt
+    markiert = ende[::-1].astype(float).rolling(n, min_periods=1).max()[::-1]
+    return (markiert > 0).to_numpy()
 
 
 # ---------------------------------------------------------------- Aufbereitung
@@ -144,60 +177,77 @@ def bereite_raum_auf(
     gitter: pd.DatetimeIndex,
     standort: tuple[float, float] | None,
     ausschluesse: list[Ausschluss],
-    regeln: Regeln = Regeln(),
+    regeln: Regeln | None = None,
 ) -> pd.DataFrame:
+    regeln = regeln or Regeln()
     r = RAEUME[kuerzel]
     df = pd.DataFrame(index=gitter)
     df.index.name = "zeit"
 
-    def num(eid: str, attribut: str | None = None) -> pd.Series:
-        return auf_raster(_zahl(_verlauf(roh, eid, attribut)), gitter)
+    def mess(eid: str, attribut: str | None = None) -> pd.Series:
+        return auf_raster(zahl(verlauf(roh, eid, attribut)), gitter)
 
-    # Raumfühler
-    f_roh = _verlauf(roh, f"sensor.temperatursensor_{r}_temperature")
-    f = _zahl(f_roh)
+    def einst(eid: str) -> pd.Series:
+        return auf_raster(zahl(verlauf(roh, eid)), gitter, luecken=False)
+
+    # Raumfühler; Kalibrierung wirkt erst ab der nächsten Meldung nach der Änderung
+    f = zahl(verlauf(roh, f"sensor.temperatursensor_{r}_temperature"))
+    kal = zahl(verlauf(roh, f"number.temperatursensor_{r}_temperature_calibration")).dropna()
+    kal_bei_meldung = (
+        kal.reindex(f.index, method="ffill").fillna(0.0) if len(kal) else pd.Series(0.0, f.index)
+    )
     df["fuehler"] = auf_raster(f, gitter)
-    df["kalibrierung"] = num(f"number.temperatursensor_{r}_temperature_calibration").fillna(0.0)
-    # gemeldet = roh + Kalibrierung  ->  einheitliches Raster: gemeldet - Kalibrierung
+    df["kalibrierung"] = auf_raster(kal_bei_meldung.where(f.notna()), gitter, luecken=False)
+    df["kalibrierung"] = df["kalibrierung"].fillna(0.0)
     df["fuehler_korr"] = (df["fuehler"] - df["kalibrierung"]).round(2)
     t_letzte = letzte_aenderung(f, gitter)
     df["fuehler_alter_min"] = ((gitter.to_series() - t_letzte).dt.total_seconds() / 60).round(1)
-    verfuegbar = ~f_roh.isin(["unavailable", "unknown"])
-    df["fuehler_verfuegbar"] = auf_raster(verfuegbar, gitter, False).fillna(False).astype(bool)
-    df["feuchte"] = num(f"sensor.temperatursensor_{r}_humidity")
+    df["feuchte"] = mess(f"sensor.temperatursensor_{r}_humidity")
 
     # Thermostat
     klima = f"climate.thermostat_{r}"
-    modus = _verlauf(roh, klima)
-    df["modus"] = auf_raster(modus, gitter, nur_gueltige=False).astype("string")
-    df["thermostat_verfuegbar"] = ~df["modus"].isin(["unavailable", "unknown"]).fillna(False)
-    df["soll"] = num(klima, "temperature")
-    aktion = _verlauf(roh, klima, "hvac_action")
-    df["hvac_action"] = auf_raster(aktion, gitter, nur_gueltige=False).astype("string")
-    df["heizt"] = (df["hvac_action"] == "heating").fillna(False).astype(bool)
-    df["ventil"] = num(f"number.thermostat_{r}_valve_opening_degree")
-    df["extern"] = num(f"number.thermostat_{r}_external_temperature_input")
-    df["trv_lokal"] = num(f"sensor.thermostat_{r}_local_temperature")
+    df["modus"] = auf_raster(verlauf(roh, klima), gitter).astype("string")
+    df["thermostat_aus"] = (df["modus"] == "off").astype("boolean")
+    df["soll"] = mess(klima, "temperature")
+    df["hvac_action"] = auf_raster(verlauf(roh, klima, "hvac_action"), gitter).astype("string")
+    # Im Modus off meldet das TRVZB teils weiter hvac_action=heating -> nur bei heat werten
+    df["heizt"] = ((df["hvac_action"] == "heating") & (df["modus"] == "heat")).astype("boolean")
+    df["ventil"] = mess(f"number.thermostat_{r}_valve_opening_degree")
+    df["extern"] = mess(f"number.thermostat_{r}_external_temperature_input")
+    # spiegelt nur den externen Wert, kein Ersatz für die Heizkörpertemperatur
+    df["trv_lokal"] = mess(f"sensor.thermostat_{r}_local_temperature")
+
+    # Fenster (WZ/AZ: kein eigener Kontakt, alle_fenster_offen nur als grober Hinweis)
+    df["fenster_offen"] = auf_raster(_bool_text(verlauf(roh, FENSTER[kuerzel]), "on"), gitter)
+    df["fenster_offen"] = df["fenster_offen"].astype("boolean")
+    df["nach_lueften"] = nachlauf_maske(gitter, df["fenster_offen"], regeln.nach_lueften_min)
+    df["lueften_vermutet"] = abfall_ohne_heizen(
+        df["fuehler_korr"], df["heizt"],
+        regeln.lueften_vermutet_abfall, regeln.lueften_vermutet_fenster_min,
+    )
 
     # Umgebung
-    df["fenster"] = auf_raster(_bool(_verlauf(roh, FENSTER[kuerzel])), gitter).fillna(False)
-    df["fenster"] = df["fenster"].astype(bool)
-    df["aussen"] = num("sensor.aussentemperatur")
-    df["bewoelkung"] = num("weather.forecast_home", "cloud_coverage")
+    df["aussen"] = mess("sensor.aussentemperatur")
+    df["bewoelkung"] = mess("weather.forecast_home", "cloud_coverage")
     if standort is not None:
         df["sonnenhoehe"] = sonnenhoehe(gitter, *standort).round(2)
     else:
         df["sonnenhoehe"] = np.nan
+    # Modell-Eingang Sonne: sin(Höhe) (Einstrahlung auf horizontale Fläche) × (1 − Bewölkung)
+    df["sonne"] = (
+        np.clip(np.sin(np.radians(df["sonnenhoehe"])), 0, None)
+        * (1 - df["bewoelkung"] / 100)
+    ).round(4)
     stunde = gitter.hour
-    df["hausheizung_pause"] = (stunde >= regeln.hausheizung_pause_von) | (
+    df["hausheizung_pause_annahme"] = (stunde >= regeln.hausheizung_pause_von) | (
         stunde < regeln.hausheizung_pause_bis
     )
 
     # heutiges Modell (Blueprint)
-    df["restwaerme"] = num(f"input_number.{r}_heizkorper_restwarme")
-    df["nachheiz_faktor"] = num(f"input_number.{r}_nachheiz_faktor")
+    df["restwaerme"] = einst(f"input_number.{r}_heizkorper_restwarme")
+    df["nachheiz_faktor"] = einst(f"input_number.{r}_nachheiz_faktor")
     if kuerzel in MIT_VERLUST_KORREKTUR:
-        df["verlust_korrektur"] = num(f"input_number.{r}_verlust_korrektur").fillna(0.0)
+        df["verlust_korrektur"] = einst(f"input_number.{r}_verlust_korrektur").fillna(0.0)
     else:
         df["verlust_korrektur"] = 0.0
     df["nachwaerme_erwartet"] = (
@@ -205,23 +255,12 @@ def bereite_raum_auf(
         - df["verlust_korrektur"] * (df["fuehler"] - regeln.verlust_referenz)
     ).round(3)
 
-    # Lüft-Pause des Blueprints: Soll wird auf Frostschutz (7 °C) gesetzt
-    df["blueprint_pause"] = (df["soll"] < regeln.blueprint_pause_unter).to_numpy()
-
-    # Störungen markieren
-    df["stoer_lueften"] = zeitraeume_maske(gitter, df["fenster"], regeln.lueften_nachlauf_min)
+    # Kochen (KU)
     if kuerzel == "KU":
-        df["feuchte_spanne"] = num("sensor.kuche_feuchte_spanne_90_min")
-        df["stoer_kochen"] = (df["feuchte_spanne"] > regeln.kochen_feuchte_spanne).to_numpy()
+        df["feuchte_spanne"] = mess("sensor.kuche_feuchte_spanne_90_min")
+        df["kochen"] = (df["feuchte_spanne"] > regeln.kochen_feuchte_spanne).to_numpy()
     else:
-        df["stoer_kochen"] = False
-    if kuerzel in regeln.sonne_raeume:
-        df["stoer_sonne"] = (
-            (df["sonnenhoehe"] > regeln.sonne_min_hoehe)
-            & (df["bewoelkung"].fillna(100) < regeln.sonne_max_bewoelkung)
-        ).to_numpy()
-    else:
-        df["stoer_sonne"] = False
+        df["kochen"] = False
 
     # harte Ausschlüsse
     df["ausschluss"] = False
@@ -233,6 +272,19 @@ def bereite_raum_auf(
         df.loc[m, "ausschluss"] = True
         alt = df.loc[m, "ausschluss_grund"]
         df.loc[m, "ausschluss_grund"] = alt.where(alt.isna(), alt + "; " + a.grund).fillna(a.grund)
+
+    # Was darf in den Fit?
+    df["fit_ok"] = (
+        ~df["ausschluss"]
+        & ~df["fenster_offen"].fillna(False)
+        & ~df["lueften_vermutet"]
+        & ~df["kochen"]
+        & df["fuehler"].notna()
+        & (df["fuehler_alter_min"] <= regeln.fuehler_max_alter_min)
+        & df["modus"].notna()
+        & df["ventil"].notna()
+        & df["heizt"].notna()
+    ).astype(bool)
     return df
 
 
@@ -262,9 +314,12 @@ def bereite_auf(ausgabe=print) -> dict[str, pd.DataFrame]:
         df = bereite_raum_auf(roh, k, gitter, standort, ausschluesse)
         df.to_parquet(AUFBEREITET_ORDNER / f"{k}.parquet")
         erg[k] = df
+        mit_daten = df["fuehler"].notna()
         ausgabe(
-            f"{k}: {len(df)} Minuten, Fühler vorhanden {df['fuehler'].notna().mean():.0%}, "
-            f"heizt {df['heizt'].mean():.0%}, Lüften {df['stoer_lueften'].mean():.1%}, "
-            f"Ausschluss {df['ausschluss'].mean():.1%}"
+            f"{k}: {mit_daten.sum()} Minuten mit Fühler, davon im Fit {df['fit_ok'].sum()} "
+            f"({df['fit_ok'].sum() / mit_daten.sum():.0%}); Ausschluss "
+            f"{(df['ausschluss'] & mit_daten).mean() / mit_daten.mean():.1%}, Fenster offen "
+            f"{df['fenster_offen'].fillna(False).mean():.1%}, Lüften vermutet "
+            f"{df['lueften_vermutet'].mean():.1%}, Kochen {df['kochen'].mean():.1%}"
         )
     return erg
