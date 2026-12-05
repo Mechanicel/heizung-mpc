@@ -6,6 +6,8 @@ Bewusst nur GET: Dieses Modul ruft keine Dienste auf und ändert nichts in HA
 
 from __future__ import annotations
 
+from typing import Self
+
 import httpx
 
 from .settings import HaSettings
@@ -19,7 +21,7 @@ class HaClient:
             timeout=timeout,
         )
 
-    def __enter__(self) -> HaClient:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> None:

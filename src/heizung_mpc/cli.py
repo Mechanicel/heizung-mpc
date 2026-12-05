@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import date
 
 import httpx
 
@@ -26,13 +27,46 @@ def _check() -> int:
     return 0 if meldung == "API running." else 1
 
 
+def _export(von: date, bis: date | None, neu: bool) -> int:
+    from .export import exportiere, hole_aktuelle_zustaende
+
+    with HaClient(lade_ha_settings()) as ha:
+        exportiere(ha, von=von, bis=bis, neu=neu)
+        hole_aktuelle_zustaende(ha)
+    return _bericht()
+
+
+def _bericht() -> int:
+    from .bericht import erstelle_bericht
+    from .export import RAW_ORDNER
+
+    text = erstelle_bericht()
+    datei = RAW_ORDNER.parent / "bericht_export.md"
+    datei.write_text(text, encoding="utf-8")
+    print(f"Bericht: {datei}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    from .export import ERSTER_TAG
+
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")  # Umlaute in der Windows-Konsole
     parser = argparse.ArgumentParser(prog="heizung-mpc")
     unter = parser.add_subparsers(dest="befehl", required=True)
     unter.add_parser("check", help="Verbindung zu Home Assistant testen")
+    p = unter.add_parser("export", help="Verlauf tageweise nach privat/data/raw/ holen")
+    p.add_argument("--von", type=date.fromisoformat, default=ERSTER_TAG)
+    p.add_argument("--bis", type=date.fromisoformat, default=None)
+    p.add_argument("--neu", action="store_true", help="auch vorhandene Tage neu holen")
+    unter.add_parser("bericht", help="Plausibilitätsbericht über die Rohdaten")
     args = parser.parse_args(argv)
     if args.befehl == "check":
         return _check()
+    if args.befehl == "export":
+        return _export(args.von, args.bis, args.neu)
+    if args.befehl == "bericht":
+        return _bericht()
     return 2
 
 
