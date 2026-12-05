@@ -1,0 +1,27 @@
+# Geheimnisse
+.env
+
+# Persönliches (lokaler Kontext, Notizen, HA-Konfiguration)
+privat/
+
+# Daten (groß, privat; werden aus HA neu geholt)
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# IDE
+.idea/
+
+# Lokale Claude-Code-Einstellungen
+.claude/settings.local.json
+CLAUDE.local.md

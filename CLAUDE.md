@@ -1,0 +1,51 @@
+# Heizungs-MPC
+
+Einweisung für Claude Code. Bitte zu Beginn jeder Sitzung lesen, dazu `PLAN.md`.
+
+**Dieses Repo ist öffentlich.** Persönlicher Kontext (Adresse der HA-Instanz, Netz, Wohnung, Personen, Notizen, heutiger Regler) liegt im lokalen Ordner `privat/`, der nicht ins Repo kommt:
+
+@privat/KONTEXT.md
+
+## Worum es geht
+- Der Nutzer (Informatiker, Softwareentwickler) hat in seiner Mietwohnung vier geregelte Räume: Wohnzimmer (WZ), Schlafzimmer (SZ), Küche (KU), Arbeitszimmer (AZ).
+- Hardware: SONOFF TRVZB (Heizkörperthermostate) und SONOFF SNZB-02D (Raumfühler) über Zigbee2MQTT in Home Assistant (HA).
+- Heute regelt ein selbst gebauter HA-Blueprint „Raumheizung (TRVZB)“: PI-Regler, Restwärme-Modell des Heizkörpers, mehrere Lernverfahren, vorausschauender Haltepuls. Er läuft und bleibt in Betrieb.
+- **Ziel dieses Projekts:** ein physikalisches Raummodell aus den HA-Daten schätzen und prüfen, ob es den Raumfühler besser vorhersagt als das heutige Modell. Wenn ja: ein MPC-Dienst in Python, erst im Schattenbetrieb, dann Übernahme Raum für Raum (zuerst WZ), mit dem Blueprint als Rückfallebene. Mit Oberfläche (Kurven, Parameter, Vorhersage-Test, später Live-Ansicht).
+- **Ziele des Nutzers für die Regelung:** kein Überschwingen („lieber etwas drunter“), Halteziel = Soll, glatte Kurven in allen Räumen, wenige Ventilbewegungen. Er will jede Änderung verstehen.
+
+## Feste Regeln
+1. **Öffentliches Repo – keine persönlichen Daten:** Nichts aus `privat/` in versionierte Dateien, Commit-Nachrichten, Issues, Tests oder Abbildungen übernehmen. Insbesondere nie: HA-Adresse oder Domain, IP-Adressen, Namen von Personen, Wohnort oder Straße, Handy-/Personen-/Tracker-Entitäten (`person.*`, `notify.*`, `device_tracker.*`), Anwesenheits- und Zeitpläne, echte Verlaufsdaten. Raum-Entitäten der Heizung (z. B. `climate.thermostat_wohnzimmer`) sind in Ordnung. Tests mit synthetischen Daten. Vor jedem Push prüfen (siehe `PLAN.md`, Schritt 0).
+2. **Home Assistant nur lesen.** Keine Service-Aufrufe, keine Helfer, Automationen, Blueprints oder Thermostate ändern – bis der Nutzer den Schreibbetrieb ausdrücklich freigibt. Auch dann nur über einen Schalter pro Raum, Standard aus. Achtung: Das Token gehört zu einem Benutzer ohne Admin-Rechte, kann über die API aber trotzdem Dienste aufrufen – die Lese-Regel ist also Disziplin, nicht technisch erzwungen.
+3. Der Blueprint bleibt Rückfallebene. Eine spätere Übernahme braucht einen Wächter (Lebenszeichen des Dienstes); fehlt es, regelt der Blueprint.
+4. **Token:** nur aus `.env` (`HA_URL`, `HA_TOKEN`) laden. Niemals ausgeben, loggen, in Dateien schreiben oder committen. `.env`, `data/` und `privat/` stehen in `.gitignore`.
+5. Antworten auf Deutsch. Vor größeren Änderungen kurz erklären, was und warum; der Nutzer entscheidet. Fachbegriffe erklären, wenn sie neu sind.
+6. Git: Der Nutzer möchte, dass du das Repo anlegst und pushst. Vor dem Anlegen des GitHub-Repos und vor jedem Push kurz zeigen, was hineingeht.
+7. Virtuelle Umgebung **nicht** im Projektordner anlegen (der liegt in OneDrive, das würde Tausende Dateien synchronisieren), z. B. unter `%USERPROFILE%\.venvs\` bzw. mit `UV_PROJECT_ENVIRONMENT`.
+8. Rohdaten unverändert aufheben (`data/raw/`), alles Weitere reproduzierbar daraus ableiten.
+
+## Physik und Eigenheiten, die das Modell kennen muss
+- **Raumfühler SNZB-02D:** meldet nur bei Änderung, in 0,2-K-Stufen; Lücken bis ~2,7 h ohne Meldung sind normal. Zwischen zwei Meldungen liegt die echte Temperatur grob im Band ±0,1…0,2 K um den letzten Wert → als Band behandeln, nicht als exakten Wert.
+- **Kalibrierung:** KU und AZ hatten bis 05.12.2026 ~17:20 Kalibrierung −0,1 (ungerades Raster x,1/x,3), seitdem 0 (gerades Raster wie WZ/SZ). Beim Zusammenführen berücksichtigen.
+- **TRVZB:** bekommt den Raumfühler als externen Wert (`number.thermostat_<raum>_external_temperature_input`) und heizt nur, wenn dieser ≤ Soll − 0,2 ist (Schaltschwelle −0,2), unabhängig von der Ventilöffnung. Ob wirklich geheizt wird, zeigt `hvac_action` (heating/idle) am `climate.thermostat_<raum>`. Ventilöffnung: `number.thermostat_<raum>_valve_opening_degree`. Beim Haltepuls (seit 05.12. 17:42) schickt der Blueprint absichtlich Raum − 0,3 K, damit das Thermostat heizt.
+- **Hausheizung** (Zentralheizung des Hauses, nicht steuerbar, Vorlauftemperatur unbekannt): Nachtpause etwa 23–4 Uhr, warmes Wasser kommt real ~03:35–04:40; morgens langsamer Anlauf (Küche heizte 04./05.12. 95–136 min fast ohne Wirkung).
+- **Fremdwärme:** ungedämmte Steigleitungen durch WZ (zwei) und AZ (eine); AZ morgens/abends deutlich. Sonne (WZ), Kochen (KU, Feuchte-Sprung), Personen/Laptops (AZ).
+- **Lüften:** Luft fällt 0,8–1,6 K, Wände bleiben warm, Raum erholt sich in ~20 min um 0,4–1,4 K von selbst. Fenster: WZ/AZ `binary_sensor.alle_fenster_offen`, SZ/KU `binary_sensor.fenstersensor_<raum>_contact`.
+- **Aus dem Fit herausnehmen** (Daten verfälscht):
+  - WZ 02.12. 11:18–20:16 (Ventilstift klemmte, Heizkörper warm bei Ventil 0), WZ 05.12. 12:18–15:00 (Ventil undicht bis Kalibrierung ~14:05, danach Abkühlen).
+  - 01.12. 02:49–08:17 Router-/Zigbee-Ausfall (Fühler stumm, Thermostate ohne Sollwerte).
+  - Thermostat-Neustarts/Kalibrierungen: 02.12. 14:48–14:57 und 20:10–20:22 (WZ), 03.12. 18:31–18:37 (alle).
+  - Zeiten in lokaler Zeit (Europe/Berlin); HA liefert UTC.
+- **Bisherige Schätzungen** (Startwerte und Vergleich, Einheiten des heutigen Modells): Ladezeit Heizkörper 1–3 min, Abkühlzeit WZ 15 / SZ 30 / KU 10 / AZ 20 min; Wärmeverlust tagsüber WZ L = 0,309 + 0,078·(T − 17) K/h, SZ L = 0,169 + 0,059·(T − 17) K/h; Reaktionszeit Puls → nächste Fühlerstufe Median 8–10 min; nachts (ohne Hausheizung) kühlen die Räume deutlich schneller ab als tagsüber.
+
+## Das heutige Modell (Vergleichsbasis)
+- **Restwärme** R (0–100 %), eigene HA-Automation, jede Minute: u = Ventilöffnung, wenn `hvac_action` = heating, sonst 0 (zwischen 23 und 4 Uhr immer 0). R += (u − R)·(1 − e^(−1/τ)), τ = Ladezeit, wenn u > R, sonst Abkühlzeit. Steht als `input_number.<raum>_heizkorper_restwarme` im Verlauf.
+- **Erwartete Nachwärme** = k·R/100 − vk·(T − 17) (k = `input_number.<raum>_nachheiz_faktor`, vk = `input_number.<raum>_verlust_korrektur`).
+- **Schätzung** te zwischen Fühlermeldungen, Spitze = te + Nachwärme, Haltepuls bei Fühler = Soll, wenn Spitze − L·10 min < Soll.
+- Der Vorhersage-Test muss das neue Modell gegen dieses Modell antreten lassen (gleiche Zeitpunkte, gleiche Ventilbefehle).
+- Quelltext des Blueprints und die Notizen dazu: `privat/` (siehe `privat/KONTEXT.md`).
+
+## Daten
+- Der HA-Recorder behält den Verlauf 365 Tage → Verlauf ab Inbetriebnahme 26.11.2026 ~18:30 vorhanden, sinnvoll ab 28.11.
+- REST: `GET {HA_URL}/api/history/period/<start>?end_time=<ende>&filter_entity_id=a,b,c` mit `Authorization: Bearer <token>`. Für `climate.*` die Attribute behalten (`hvac_action`, `temperature` = Soll, `current_temperature`); für reine Zahlen `minimal_response&no_attributes`. Tageweise holen.
+- Alternative: WebSocket `history/history_during_period`.
+- Welche Entitäten: `privat/reference/ENTITAETEN.md`. Im Code als Konfiguration ablegen, die nur Raum-Entitäten enthält.
