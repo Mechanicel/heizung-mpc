@@ -1,0 +1,115 @@
+"""Tests des Modellkerns mit synthetischen Daten."""
+
+import numpy as np
+import pandas as pd
+from scipy.linalg import expm as scipy_expm
+
+from heizung_mpc import raummodell as rm
+from heizung_mpc.kalman import diskretisiere, expm
+from heizung_mpc.schaetzung import SIGMA_MELDUNG, SIGMA_STUFE, messungen
+
+
+def test_expm_wie_scipy() -> None:
+    rng = np.random.default_rng(1)
+    for skala in (0.01, 1.0, 5.0):
+        m = rng.normal(size=(6, 6)) * skala
+        assert np.allclose(expm(m), scipy_expm(m), rtol=1e-10, atol=1e-12)
+
+
+def test_diskretisierung_exakt_fuer_konstanten_eingang() -> None:
+    a = np.array([[-2.0, 0.5, 0], [0.1, -0.3, 0.1], [0, 0.01, -0.02]])
+    c = np.array([1.0, 0.2, 0.0])
+    f, g = diskretisiere(a)
+    x0 = np.array([20.0, 18.0, 17.0])
+    # analytisch: x(1) = e^A x0 + A^-1 (e^A − I) c
+    soll = scipy_expm(a) @ x0 + np.linalg.solve(a, (scipy_expm(a) - np.eye(3)) @ c)
+    assert np.allclose(f @ x0 + g @ c, soll, atol=1e-12)
+
+
+def test_hausheizung_pause_und_anlauf() -> None:
+    minuten = np.arange(3 * 1440, dtype=float) % 1440
+    a = rm.hausheizung_verlauf(minuten, 23.0, 4.0, 20.0, 60.0)
+    assert a[12 * 60] > 0.999  # mittags volle Lieferung
+    assert a[1440 + 3 * 60] < 0.01  # nachts aus
+    morgens = a[1440 + 4 * 60 + 60]  # eine Stunde nach Pausenende
+    assert 0.55 < morgens < 0.7  # 1 − e^(−1)
+
+
+def _lauf_args(struktur, w, n):
+    s = rm.STRUKTUREN[struktur]
+    a0, a1, b = rm.matrizen(s, w)
+    return s, a0, a1, b
+
+
+def test_gleichgewicht_ohne_heizen() -> None:
+    """Ohne Heizen, Sonne und Steigleitung läuft alles auf die Außentemperatur."""
+    w = rm.startwerte() | {"k_steig": 0.0, "g_sonne": 0.0, "tau_la": 200.0,
+                           "tau_wa": 500.0, "tau_lw": 20.0, "r_w": 5.0}
+    n = 30000
+    for name in ("L", "LH", "LHW", "LHW+", "LHWr"):
+        s, a0, a1, b = _lauf_args(name, w, n)
+        x0 = np.full(len(s.zustaende), 20.0)
+        traj = rm.simuliere(a0, a1, b, 0.5, np.zeros(n), np.ones(n), np.full(n, 2.0),
+                            np.zeros(n), 0, x0, n - 2)
+        if name == "LHW":  # Wände nur Speicher: Gleichgewicht trotzdem außen
+            assert abs(traj[-1, s.luft] - 2.0) < 0.05
+        else:
+            assert np.allclose(traj[-1], 2.0, atol=1e-2), name
+
+
+def test_l_heizt_mit_p_heiz() -> None:
+    """L-Modell: in der ersten Minute steigt die Luft um ≈ p_heiz·u^γ."""
+    n = 5
+    w = rm.startwerte() | {"k_steig": 0.0, "g_sonne": 0.0, "tau_la": 1e5, "p_heiz": 0.04,
+                           "gamma": 0.5}
+    _s, a0, a1, b = _lauf_args("L", w, n)
+    traj = rm.simuliere(a0, a1, b, 0.5, np.full(n, 0.25), np.ones(n), np.full(n, 18.0),
+                        np.zeros(n), 0, np.full(1, 18.0), 1)
+    assert abs((traj[1, 0] - 18.0) - 0.04 * 0.25**0.5) < 1e-6
+
+
+def test_likelihood_besser_bei_wahren_parametern() -> None:
+    rng = np.random.default_rng(3)
+    n = 3 * 1440
+    minuten = np.arange(n, dtype=float) % 1440
+    w = rm.startwerte() | {"tau_la": 1500.0}
+    a = rm.hausheizung_verlauf(minuten, w["p_start"], w["p_ende"], w["tau_ab"], w["tau_an"])
+    u = np.where((minuten % 120) < 6, 0.3, 0.0)
+    t_aussen = np.full(n, 1.0)
+    sonne = np.zeros(n)
+    s, a0, a1, b = _lauf_args("LH", w, n)
+    traj = rm.simuliere(a0, a1, b, w["gamma"], u, a, t_aussen, sonne, 0, np.full(2, 18.0), n - 1)
+    gemeldet = np.round((traj[:, 1] + rng.normal(0, 0.01, n)) / 0.2) * 0.2
+    y, sig = messungen(pd.Series(gemeldet), pd.Series(np.ones(n, bool)))
+    assert set(np.unique(sig[~np.isnan(sig)])) <= {SIGMA_MELDUNG, SIGMA_STUFE}
+
+    def ll(ww):
+        a0_, a1_, b_ = rm.matrizen(s, ww)
+        return rm.kalman_lauf(a0_, a1_, b_, s.luft, ww["gamma"], u, a, t_aussen, sonne, y, sig,
+                              np.ones(n, bool), np.full(2, 18.0), np.eye(2),
+                              rm.rauschen(s, ww), False)[0]
+
+    gut = ll(w)
+    assert gut > ll(w | {"tau_la": 400.0})
+    assert gut > ll(w | {"tau_lade": 8.0, "tau_hk": 50.0})
+
+
+def test_lr_test() -> None:
+    from heizung_mpc.schaetzung import FitErgebnis, lr_test
+
+    def fe(name, ll, n):
+        return FitErgebnis("WZ", name, {}, [f"p{i}" for i in range(n)], ll, 500, {},
+                           pd.DataFrame(), [], True, 0.0)
+
+    t = lr_test(fe("L", 100.0, 9), fe("LH", 110.0, 12))
+    assert t.df == 3 and abs(t.lr - 20.0) < 1e-12 and t.angenommen
+    assert not lr_test(fe("L", 100.0, 9), fe("LH", 101.0, 12)).angenommen
+
+
+def test_messungen_nur_bei_neuen_werten() -> None:
+    f = pd.Series([17.0] * 70 + [17.2] * 5)
+    ok = pd.Series([True] * 75)
+    y, sig = messungen(f, ok)
+    idx = np.flatnonzero(~np.isnan(y))
+    assert list(idx) == [0, 30, 60, 70]
+    assert sig[70] == SIGMA_MELDUNG and sig[30] == SIGMA_STUFE

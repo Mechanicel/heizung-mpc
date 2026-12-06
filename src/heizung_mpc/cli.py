@@ -75,6 +75,13 @@ def _aufbereiten(mit_plots: bool) -> int:
     return 0
 
 
+def _fit(raeume: list[str], tage: int | None, kerne: int | None) -> int:
+    from .fitlauf import fit_alle
+
+    fit_alle(raeume, tage=tage, kerne=kerne, ausgabe=lambda s: print(s, flush=True))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     from .export import ERSTER_TAG
 
@@ -92,6 +99,12 @@ def main(argv: list[str] | None = None) -> int:
     p = unter.add_parser("aufbereiten", help="1-Minuten-Tabellen je Raum erzeugen")
     p.add_argument("--ohne-plots", action="store_true")
     unter.add_parser("plots", help="Übersichtsplots je Raum und Tag")
+    p = unter.add_parser("fit", help="Raummodell schätzen und bewerten")
+    p.add_argument("--raum", nargs="+", default=["WZ", "SZ", "KU", "AZ"])
+    p.add_argument("--tage", type=int, default=None,
+                   help="nur die letzten n Trainingstage (schneller Entwicklungslauf)")
+    p.add_argument("--kerne", type=int, default=None,
+                   help="Anzahl paralleler Prozesse (Standard: ein Prozess je Raum)")
     args = parser.parse_args(argv)
     if args.befehl == "check":
         return _check()
@@ -103,6 +116,8 @@ def main(argv: list[str] | None = None) -> int:
         return _standort()
     if args.befehl == "aufbereiten":
         return _aufbereiten(not args.ohne_plots)
+    if args.befehl == "fit":
+        return _fit(args.raum, args.tage, args.kerne)
     if args.befehl == "plots":
         from .plots import erstelle_plots
 
