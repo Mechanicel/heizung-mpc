@@ -77,3 +77,50 @@ def test_live_werte() -> None:
     assert w["WZ"]["temperatur"] == 17.4 and w["WZ"]["soll"] == 17.0
     assert w["WZ"]["hvac_action"] == "heating" and w["WZ"]["ventil"] is None
     assert w["SZ"]["temperatur"] is None
+
+
+def test_tagesgang() -> None:
+    f = abfragen.tagesgang({"a_c1": 0.2, "a_s1": 0.0, "a_c2": 0.0, "a_s2": 0.0})
+    assert f.loc[0.0] == pytest.approx(1.2) and f.loc[12.0] == pytest.approx(0.8)
+    assert (abfragen.tagesgang({}) == 1.0).all()  # ohne Tagesgang konstant
+
+
+def test_verlauf_figur_ohne_new_text() -> None:
+    pytest.importorskip("plotly")
+    from heizung_mpc.ui.abbildungen import verlauf_figur
+
+    zeilen = [{"raum": r, "zeitraum": t, "situation": s, "n": 20, "Modell ±0,2": 0.7,
+               "bleibt ±0,2": 0.5, "Blueprint ±0,2": 0.4}
+              for r in ("WZ", "alle") for t in ("2030-01-02", "2030-01-03")
+              for s in ("ruhig", "Änderung")]
+    fig = verlauf_figur(pd.DataFrame(zeilen))
+    texte = [a.text for a in fig.layout.annotations]
+    assert "new text" not in texte and texte.count("Ziel 80 %") == 1
+    assert {"Wohnzimmer", "alle Räume"} <= {t.name for t in fig.data}
+
+
+@pytest.mark.db
+def test_bewertung_aus_der_datenbank(test_engine) -> None:
+    from sqlalchemy import text
+
+    with test_engine.begin() as c:
+        mid = c.execute(text(
+            "INSERT INTO modelle (raum, stufe, struktur, werte, train_von, train_bis, aktiv) "
+            "VALUES ('WZ', 'final', 'LHW', '{}', '2030-01-01 00:00+01', '2030-01-02 00:00+01', "
+            "true) RETURNING id")).scalar()
+        # (Start, Fehler des Modells) – Testtag 02.01. mit Fehlern 0,1 / 0,1 / 0,3 / 0,1
+        for start, fehler in (("2030-01-01 10:00+01", 0.5), ("2030-01-02 10:00+01", 0.1),
+                              ("2030-01-02 11:00+01", 0.1), ("2030-01-02 12:00+01", 0.3),
+                              ("2030-01-02 13:00+01", 0.1)):
+            c.execute(text(
+                "INSERT INTO vorhersagen (modell_id, raum, start, horizont, auswahl, wert, "
+                "intervall_halb, puls, morgens, nach_lueften, aenderung, blueprint, bleibt, ist) "
+                "VALUES (:m, 'WZ', :s, 60, 'realistisch', 17.0 + :f, 0.3, false, false, false, "
+                "false, 17.4, 17.5, 17.0)"), {"m": mid, "s": start, "f": fehler})
+    v = abfragen.vorhersagen_aktiv(test_engine, "realistisch", 60)
+    assert sorted(v["zeitraum"].unique()) == ["2030-01-02", "Training"]
+    assert v["ruhig"].all() and not v["Änderung"].any()
+    b = abfragen.bewertung(test_engine)
+    t = b[(b["raum"] == "WZ") & (b["zeitraum"] == "2030-01-02") & (b["situation"] == "ruhig")]
+    assert len(t) == 1 and t["n"].iloc[0] == 4 and t["Modell ±0,2"].iloc[0] == pytest.approx(0.75)
+    assert set(b["raum"]) == {"WZ", "alle"} and abfragen.bewertung(test_engine, "bekannt").empty

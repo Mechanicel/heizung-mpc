@@ -23,10 +23,11 @@ from .. import abfragen
 from ..entitaeten import RAEUME, RAUMNAMEN
 from ..konfig import DB, TZ, UI, Konfig, lade_konfig
 from . import anmeldung as anm
-from .abbildungen import tag_figur
+from .abbildungen import tag_figur, tagesgang_figur, verlauf_figur, vorhersage_figur
 
 OFFENE_PFADE = ("/login", "/setup", "/healthz", "/_nicegui", "/favicon")
-SEITEN = (("/", "Übersicht"), ("/tag", "Tag ansehen"))
+SEITEN = (("/", "Übersicht"), ("/tag", "Tag ansehen"), ("/bewertung", "Bewertung"),
+          ("/vorhersage", "Vorhersage"), ("/modell", "Modell"))
 
 _STIL = """
 body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f7f9;
@@ -359,6 +360,227 @@ def _seiten_einrichten(eng: Engine) -> None:
             diagramm()
 
 
+def _plotly(fig) -> None:
+    """Abbildung als reines JSON übergeben (Plotly wandelt Zeitstempel und Arrays selbst um)."""
+    ui.plotly(json.loads(fig.to_json())).classes("w-full")
+
+
+def _prozent(v) -> str:
+    return "–" if v is None or pd.isna(v) else f"{v * 100:.0f} %"
+
+
+def _zeitraum_text(z: str) -> str:
+    return z if z in ("Training", "alle Testtage") else f"{date.fromisoformat(z):%d.%m.%Y}"
+
+
+def _auswertungsseiten_einrichten(eng: Engine) -> None:
+    @ui.page("/bewertung")
+    async def bewertung_seite() -> None:
+        _kopf("/bewertung")
+        zustand = {"auswahl": "realistisch", "horizont": 60, "situation": "ruhig/Änderung",
+                   "zeitraum": "Testtage"}
+
+        @ui.refreshable
+        async def inhalt() -> None:
+            bew = await run.io_bound(abfragen.bewertung, eng, zustand["auswahl"],
+                                     zustand["horizont"])
+            if bew.empty:
+                ui.label("Noch keine Bewertung in der Datenbank – erst „Daten aktualisieren“ "
+                         "bzw. `heizung-mpc bewerten`.").classes("text-slate-600")
+                return
+            _plotly(verlauf_figur(bew))
+            t = bew
+            if zustand["situation"] == "ruhig/Änderung":
+                t = t[t["situation"] != "alle"]
+            if zustand["zeitraum"] == "Testtage":
+                t = t[t["zeitraum"] != "Training"]
+            zeilen = [{
+                "id": i, "raum": "alle Räume" if z.raum == "alle" else RAUMNAMEN[z.raum],
+                "zeitraum": _zeitraum_text(z.zeitraum), "situation": z.situation, "n": int(z.n),
+                "band": _prozent(z["Modell ±0,2"]), "mae": _zahl(z["Modell MAE"], "K", 2),
+                "trifft": _prozent(z["Intervall trifft"]),
+                "breite": "±" + _zahl(z["Intervall ±"], "K", 2),
+                "bleibt": f"{_prozent(z['bleibt ±0,2'])} / {_zahl(z['bleibt MAE'], 'K', 2)}",
+                "blueprint": f"{_prozent(z['Blueprint ±0,2'])} / "
+                             f"{_zahl(z['Blueprint MAE'], 'K', 2)}",
+                "kriterien": z["Kriterien"]} for i, z in t.iterrows()]
+            spalten = [{"name": n, "label": l, "field": n, "align": "left"} for n, l in (
+                ("raum", "Raum"), ("zeitraum", "Zeitraum"), ("situation", "Situation"),
+                ("n", "n"), ("band", "Modell ±0,2"), ("mae", "Modell mittl. Abw."),
+                ("trifft", "Intervall trifft"), ("breite", "Intervall"),
+                ("bleibt", "„bleibt“ ±0,2 / Abw."), ("blueprint", "Blueprint ±0,2 / Abw."),
+                ("kriterien", "Kriterien"))]
+            ui.table(columns=spalten, rows=zeilen, row_key="id").classes("w-full").props(
+                "dense flat")
+
+        def setze(**neu) -> None:
+            zustand.update(neu)
+            inhalt.refresh()
+
+        with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-3"):
+            with ui.row().classes("items-end gap-4"):
+                ui.select({"realistisch": "realistisch (Maßstab für den Betrieb)",
+                           "bekannte Eingänge": "bekannte Eingänge (Modellvergleich)"},
+                          value=zustand["auswahl"], label="Auswahl der Startzeitpunkte",
+                          on_change=lambda e: setze(auswahl=e.value)).classes("w-80")
+                ui.select({60: "60 min", 30: "30 min"}, value=60, label="Horizont",
+                          on_change=lambda e: setze(horizont=e.value)).classes("w-32")
+                ui.select(["ruhig/Änderung", "alle Situationen"], value=zustand["situation"],
+                          label="Situationen",
+                          on_change=lambda e: setze(situation=e.value)).classes("w-48")
+                ui.select(["Testtage", "mit Training"], value=zustand["zeitraum"],
+                          label="Zeiträume",
+                          on_change=lambda e: setze(zeitraum=e.value)).classes("w-40")
+            ui.markdown(
+                "**Kriterien** (in dieser Reihenfolge): ① mindestens 80 % innerhalb ±0,2 K · "
+                "② 95-%-Intervall trifft 90–97 % · ③ Intervall höchstens ±0,4 K · "
+                "④ klar besser als „bleibt wie jetzt“ und Blueprint (mittlere Abweichung "
+                "höchstens 80 % des besseren Vergleichs und ±0,2-Quote mindestens 10 "
+                "Prozentpunkte höher). Maßstab für die Entscheidung: **mit Änderung**, "
+                "realistisch, an den Testtagen."
+            ).classes("text-sm text-slate-600")
+            await ui.context.client.connected()  # erst Gerüst zeigen, dann rechnen
+            await inhalt()
+
+    @ui.page("/vorhersage")
+    async def vorhersage_seite(raum: str = "WZ", zeit: str = "") -> None:
+        _kopf("/vorhersage")
+        bereich = abfragen.zeitraum_der_daten(eng)
+        try:
+            zp = pd.Timestamp(zeit).tz_localize(TZ) if zeit else None
+        except ValueError:
+            zp = None
+        if zp is None:
+            zp = (pd.Timestamp.now(tz=TZ) - pd.Timedelta(hours=2)).floor("10min")
+        zustand = {"raum": raum if raum in RAEUME else "WZ", "zeit": zp}
+
+        @ui.refreshable
+        async def inhalt() -> None:
+            try:
+                erg = await run.io_bound(abfragen.vorhersage_verlauf, eng, zustand["raum"],
+                                         zustand["zeit"])
+            except RuntimeError as e:
+                ui.label(str(e)).classes("text-red-700")
+                return
+            if erg is None:
+                ui.label("Für diesen Zeitpunkt gibt es keine Daten.").classes("text-slate-600")
+                return
+            merkmale = [n for n, an in (("Puls", erg["puls"]), ("morgens", erg["morgens"]),
+                                        ("nach Lüften", erg["nach_lueften"])) if an]
+            ui.label(f"Situation: {erg['situation']}"
+                     + (f" ({', '.join(merkmale)})" if merkmale else "")
+                     + ("" if erg["fit_ok"] else " · Zeitpunkt liegt außerhalb des Fits "
+                        "(z. B. Fenster offen oder Ausschluss)")).classes("text-slate-600")
+            _plotly(vorhersage_figur(erg, zustand["raum"]))
+            zeilen = []
+            for h, w in erg["werte"].items():
+                zeilen.append({
+                    "h": f"{h} min", "ist": _zahl(w["ist"], "°C"),
+                    "modell": f"{_zahl(w['modell'], '°C', 2)} ± {_zahl(w['intervall'], '', 2)}",
+                    "abw_m": _zahl(w["modell"] - w["ist"], "K", 2),
+                    "blueprint": _zahl(w["blueprint"], "°C", 2),
+                    "abw_b": _zahl(w["blueprint"] - w["ist"], "K", 2),
+                    "bleibt": _zahl(w["bleibt"], "°C"),
+                    "abw_p": _zahl(w["bleibt"] - w["ist"], "K", 2)})
+            spalten = [{"name": n, "label": l, "field": n, "align": "left"} for n, l in (
+                ("h", "nach"), ("ist", "tatsächlich"), ("modell", "Modell (95 %)"),
+                ("abw_m", "Abw."), ("blueprint", "Blueprint"), ("abw_b", "Abw."),
+                ("bleibt", "„bleibt“"), ("abw_p", "Abw."))]
+            ui.table(columns=spalten, rows=zeilen, row_key="h").props("dense flat")
+
+        def setze(raum_neu: str | None = None, minuten: int = 0,
+                  datum_neu: str | None = None, uhr_neu: str | None = None) -> None:
+            if raum_neu:
+                zustand["raum"] = raum_neu
+            z = zustand["zeit"]
+            if datum_neu:
+                d = date.fromisoformat(datum_neu)
+                z = pd.Timestamp(year=d.year, month=d.month, day=d.day, hour=z.hour,
+                                 minute=z.minute, tz=TZ)
+            if uhr_neu:
+                hh, mm = (int(x) for x in uhr_neu.split(":"))
+                z = z.replace(hour=hh, minute=mm)
+            zustand["zeit"] = z + pd.Timedelta(minutes=minuten)
+            datum_feld.value = f"{zustand['zeit']:%Y-%m-%d}"
+            uhr_feld.value = f"{zustand['zeit']:%H:%M}"
+            inhalt.refresh()
+
+        with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-2"):
+            with ui.row().classes("items-end gap-3"):
+                ui.select({k: RAUMNAMEN[k] for k in RAEUME}, value=zustand["raum"], label="Raum",
+                          on_change=lambda e: setze(raum_neu=e.value)).classes("w-44")
+                datum_feld = ui.input("Datum", value=f"{zp:%Y-%m-%d}").props("type=date")
+                datum_feld.on("change", lambda e: setze(datum_neu=datum_feld.value)
+                              if datum_feld.value else None)
+                uhr_feld = ui.input("Uhrzeit", value=f"{zp:%H:%M}").props("type=time step=600")
+                uhr_feld.on("change", lambda e: setze(uhr_neu=uhr_feld.value)
+                            if uhr_feld.value else None)
+                for text, minuten in (("−1 h", -60), ("−10 min", -10), ("+10 min", 10),
+                                      ("+1 h", 60)):
+                    ui.button(text, on_click=lambda m=minuten: setze(minuten=m)).props(
+                        "flat dense")
+                if bereich:
+                    ui.label(f"Daten vom {bereich[0]:%d.%m.} bis {bereich[1]:%d.%m.%Y}").classes(
+                        "text-slate-500 text-sm")
+            ui.label("Gerechnet mit den tatsächlich gefahrenen Ventilbefehlen; der Filter kennt "
+                     "alle Messungen bis zum Zeitpunkt (gestrichelte Linie)."
+                     ).classes("text-slate-500 text-sm")
+            await ui.context.client.connected()  # erst Gerüst zeigen, dann rechnen
+            await inhalt()
+
+    @ui.page("/modell")
+    async def modell_seite() -> None:
+        _kopf("/modell")
+        await ui.context.client.connected()
+        daten = await run.io_bound(abfragen.modell_uebersicht, eng)
+        with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-4"):
+            if not daten["raeume"]:
+                ui.label("Noch kein Modell in der Datenbank – erst `heizung-mpc fit`.")
+                return
+            ui.label("Werte des aktiven Endmodells je Raum. „Am Rand“: der Parameter liegt an "
+                     "einer Grenze seines erlaubten Bereichs – dort ist er unsicher bzw. "
+                     "ersetzt etwas, das das Modell nicht kennt.").classes("text-slate-600")
+            with ui.row().classes("w-full gap-4 items-start"):
+                for k, r in daten["raeume"].items():
+                    with ui.card().classes("w-[22rem]"):
+                        ui.label(f"{RAUMNAMEN[k]} – Modell vom {r['erstellt']:%d.%m. %H:%M}"
+                                 ).classes("font-semibold")
+                        for name, wert in r["groessen"].items():
+                            if isinstance(wert, tuple):
+                                text = wert[0] if isinstance(wert[0], str) else _zahl(
+                                    float(wert[0]), wert[1], 2)
+                            else:
+                                text = wert
+                            with ui.row().classes("w-full justify-between no-wrap"):
+                                ui.label(name).classes("text-sm text-slate-600")
+                                ui.label(text).classes("text-sm text-right")
+                        if r["am_rand"]:
+                            ui.label("am Rand: " + ", ".join(r["am_rand"])).classes(
+                                "text-xs text-amber-700")
+            g = daten["gemeinsam"]
+            if g:
+                ui.label("Hausheizung (gemeinsam für alle Räume)").classes("font-semibold mt-2")
+
+                def uhr(h: float) -> str:
+                    return f"{int(h) % 24:02d}:{round((h % 1) * 60):02d}"
+
+                ui.label(f"Nachtpause {uhr(g['p_start'])}–{uhr(g['p_ende'])} · Abklingen "
+                         f"{_zahl(g['tau_ab'], 'min', 0)} · Anlauf {_zahl(g['tau_an'], 'min', 0)}"
+                         ).classes("text-sm")
+                if "a_c1" in g:
+                    ui.label("Tagesgang der Lieferung (1 = Mittel)").classes("text-sm "
+                                                                           "text-slate-600")
+                    _plotly(tagesgang_figur(abfragen.tagesgang(g)))
+            if daten["protokoll"]:
+                from ..bewertung.bericht import modellbau_abschnitt
+
+                alle = await run.io_bound(abfragen.vorhersagen_aktiv, eng, "bekannte Eingänge",
+                                          60)
+                with ui.expansion("Modellbau: Stufen und Tests").classes("w-full"):
+                    ui.markdown("\n".join(modellbau_abschnitt(daten["protokoll"], alle))
+                                ).classes("text-sm")
+
+
 def starte(eng: Engine | None = None) -> None:
     """Oberfläche starten (blockiert). Braucht Datenbank und UI_SESSION_SECRET."""
     from ..db import engine
@@ -367,6 +589,7 @@ def starte(eng: Engine | None = None) -> None:
     eng = eng or engine()
     _anmeldung_einrichten(eng, konfig)
     _seiten_einrichten(eng)
+    _auswertungsseiten_einrichten(eng)
     print(f"Oberfläche: http://{konfig.ui_host}:{konfig.ui_port}", flush=True)
     ui.run(host=konfig.ui_host, port=konfig.ui_port, title="Heizungs-MPC", language="de",
            reload=False, show=False, show_welcome_message=False)

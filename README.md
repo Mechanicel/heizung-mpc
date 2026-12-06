@@ -94,8 +94,10 @@ Nur lokal erreichbar (Standard `127.0.0.1:8080`, siehe `UI_HOST`/`UI_PORT` in `.
 Anmeldung. Braucht die Datenbank und `UI_SESSION_SECRET` in `.env`.
 
 ```powershell
-uv sync --extra ui                         # einmalig: NiceGUI und Plotly installieren
-uv run heizung-mpc ui                      # starten, dann http://127.0.0.1:8080 öffnen
+.\start-ui.ps1                             # startet die Oberfläche (setzt UV_PROJECT_ENVIRONMENT,
+                                           # damit keine .venv im Projektordner entsteht)
+# oder von Hand: uv sync --extra ui, dann uv run heizung-mpc ui
+# danach http://127.0.0.1:8080 öffnen
 uv run heizung-mpc passwort-zuruecksetzen  # neues Passwort (meldet alle Sitzungen ab)
 uv run heizung-mpc passwort-zuruecksetzen --loeschen   # beim nächsten Aufruf neu festlegen
 ```
@@ -106,6 +108,13 @@ ein scrypt-Hash in der Datenbank. Nach 5 Fehlversuchen ist die Anmeldung 5 Minut
 - **Übersicht:** je Raum Temperatur, Soll, Ventil, Fenster, Stand der Daten; optional live aus
   Home Assistant (nur lesend); Knopf „Daten aktualisieren“ (export → aufbereiten → bewerten).
 - **Tag ansehen:** Raum und Datum wählen; Kurven mit Zoom, Markierungen per Legende ein/aus.
+- **Bewertung:** Kennzahlen je Raum × Zeitraum (Training, Testtage) × ruhig / mit Änderung mit
+  Anzahl n, Kriterien ✔/✘ und der Verlauf der ±0,2-Quote über die Testtage – die Grundlage für
+  die Entscheidung, ob sich das MPC lohnt. Auswahl: realistisch / bekannte Eingänge, 30 / 60 min.
+- **Vorhersage:** Raum, Datum und Uhrzeit wählen; Vorhersage mit 95-%-Intervall gegen das, was
+  kam, dazu Blueprint, „bleibt wie jetzt“, Ventil und Heizphasen im selben Zeitfenster.
+- **Modell:** Parameter je Raum in verständlichen Größen (Ladezeit, Totzeit, Verlust bei 17 °C,
+  Wände, Sonne …) mit Markierung „am Rand“, Pause und Tagesgang der Hausheizung, Modellbau.
 
 ## Datenbank (PostgreSQL per Docker)
 Zugangsdaten in `.env` eintragen (`POSTGRES_*`, siehe `.env.example`). Die Daten liegen in

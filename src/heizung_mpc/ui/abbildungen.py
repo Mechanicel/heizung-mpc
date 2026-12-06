@@ -130,8 +130,9 @@ def verlauf_figur(bew: pd.DataFrame) -> go.Figure:
                     x=alle["zeitraum"], y=alle[spalte_name] * 100, mode="lines", name=name,
                     legendgroup=name, showlegend=spalte == 1,
                     line={"color": "#888888", "dash": strich, "width": 1.5}), row=1, col=spalte)
+        ziel = {"annotation_text": "Ziel 80 %"} if spalte == 1 else {}  # None zeigt „new text“
         fig.add_hline(y=80, line={"color": "#d62728", "dash": "dash", "width": 1}, row=1,
-                      col=spalte, annotation_text="Ziel 80 %" if spalte == 1 else None)
+                      col=spalte, **ziel)
     fig.update_yaxes(title_text="Treffer innerhalb ±0,2 K (%)", range=[0, 102], row=1, col=1)
     fig.update_xaxes(type="category")
     fig.update_layout(height=380, margin={"l": 60, "r": 20, "t": 40, "b": 30},
