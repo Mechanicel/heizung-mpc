@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import threading
 from datetime import date, timedelta
 
@@ -20,8 +21,10 @@ from sqlalchemy import Engine
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from .. import abfragen
+from ..db import modelle as dbm
 from ..entitaeten import RAEUME, RAUMNAMEN
 from ..konfig import DB, TZ, UI, Konfig, lade_konfig
+from ..modelltabelle import modelltabelle
 from . import anmeldung as anm
 from .abbildungen import tag_figur, tagesgang_figur, verlauf_figur, vorhersage_figur
 
@@ -538,54 +541,133 @@ def _auswertungsseiten_einrichten(eng: Engine) -> None:
     @ui.page("/modell")
     async def modell_seite() -> None:
         _kopf("/modell")
-        await ui.context.client.connected()
-        daten = await run.io_bound(abfragen.modell_uebersicht, eng)
-        with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-4"):
+        ui.add_head_html(_TABELLEN_STIL)
+        zustand = {"quelle": "endmodell", "vergleich": False}
+
+        @ui.refreshable
+        async def tabelle() -> None:
+            daten = await run.io_bound(modelltabelle, eng, zustand["quelle"],
+                                       zustand["vergleich"])
             if not daten["raeume"]:
                 ui.label("Noch kein Modell in der Datenbank – erst `heizung-mpc fit`.")
                 return
-            ui.label("Werte des aktiven Endmodells je Raum. „Am Rand“: der Parameter liegt an "
-                     "einer Grenze seines erlaubten Bereichs – dort ist er unsicher bzw. "
-                     "ersetzt etwas, das das Modell nicht kennt.").classes("text-slate-600")
-            with ui.row().classes("w-full gap-4 items-start"):
-                for k, r in daten["raeume"].items():
-                    with ui.card().classes("w-[22rem]"):
-                        ui.label(f"{RAUMNAMEN[k]} – Modell vom {r['erstellt']:%d.%m. %H:%M}"
-                                 ).classes("font-semibold")
-                        for name, wert in r["groessen"].items():
-                            if isinstance(wert, tuple):
-                                text = wert[0] if isinstance(wert[0], str) else _zahl(
-                                    float(wert[0]), wert[1], 2)
-                            else:
-                                text = wert
-                            with ui.row().classes("w-full justify-between no-wrap"):
-                                ui.label(name).classes("text-sm text-slate-600")
-                                ui.label(text).classes("text-sm text-right")
-                        if r["am_rand"]:
-                            ui.label("am Rand: " + ", ".join(r["am_rand"])).classes(
-                                "text-xs text-amber-700")
-            g = daten["gemeinsam"]
-            if g:
-                ui.label("Hausheizung (gemeinsam für alle Räume)").classes("font-semibold mt-2")
+            ui.html(_modell_html(daten, zustand["vergleich"]), sanitize=False)
+            with ui.expansion("Alle Parameter roh (interne Werte für die Fehlersuche)").classes(
+                    "w-full"):
+                ui.code(json.dumps(daten["roh"], indent=1, ensure_ascii=False,
+                                   default=float)).classes("w-full text-xs")
 
-                def uhr(h: float) -> str:
-                    return f"{int(h) % 24:02d}:{round((h % 1) * 60):02d}"
+        def setze(**neu) -> None:
+            zustand.update(neu)
+            tabelle.refresh()
 
-                ui.label(f"Nachtpause {uhr(g['p_start'])}–{uhr(g['p_ende'])} · Abklingen "
-                         f"{_zahl(g['tau_ab'], 'min', 0)} · Anlauf {_zahl(g['tau_an'], 'min', 0)}"
-                         ).classes("text-sm")
-                if "a_c1" in g:
-                    ui.label("Tagesgang der Lieferung (1 = Mittel)").classes("text-sm "
-                                                                           "text-slate-600")
-                    _plotly(tagesgang_figur(abfragen.tagesgang(g)))
-            if daten["protokoll"]:
+        with ui.column().classes("w-full max-w-[96rem] mx-auto p-4 gap-3"):
+            with ui.row().classes("items-center gap-6"):
+                ui.toggle({"endmodell": "Endmodell", "ml": "ML-Schätzung (vor dem Nachtraining)"},
+                          value="endmodell", on_change=lambda e: setze(quelle=e.value))
+                ui.switch("Änderung zum vorherigen Modell zeigen",
+                          on_change=lambda e: setze(vergleich=bool(e.value)))
+            await ui.context.client.connected()
+            await tabelle()
+            protokoll = await run.io_bound(dbm.lade_protokoll, eng)
+            gem = (protokoll or {}).get("gemeinsam", {})
+            if "a_c1" in gem:
+                ui.label("Tagesgang der Hausheizung (Faktor, 1 = Mittel)").classes(
+                    "text-sm text-slate-600 mt-2")
+                _plotly(tagesgang_figur(abfragen.tagesgang(gem)))
+            if protokoll:
                 from ..bewertung.bericht import modellbau_abschnitt
 
                 alle = await run.io_bound(abfragen.vorhersagen_aktiv, eng, "bekannte Eingänge",
                                           60)
                 with ui.expansion("Modellbau: Stufen und Tests").classes("w-full"):
-                    ui.markdown("\n".join(modellbau_abschnitt(daten["protokoll"], alle))
-                                ).classes("text-sm")
+                    ui.markdown("\n".join(modellbau_abschnitt(protokoll, alle))).classes(
+                        "text-sm")
+
+
+_TABELLEN_STIL = """<style>
+table.mt{border-collapse:collapse;width:100%;font-size:.85rem}
+table.mt th,table.mt td{border-bottom:1px solid #e3e6ec;padding:.3rem .5rem;text-align:left;
+vertical-align:top}
+table.mt th{position:sticky;top:0;background:#fff;z-index:1}
+table.mt tr.g td{background:#eef1f6;font-weight:600;padding-top:.5rem}
+table.mt td.num{white-space:nowrap}
+table.mt td.rand{background:#fff3cd}
+table.mt td.aus{background:#f8d7da}
+table.mt td.rand.aus{background:linear-gradient(90deg,#fff3cd,#f8d7da)}
+table.mt .sig{color:#6b7385;font-size:.78rem}
+table.mt .chg{color:#2b6cb0;font-size:.75rem;display:block}
+table.mt .tag{font-size:.7rem;color:#8a5a00;margin-left:.3rem}
+table.mt .def{color:#6b7385;cursor:help;border-bottom:1px dotted #aab}
+table.mt .code{color:#9aa1b2;font-size:.72rem;margin-left:.3rem}
+table.mt .erw{color:#4a5262;font-size:.78rem}
+p.leg{font-size:.8rem;color:#4a5262;margin:.3rem 0}
+</style>"""
+
+
+def _zahl_text(z, wert: float) -> str:
+    """Anzeige eines Zellwerts (Uhrzeit für Stunden, sonst Dezimalzahl mit Komma)."""
+    if z.name in ("p_start", "p_ende"):
+        return f"{int(wert) % 24:02d}:{round((wert % 1) * 60) % 60:02d}"
+    if abs(wert) >= 1000:
+        return f"{wert:,.0f}".replace(",", ".")
+    return f"{wert:.{z.stellen}f}".replace(".", ",")
+
+
+def _modell_html(daten: dict, vergleich: bool) -> str:
+    """Vergleichstabelle: Zeilen = Parameter, Spalten = Räume; Werte am Rand gelb, außerhalb
+    der Erwartung rot. Alle Texte werden maskiert (nur eigene Konstanten und Zahlen)."""
+    e = html.escape
+    kopf = "".join(f"<th>{e(daten['namen'][k])}<br><span class='code'>"
+                   f"{e(daten['strukturen'][k])}</span></th>" for k in daten["raeume"])
+    zeilen = [(f"<table class='mt'><thead><tr><th>Parameter</th><th>Einheit</th>{kopf}"
+               "<th>Erlaubter Bereich</th><th>Erwartung</th></tr></thead><tbody>")]
+    spalten = 4 + len(daten["raeume"])
+    for g in daten["gruppen"]:
+        zeilen.append(f"<tr class='g'><td colspan='{spalten}'>{e(g['gruppe'])}</td></tr>")
+        for eintrag in g["zeilen"]:
+            z = eintrag["zeile"]
+            code = "" if z.abgeleitet or z.name in ("sonnenstunden", "c_ruhig", "c_aenderung") \
+                else f"<span class='code'>{e(z.name)}</span>"
+            tip = e(z.definition + (f" [Code-Name: {z.name}]" if code else ""), quote=True)
+            zellen = []
+            for k in daten["raeume"]:
+                c = eintrag["zellen"][k]
+                if c.wert is None:
+                    zellen.append("<td class='num' style='color:#b0b6c3'>–</td>")
+                    continue
+                klassen = ["num"] + (["rand"] if c.rand else []) + (["aus"] if c.ausserhalb
+                                                                    else [])
+                inhalt = e(_zahl_text(z, c.wert))
+                if c.sigma is not None:
+                    sig = "±?" if math.isinf(c.sigma) else "±" + _zahl_text(z, c.sigma)
+                    inhalt += f" <span class='sig'>{e(sig)}</span>"
+                if c.rand:
+                    inhalt += (f"<span class='tag'>Rand "
+                               f"{'↓' if c.rand == 'unten' else '↑'}</span>")
+                if vergleich and c.aenderung is not None and abs(c.aenderung) > 1e-12:
+                    inhalt += (f"<span class='chg'>Δ {'+' if c.aenderung > 0 else '−'}"
+                               f"{e(_zahl_text(z, abs(c.aenderung)))}</span>")
+                hinweis = []
+                if c.rand:
+                    hinweis.append("liegt am Rand des erlaubten Bereichs")
+                if c.ausserhalb:
+                    hinweis.append("außerhalb der Erwartung")
+                titel = f" title='{e('; '.join(hinweis), quote=True)}'" if hinweis else ""
+                zellen.append(f"<td class='{' '.join(klassen)}'{titel}>{inhalt}</td>")
+            zeilen.append(
+                f"<tr><td><span class='def' title='{tip}'>{e(z.label)}</span>{code}</td>"
+                f"<td>{e(z.einheit)}</td>{''.join(zellen)}<td class='erw'>"
+                f"{e(eintrag['bereich'])}</td><td class='erw'>{e(z.erwartung_text)}</td></tr>")
+    zeilen.append("</tbody></table>")
+    leg = ("<p class='leg'>Gelb = am Rand des erlaubten Bereichs · Rot = außerhalb der "
+           "physikalischen Erwartung · Mauszeiger auf einem Namen zeigt die Definition. "
+           "± = Unsicherheit (1σ) aus der Maximum-Likelihood-Schätzung; bei abgeleiteten "
+           "Größen aus Stichproben der Kovarianz; „±?“ = nicht bestimmbar (Parameter am Rand "
+           "oder flache Likelihood).")
+    if vergleich:
+        leg += " Blau = Änderung gegenüber dem vorherigen Endmodell."
+    return "".join(zeilen) + leg + "</p>"
 
 
 def starte(eng: Engine | None = None) -> None:

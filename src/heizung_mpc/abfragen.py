@@ -252,62 +252,6 @@ def vorhersage_verlauf(eng: Engine, raum: str, zeitpunkt: pd.Timestamp,
 # ---------------------------------------------------------------- Modell
 
 
-def modell_uebersicht(eng: Engine) -> dict:
-    """Aktive Modelle in verständlichen Größen, gemeinsame Hausheizung, Modellbau-Protokoll."""
-    import numpy as np
-
-    from .db import modelle
-    from .modell import raummodell as rm
-
-    prot = modelle.lade_protokoll(eng) or {}
-    raeume = {}
-    for k in RAEUME:
-        fin = modelle.lade_final(eng, k)
-        if fin is None:
-            continue
-        w = fin["werte"]
-        s = rm.STRUKTUREN[fin["struktur"]]
-        a0, a1, b = rm.matrizen(s, w)
-        ia = s.luft
-        andere = [i for i in range(len(s.zustaende)) if i != ia]
-
-        def verlust_17(a: float, a0=a0, b=b, ia=ia, andere=andere, s=s) -> float:
-            """Abkühlrate ohne Heizen bei 17 °C innen, 0 °C außen, übrige Speicher im
-            Gleichgewicht (K/h, positiv = kühlt ab)."""
-            x = np.zeros(len(s.zustaende))
-            x[ia] = 17.0
-            c = b @ np.array([0.0, 0.0, a, 1.0, 0.0, 17.0])
-            if andere:
-                x[andere] = np.linalg.solve(a0[np.ix_(andere, andere)],
-                                            -(c[andere] + a0[np.ix_(andere, [ia])][:, 0] * 17))
-            return float(-60 * (a0 @ x + c)[ia])
-
-        groessen = {"Struktur": f"{s.name} – {s.text}"}
-        if "h" in s.zustaende:
-            ih = s.zustaende.index("h")
-            v30 = 0.3 ** w["gamma"]
-            groessen["Ladezeit Heizkörper bei Ventil 30 %"] = (
-                -1 / (a0 + v30 * a1)[ih, ih], "min")
-            groessen["Abkühlzeit Heizkörper"] = (w["tau_hk"], "min")
-        if "totzeit" in s.parameter:
-            groessen["Totzeit Ventil → Heizkörper"] = (w["totzeit"], "min")
-        groessen["Verlust bei 17 °C (0 °C außen), Hausheizung an"] = (verlust_17(1.0), "K/h")
-        groessen["Verlust bei 17 °C (0 °C außen), Nachtpause"] = (verlust_17(0.0), "K/h")
-        if "w" in s.zustaende:
-            iw = s.zustaende.index("w")
-            groessen["Zeitkonstante Wände"] = (-1 / a0[iw, iw] / 60, "h")
-        groessen["Steigleitung bei laufender Hausheizung"] = (w["k_steig"] * 60, "K/h")
-        groessen["Sonne bei voller Einstrahlung"] = (w["g_sonne"] * 60, "K/h")
-        groessen["Ventilkennlinie γ (1 = linear)"] = (w["gamma"], "")
-        groessen["Fühler-Versatz zur Stufengrenze"] = (w.get("fuehler_versatz", 0.0), "K")
-        cal = fin["c"] if isinstance(fin["c"], dict) else {"ruhig": fin["c"], "Änderung": fin["c"]}
-        groessen["Intervall-Faktor 60 min ruhig / mit Änderung"] = (
-            f"{cal['ruhig'][1]:.2f} / {cal['Änderung'][1]:.2f}".replace(".", ","), "")
-        raeume[k] = {"groessen": groessen, "erstellt": fin["erstellt"],
-                     "am_rand": prot.get("final", {}).get(k, {}).get("am_rand", [])}
-    return {"raeume": raeume, "gemeinsam": prot.get("gemeinsam", {}), "protokoll": prot}
-
-
 def tagesgang(gemeinsam: dict) -> pd.Series:
     """Faktor der Hausheizung über den Tag (1 = Mittel), je Stunde."""
     import numpy as np
