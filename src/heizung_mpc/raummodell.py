@@ -66,6 +66,12 @@ PARAMETER: tuple[Param, ...] = (
     Param("p_ende", 3.0, 5.5, False, 4.0, "h", "Ende Nachtpause"),
     Param("tau_ab", 5.0, 300.0, True, 30.0, "min", "Abklingen nach Pausenbeginn"),
     Param("tau_an", 5.0, 300.0, True, 60.0, "min", "Anlauf nach Pausenende"),
+    # Tagesgang der Hausheizung: a(t) · max(0, 1 + c1·cos + s1·sin + c2·cos2 + s2·sin2)
+    Param("a_c1", -0.6, 0.6, False, 0.0, "–", "Tagesgang Hausheizung cos(24 h)"),
+    Param("a_s1", -0.6, 0.6, False, 0.0, "–", "Tagesgang Hausheizung sin(24 h)"),
+    Param("a_c2", -0.6, 0.6, False, 0.0, "–", "Tagesgang Hausheizung cos(12 h)"),
+    Param("a_s2", -0.6, 0.6, False, 0.0, "–", "Tagesgang Hausheizung sin(12 h)"),
+    Param("totzeit", 0.0, 20.0, False, 3.0, "min", "Totzeit Ventilbefehl → Heizkörper"),
     # Prozessrauschen (Standardabweichung je Minute)
     Param("q_h", 1e-3, 2.0, True, 0.05, "K/√min", "Rauschen Heizkörper"),
     Param("q_a", 1e-3, 0.3, True, 0.01, "K/√min", "Rauschen Luft"),
@@ -73,6 +79,7 @@ PARAMETER: tuple[Param, ...] = (
 )
 NAMEN = tuple(p.name for p in PARAMETER)
 HAUSHEIZUNG = ("p_start", "p_ende", "tau_ab", "tau_an")
+TAGESGANG = ("a_c1", "a_s1", "a_c2", "a_s2")
 _GEMEINSAM = ("g_sonne", "k_steig", "gamma", *HAUSHEIZUNG)
 
 
@@ -102,6 +109,9 @@ STRUKTUREN: dict[str, Struktur] = {
         Struktur("LHW+", "wie LHW, Wände verlieren zusätzlich nach außen", ("h", "a", "w"),
                  ("tau_lade", "tau_hk", "r_h", "tau_la", "tau_lw", "r_w", "tau_wa",
                   *_GEMEINSAM, "q_h", "q_a", "q_w"), "LHW"),
+        Struktur("LHWT", "wie LHW, mit Totzeit Ventil → Heizkörper", ("h", "a", "w"),
+                 ("tau_lade", "tau_hk", "r_h", "tau_la", "tau_lw", "r_w", *_GEMEINSAM,
+                  "q_h", "q_a", "q_w", "totzeit"), "LHW"),
         Struktur("LHWr", "Wände in Reihe: Verlust nur über die Wände", ("h", "a", "w"),
                  ("tau_lade", "tau_hk", "r_h", "tau_lw", "r_w", "tau_wa", *_GEMEINSAM,
                   "q_h", "q_a", "q_w"), None),
@@ -183,12 +193,31 @@ def anfangs_kovarianz(s: Struktur) -> np.ndarray:
 # ---------------------------------------------------------------- numba-Kern
 
 
+def verzoegert(u: np.ndarray, totzeit: float) -> np.ndarray:
+    """Ventilbefehl um `totzeit` Minuten verzögert (linear zwischen ganzen Minuten)."""
+    if totzeit <= 0:
+        return u
+    k = int(np.floor(totzeit))
+    f = totzeit - k
+    u1 = np.concatenate([np.zeros(k), u[: len(u) - k]]) if k else u
+    u2 = np.concatenate([np.zeros(k + 1), u[: len(u) - k - 1]])
+    return (1 - f) * u1 + f * u2
+
+
+def hausheizung(minute_tag: np.ndarray, w: dict[str, float]) -> np.ndarray:
+    return hausheizung_verlauf(minute_tag, w["p_start"], w["p_ende"], w["tau_ab"], w["tau_an"],
+                               w.get("a_c1", 0.0), w.get("a_s1", 0.0), w.get("a_c2", 0.0),
+                               w.get("a_s2", 0.0))
+
+
 @njit(cache=True)
 def hausheizung_verlauf(
-    minute_tag: np.ndarray, p_start: float, p_ende: float, tau_ab: float, tau_an: float
+    minute_tag: np.ndarray, p_start: float, p_ende: float, tau_ab: float, tau_an: float,
+    c1: float = 0.0, s1: float = 0.0, c2: float = 0.0, s2: float = 0.0,
 ) -> np.ndarray:
     """a(t) je Minute. Anteil φ der Minute in der Pause (glatt in p_start/p_ende):
-    a ← a·e^(−φ/τ_ab), danach a ← 1 − (1 − a)·e^(−(1−φ)/τ_an)."""
+    a ← a·e^(−φ/τ_ab), danach a ← 1 − (1 − a)·e^(−(1−φ)/τ_an).
+    Danach Tagesgang: a · max(0, 1 + c1·cos ω + s1·sin ω + c2·cos 2ω + s2·sin 2ω), ω = 2π·h/24."""
     n = minute_tag.shape[0]
     a_arr = np.empty(n)
     s = p_start * 60.0
@@ -203,7 +232,9 @@ def hausheizung_verlauf(
             if hi > lo:
                 phi += hi - lo
         phi = min(phi, 1.0)
-        a_arr[i] = a  # Wert zu Beginn der Minute
+        om = 2.0 * np.pi * m0 / 1440.0
+        fak = 1.0 + c1 * np.cos(om) + s1 * np.sin(om) + c2 * np.cos(2 * om) + s2 * np.sin(2 * om)
+        a_arr[i] = a * max(fak, 0.0)  # Wert zu Beginn der Minute
         a = a * np.exp(-phi / tau_ab)
         a = 1.0 - (1.0 - a) * np.exp(-(1.0 - phi) / tau_an)
     return a_arr
@@ -402,4 +433,44 @@ def freilauf_mit_varianz(a0, a1, b, ia, gamma, u, a_arr, t_aussen, sonne, start,
         x, p = vorhersage_linear(x, p, f, d, q)
         mittel[k + 1] = x[ia]
         varianz[k + 1] = p[ia, ia]
+    return mittel, varianz
+
+
+@njit(cache=True)
+def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, t_aussen, sonne, starts, xs, ps_voll,
+                        qdiag, horizonte, mit_varianz):
+    """Vorhersage der Luft für mehrere Horizonte (aufsteigend) ab jedem Start, freier Lauf
+    ab dem gefilterten Zustand xs[start]. Mit Varianz (P ← F P Fᵀ + Q), wenn gewünscht."""
+    n = u.shape[0]
+    nz = a0.shape[0]
+    nh = horizonte.shape[0]
+    hmax = horizonte[nh - 1]
+    v = stellgroesse(gamma, u, a_arr)
+    f_cache = np.zeros((2001, nz, nz))
+    g_cache = np.zeros((2001, nz, nz))
+    ok = np.zeros(2001, dtype=np.bool_)
+    q = np.diag(qdiag * qdiag)
+    mittel = np.full((starts.shape[0], nh), np.nan)
+    varianz = np.full((starts.shape[0], nh), np.nan)
+    for j in range(starts.shape[0]):
+        s0 = starts[j]
+        x = xs[s0].copy()
+        p = ps_voll[s0].copy() if mit_varianz else np.zeros((nz, nz))
+        hi = 0
+        for k in range(1, hmax + 1):
+            i = s0 + k - 1
+            if i >= n - 1:
+                break
+            f, g = _fg(a0, a1, v[i], f_cache, g_cache, ok)
+            d = mv(g, _eingang(b, t_aussen[i], sonne[i], a_arr[i], v[i]))
+            if mit_varianz:
+                x, p = vorhersage_linear(x, p, f, d, q)
+            else:
+                x = mv(f, x) + d
+            if k == horizonte[hi]:
+                mittel[j, hi] = x[ia]
+                varianz[j, hi] = p[ia, ia]
+                hi += 1
+                if hi >= nh:
+                    break
     return mittel, varianz

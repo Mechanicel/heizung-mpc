@@ -27,8 +27,19 @@ from .export import TZ
 
 MODELL_ORDNER = AUFBEREITET_ORDNER.parent / "modell"
 FILTER_START = pd.Timestamp("2026-11-27 12:00", tz=TZ)
-TRAIN = (pd.Timestamp("2026-11-28", tz=TZ), pd.Timestamp("2026-12-04", tz=TZ))
+# Training 28.11. bis einschließlich 05.12.; jeder spätere Tag ist automatisch Testtag
+TRAIN = (pd.Timestamp("2026-11-28", tz=TZ), pd.Timestamp("2026-12-06", tz=TZ))
 FTOL = 1e-7  # relative Abbruchschwelle; Unterschiede < 0,01 in log L sind bedeutungslos
+
+
+def testtage(index: pd.DatetimeIndex) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """Alle Kalendertage nach dem Training, für die Daten vorliegen (auch der laufende)."""
+    tage = []
+    t = TRAIN[1]
+    while t <= index[-1]:
+        tage.append((t, t + pd.Timedelta(days=1)))
+        t = t + pd.Timedelta(days=1)
+    return tage
 
 
 def training(tage: int | None = None) -> tuple[pd.Timestamp, pd.Timestamp]:
@@ -36,8 +47,8 @@ def training(tage: int | None = None) -> tuple[pd.Timestamp, pd.Timestamp]:
     if tage is None:
         return TRAIN
     return (TRAIN[1] - pd.Timedelta(days=tage), TRAIN[1])
-TEST = (pd.Timestamp("2026-12-04", tz=TZ), pd.Timestamp("2026-12-06", tz=TZ))
-HEUTE = (pd.Timestamp("2026-12-06", tz=TZ), pd.Timestamp("2026-12-07", tz=TZ))
+TEST = (TRAIN[1], TRAIN[1] + pd.Timedelta(days=1))  # erster Testtag (für Plots)
+HEUTE = TEST
 VAR_STUFE = 0.2**2 / 12  # gehaltener Fühlerwert: echte Temperatur ±0,1 K (gleichverteilt)
 Z95 = 1.96
 SIGMA_MELDUNG = 0.07
@@ -137,16 +148,19 @@ class Modell:
         return rm.matrizen(self.struktur, self.werte)
 
     def a_verlauf(self, d: RaumDaten) -> np.ndarray:
-        w = self.werte
-        return rm.hausheizung_verlauf(d.minute_tag, w["p_start"], w["p_ende"], w["tau_ab"],
-                                      w["tau_an"])
+        return rm.hausheizung(d.minute_tag, self.werte)
+
+    def u(self, d: RaumDaten) -> np.ndarray:
+        if "totzeit" in self.struktur.parameter:
+            return rm.verzoegert(d.u, self.werte["totzeit"])
+        return d.u
 
     def lauf(self, d: RaumDaten, maske: np.ndarray, speichern: bool):
         a0, a1, b = self.kern()
         s = self.struktur
         a_arr = self.a_verlauf(d)
         x0 = np.full(len(s.zustaende), d.t0)
-        erg = rm.kalman_lauf(a0, a1, b, s.luft, self.werte["gamma"], d.u, a_arr, d.t_aussen,
+        erg = rm.kalman_lauf(a0, a1, b, s.luft, self.werte["gamma"], self.u(d), a_arr, d.t_aussen,
                              d.sonne, d.y, d.sigma, maske, x0, rm.anfangs_kovarianz(s),
                              rm.rauschen(s, self.werte), speichern)
         return erg, a_arr
@@ -173,6 +187,18 @@ class FitErgebnis:
     @property
     def n_param(self) -> int:
         return len(self.frei)
+
+    def als_dict(self) -> dict:
+        return {"kuerzel": self.kuerzel, "struktur": self.struktur, "werte": self.werte,
+                "frei": self.frei, "ll": self.ll, "n_mess": self.n_mess, "sigma": self.sigma,
+                "korrelation": self.korrelation.to_dict(), "am_rand": self.am_rand,
+                "hesse_ok": self.hesse_ok, "laufzeit_s": self.laufzeit_s}
+
+    @classmethod
+    def aus_dict(cls, d: dict) -> FitErgebnis:
+        return cls(d["kuerzel"], d["struktur"], d["werte"], d["frei"], d["ll"], d["n_mess"],
+                   d["sigma"], pd.DataFrame(d["korrelation"]), d["am_rand"], d["hesse_ok"],
+                   d["laufzeit_s"])
 
     @property
     def aic(self) -> float:
@@ -389,7 +415,8 @@ def bewerte(d: RaumDaten, e: FitErgebnis,
     (_ll, _n, xs, ps, innov, svar), a_arr = m.lauf(d, np.zeros(len(d.u), bool), True)
     a0, a1, b = m.kern()
     gamma = e.werte["gamma"]
-    ps_voll = rm.kalman_kovarianzen(a0, a1, b, s.luft, gamma, d.u, a_arr, d.t_aussen, d.sonne,
+    uu = m.u(d)
+    ps_voll = rm.kalman_kovarianzen(a0, a1, b, s.luft, gamma, uu, a_arr, d.t_aussen, d.sonne,
                                     d.y, d.sigma, np.full(len(s.zustaende), d.t0),
                                     rm.anfangs_kovarianz(s), rm.rauschen(s, e.werte))
     kz: dict[str, float] = {}
@@ -409,7 +436,7 @@ def bewerte(d: RaumDaten, e: FitErgebnis,
                            and not np.isnan(d.fuehler[i + HORIZONT])], dtype=np.int64)
         if len(starts) == 0:
             continue
-        mittel, var = rm.vorhersagen_mit_varianz(a0, a1, b, s.luft, gamma, d.u, a_arr,
+        mittel, var = rm.vorhersagen_mit_varianz(a0, a1, b, s.luft, gamma, uu, a_arr,
                                                  d.t_aussen, d.sonne, starts, xs, ps_voll,
                                                  rm.rauschen(s, e.werte), HORIZONT)
         for st, mu, vv in zip(starts, mittel, var, strict=True):
@@ -436,7 +463,7 @@ def bewerte(d: RaumDaten, e: FitErgebnis,
     heute = np.flatnonzero(d.maske(*HEUTE))
     if len(heute):
         h0 = int(heute[0])
-        mu, var = rm.freilauf_mit_varianz(a0, a1, b, s.luft, gamma, d.u, a_arr, d.t_aussen,
+        mu, var = rm.freilauf_mit_varianz(a0, a1, b, s.luft, gamma, uu, a_arr, d.t_aussen,
                                           d.sonne, h0, xs[h0 - 1], ps_voll[h0 - 1],
                                           rm.rauschen(s, e.werte), len(heute) - 1)
         frei_heute = np.column_stack([mu, Z95 * np.sqrt(var + VAR_STUFE)])
@@ -447,7 +474,7 @@ def bewerte(d: RaumDaten, e: FitErgebnis,
     else:
         frei_heute = np.zeros((0, 2))
     i0 = int(np.flatnonzero(d.maske(*TEST))[0])
-    frei = rm.simuliere(a0, a1, b, gamma, d.u, a_arr, d.t_aussen, d.sonne, i0, xs[i0 - 1],
+    frei = rm.simuliere(a0, a1, b, gamma, uu, a_arr, d.t_aussen, d.sonne, i0, xs[i0 - 1],
                         len(d.u) - i0 - 1)
     return Bewertung(d.kuerzel, e.struktur, xs, ps, innov, svar, a_arr, vh, frei, kz, frei_heute)
 

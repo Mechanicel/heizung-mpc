@@ -75,10 +75,22 @@ def _aufbereiten(mit_plots: bool) -> int:
     return 0
 
 
-def _fit(raeume: list[str], tage: int | None, kerne: int | None) -> int:
-    from .fitlauf import fit_alle
+def _fit(raeume: list[str], tage: int | None, kerne: int | None, neu: bool) -> int:
+    from .fitlauf import bewerten, modellbau
 
-    fit_alle(raeume, tage=tage, kerne=kerne, ausgabe=lambda s: print(s, flush=True))
+    def aus(s: str) -> None:
+        print(s, flush=True)
+
+    modellbau(raeume, tage=tage, kerne=kerne, neu=neu, ausgabe=aus)
+    if tage is None:
+        bewerten(raeume, ausgabe=aus)
+    return 0
+
+
+def _bewerten(raeume: list[str]) -> int:
+    from .fitlauf import bewerten
+
+    bewerten(raeume, ausgabe=lambda s: print(s, flush=True))
     return 0
 
 
@@ -105,6 +117,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="nur die letzten n Trainingstage (schneller Entwicklungslauf)")
     p.add_argument("--kerne", type=int, default=None,
                    help="Anzahl paralleler Prozesse (Standard: ein Prozess je Raum)")
+    p.add_argument("--neu", action="store_true", help="Zwischenergebnisse verwerfen")
+    p = unter.add_parser("bewerten", help="Vorhersagetest mit den gespeicherten Modellen "
+                         "(neue Tage kommen automatisch dazu)")
+    p.add_argument("--raum", nargs="+", default=["WZ", "SZ", "KU", "AZ"])
     args = parser.parse_args(argv)
     if args.befehl == "check":
         return _check()
@@ -117,7 +133,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.befehl == "aufbereiten":
         return _aufbereiten(not args.ohne_plots)
     if args.befehl == "fit":
-        return _fit(args.raum, args.tage, args.kerne)
+        return _fit(args.raum, args.tage, args.kerne, args.neu)
+    if args.befehl == "bewerten":
+        return _bewerten(args.raum)
     if args.befehl == "plots":
         from .plots import erstelle_plots
 
