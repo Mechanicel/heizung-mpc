@@ -99,3 +99,98 @@ def tag_figur(df: pd.DataFrame, raum: str, datum: date) -> go.Figure:
         legend={"orientation": "h", "y": -0.08}, template="plotly_white",
     )
     return fig
+
+
+FARBEN = {"WZ": "#1f77b4", "SZ": "#2ca02c", "KU": "#ff7f0e", "AZ": "#9467bd", "alle": "#111111"}
+
+
+def verlauf_figur(bew: pd.DataFrame) -> go.Figure:
+    """±0,2-Quote des Modells je Testtag (ruhig / mit Änderung), mit 80-%-Ziel."""
+    fig = make_subplots(rows=1, cols=2, shared_yaxes=True,
+                        subplot_titles=("ruhig", "mit Änderung"), horizontal_spacing=0.05)
+    test = bew[~bew["zeitraum"].isin(["Training", "alle Testtage"])]
+    for spalte, sit in enumerate(("ruhig", "Änderung"), start=1):
+        t = test[test["situation"] == sit]
+        for raum in [*[r for r in RAUMNAMEN if r in set(t["raum"])], "alle"]:
+            r = t[t["raum"] == raum].sort_values("zeitraum")
+            if r.empty:
+                continue
+            fig.add_trace(go.Scatter(
+                x=r["zeitraum"], y=r["Modell ±0,2"] * 100, mode="lines+markers",
+                name="alle Räume" if raum == "alle" else RAUMNAMEN[raum], legendgroup=raum,
+                showlegend=spalte == 1, line={"color": FARBEN[raum],
+                                              "width": 3 if raum == "alle" else 1.5},
+                customdata=r["n"], hovertemplate="%{x}: %{y:.0f} % (n = %{customdata})"),
+                row=1, col=spalte)
+        alle = t[t["raum"] == "alle"].sort_values("zeitraum")
+        for spalte_name, name, strich in (("bleibt ±0,2", "„bleibt wie jetzt“ (alle)", "dot"),
+                                          ("Blueprint ±0,2", "Blueprint (alle)", "dash")):
+            if len(alle):
+                fig.add_trace(go.Scatter(
+                    x=alle["zeitraum"], y=alle[spalte_name] * 100, mode="lines", name=name,
+                    legendgroup=name, showlegend=spalte == 1,
+                    line={"color": "#888888", "dash": strich, "width": 1.5}), row=1, col=spalte)
+        fig.add_hline(y=80, line={"color": "#d62728", "dash": "dash", "width": 1}, row=1,
+                      col=spalte, annotation_text="Ziel 80 %" if spalte == 1 else None)
+    fig.update_yaxes(title_text="Treffer innerhalb ±0,2 K (%)", range=[0, 102], row=1, col=1)
+    fig.update_xaxes(type="category")
+    fig.update_layout(height=380, margin={"l": 60, "r": 20, "t": 40, "b": 30},
+                      template="plotly_white", legend={"orientation": "h", "y": -0.15})
+    return fig
+
+
+def vorhersage_figur(erg: dict, raum: str) -> go.Figure:
+    """Vorhersage ab einem Zeitpunkt mit Intervall, Blueprint, „bleibt wie jetzt“ und dem
+    tatsächlichen Verlauf; darunter Ventil und Heizphasen im selben Zeitfenster."""
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05,
+                        row_heights=[0.7, 0.3])
+    f, v, start = erg["fenster"], erg["verlauf"], erg["start"]
+    fig.add_trace(go.Scatter(x=f.index, y=f["fuehler_korr"], name="Fühler (tatsächlich)",
+                             mode="lines", line={"color": "black", "width": 2, "shape": "hv"}),
+                  row=1, col=1)
+    soll = f["soll"].where(~f["thermostat_aus"].fillna(False).astype(bool))
+    fig.add_trace(go.Scatter(x=f.index, y=soll, name="Soll", mode="lines",
+                             line={"color": "#d62728", "width": 1, "shape": "hv"}), row=1, col=1)
+    fig.add_trace(go.Scatter(x=list(v.index) + list(v.index[::-1]),
+                             y=list(v["oben"]) + list(v["unten"][::-1]), fill="toself",
+                             fillcolor="rgba(31,119,180,0.15)", line={"width": 0},
+                             name="95-%-Intervall", hoverinfo="skip"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=v.index, y=v["modell"], name="Modell", mode="lines",
+                             line={"color": "#1f77b4", "width": 2.5}), row=1, col=1)
+    fig.add_trace(go.Scatter(x=v.index, y=v["blueprint"], name="Blueprint", mode="lines",
+                             line={"color": "#7f7f7f", "dash": "dash", "width": 1.5}),
+                  row=1, col=1)
+    fig.add_trace(go.Scatter(x=v.index, y=v["bleibt"], name="„bleibt wie jetzt“", mode="lines",
+                             line={"color": "#bcbd22", "dash": "dot", "width": 1.5}),
+                  row=1, col=1)
+    fig.add_trace(go.Scatter(x=f.index, y=f["ventil"], name="Ventil %", mode="lines",
+                             line={"color": "#2ca02c", "width": 1.5, "shape": "hv"}), row=2, col=1)
+    fig.add_trace(go.Scatter(x=f.index, y=f["heizt"].fillna(False).astype(float) * 100,
+                             name="Thermostat heizt", mode="lines", fill="tozeroy",
+                             fillcolor="rgba(44,160,44,0.15)", line={"width": 0},
+                             hoverinfo="skip"), row=2, col=1)
+    for zeile in (1, 2):
+        fig.add_vline(x=start, line={"color": "#555", "dash": "dot", "width": 1}, row=zeile,
+                      col=1)
+    werte = pd.concat([f["fuehler_korr"], v["unten"], v["oben"]]).dropna()
+    if len(werte):
+        fig.update_yaxes(range=[werte.min() - 0.3, werte.max() + 0.3], row=1, col=1)
+    fig.update_yaxes(title_text="°C", row=1, col=1)
+    fig.update_yaxes(title_text="%", range=[-3, 103], row=2, col=1)
+    fig.update_xaxes(tickformat="%H:%M")
+    fig.update_layout(
+        title=f"{RAUMNAMEN.get(raum, raum)} – Vorhersage ab {start:%d.%m.%Y %H:%M}",
+        height=560, margin={"l": 60, "r": 20, "t": 50, "b": 30}, hovermode="x unified",
+        template="plotly_white", legend={"orientation": "h", "y": -0.12})
+    return fig
+
+
+def tagesgang_figur(faktor: pd.Series) -> go.Figure:
+    fig = go.Figure(go.Scatter(x=faktor.index, y=faktor.to_numpy(), mode="lines",
+                               line={"color": "#1f77b4", "width": 2}))
+    fig.add_hline(y=1, line={"color": "#888", "dash": "dot", "width": 1})
+    fig.update_xaxes(title_text="Uhrzeit (h)", tickvals=list(range(0, 25, 3)), range=[0, 24])
+    fig.update_yaxes(title_text="Faktor (1 = Mittel)")
+    fig.update_layout(height=260, margin={"l": 60, "r": 20, "t": 20, "b": 40},
+                      template="plotly_white", showlegend=False)
+    return fig

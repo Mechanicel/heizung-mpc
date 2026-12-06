@@ -102,3 +102,205 @@ def live_werte(ha) -> dict[str, dict]:
             if klima.get("last_updated") else None,
         }
     return erg
+
+
+# ---------------------------------------------------------------- Bewertung
+
+SITUATIONEN = ("ruhig", "Änderung", "alle")
+
+
+def vorhersagen_aktiv(eng: Engine, auswahl: str, horizont: int) -> pd.DataFrame:
+    """Vorhersagen der aktiven Endmodelle in der Form, die `vorhersagetest.kennzahlen` erwartet
+    (y{h}, m{h}, hw{h}, bp{h}, pers, Situationen), mit Spalte `zeitraum` (Training/Testtag)."""
+    from .db import modelle
+
+    teile = []
+    for k in RAEUME:
+        fin = modelle.lade_final(eng, k)
+        if fin is None:
+            continue
+        with eng.connect() as c:
+            v = pd.read_sql(text(
+                "SELECT raum, start, wert, intervall_halb, blueprint, bleibt, ist, puls, "
+                "morgens, nach_lueften, aenderung FROM vorhersagen WHERE modell_id = :m "
+                "AND auswahl = :a AND horizont = :h"), c,
+                params={"m": fin["id"], "a": auswahl, "h": horizont})
+        if v.empty:
+            continue
+        start = pd.to_datetime(v["start"], utc=True).dt.tz_convert(TZ)
+        train_bis = pd.Timestamp(fin["train"][1]).tz_convert(TZ)
+        teile.append(pd.DataFrame({
+            "raum": v["raum"], "start": start,
+            "zeitraum": [("Training" if s < train_bis else f"{s:%Y-%m-%d}") for s in start],
+            "satz": [("Training" if s < train_bis else f"Test {s:%d.%m.}") for s in start],
+            f"y{horizont}": v["ist"], f"m{horizont}": v["wert"],
+            f"hw{horizont}": v["intervall_halb"], f"bp{horizont}": v["blueprint"],
+            "pers": v["bleibt"], "Puls": v["puls"].astype(bool),
+            "morgens": v["morgens"].astype(bool), "nach Lüften": v["nach_lueften"].astype(bool),
+            "Änderung": v["aenderung"].astype(bool), "ruhig": ~v["aenderung"].astype(bool),
+            "alle": True,
+        }))
+    return pd.concat(teile, ignore_index=True) if teile else pd.DataFrame()
+
+
+def bewertung(eng: Engine, auswahl: str = "realistisch", horizont: int = 60) -> pd.DataFrame:
+    """Kennzahlen je Raum (und „alle“) × Zeitraum (Training, jeder Testtag, alle Testtage) ×
+    Situation – mit denselben Formeln wie der Bericht (`vorhersagetest.kennzahlen`)."""
+    from .bewertung.vorhersagetest import kennzahlen
+
+    v = vorhersagen_aktiv(eng, auswahl, horizont)
+    if v.empty:
+        return pd.DataFrame()
+    testtage = sorted(z for z in v["zeitraum"].unique() if z != "Training")
+    zeitraeume = ["Training", *testtage] + (["alle Testtage"] if len(testtage) > 1 else [])
+    zeilen = []
+    for raum in [*[k for k in RAEUME if k in set(v["raum"])], "alle"]:
+        vr = v if raum == "alle" else v[v["raum"] == raum]
+        for zr in zeitraeume:
+            vz = vr[vr["zeitraum"] != "Training"] if zr == "alle Testtage" else \
+                vr[vr["zeitraum"] == zr]
+            for sit in SITUATIONEN:
+                t = vz[vz[sit]]
+                if len(t):
+                    zeilen.append({"raum": raum, "zeitraum": zr, "situation": sit,
+                                   **kennzahlen(t, horizont)})
+    return pd.DataFrame(zeilen)
+
+
+# ---------------------------------------------------------------- Vorhersage zu einem Zeitpunkt
+
+_RAUMDATEN: dict[tuple[str, object], object] = {}
+
+
+def _raumdaten(eng: Engine, raum: str):
+    """Raumdaten mit Cache je Datenstand (das Laden dauert etwa eine Sekunde)."""
+    from .modell.raumdaten import lade_raumdaten
+
+    schluessel = (raum, rohwerte.export_ende(eng))
+    if schluessel not in _RAUMDATEN:
+        for k in [k for k in _RAUMDATEN if k[0] == raum]:
+            del _RAUMDATEN[k]
+        _RAUMDATEN[schluessel] = lade_raumdaten(raum, eng=eng)
+    return _RAUMDATEN[schluessel]
+
+
+def vorhersage_verlauf(eng: Engine, raum: str, zeitpunkt: pd.Timestamp,
+                       vorher_min: int = 120, horizont: int = 60) -> dict | None:
+    """Vorhersage Minute für Minute ab `zeitpunkt` mit kalibriertem 95-%-Intervall, dazu
+    Blueprint-Vorhersage, „bleibt wie jetzt“ und das tatsächliche Zeitfenster.
+
+    Das Intervall nutzt die Kalibrierfaktoren der Situation zum Zeitpunkt; zwischen 30 und
+    60 min wird linear interpoliert, vor 30 min gilt der 30-min-Faktor.
+    """
+    import numpy as np
+
+    from .bewertung.bewerten import aktives_modell
+    from .modell import blueprint as bp
+    from .modell.mehrschritt import situationen
+    from .modell.raumdaten import VAR_STUFE
+
+    m, c, _ = aktives_modell(eng, raum)
+    d = _raumdaten(eng, raum)
+    zp = pd.Timestamp(zeitpunkt).tz_convert(TZ).floor("min")
+    s = int(d.index.searchsorted(zp))
+    if s >= len(d.index) or d.index[s] != zp:
+        return None
+    h = np.arange(1, horizont + 1, dtype=np.int64)
+    mu, var = m.vorhersage(d, np.array([s], dtype=np.int64), True, h)
+    sit = situationen(d, np.array([s]))
+    klasse = "Änderung" if bool(sit["Änderung"].iloc[0]) else "ruhig"
+    faktoren = c[klasse] if isinstance(c, dict) else c
+    halb = np.sqrt(var[0] + VAR_STUFE) * np.interp(h, [30, 60], faktoren)
+    df = d.df
+    v17, vpg = bp.lade_verlust(raum)
+    te = bp.te_verlauf(d.fuehler, df["restwaerme"].to_numpy(float),
+                       df["nachheiz_faktor"].to_numpy(float), df["ventil"].to_numpy(float),
+                       v17, vpg)
+    bpv = bp.vorhersage(te, df["restwaerme"].to_numpy(float),
+                        df["nachheiz_faktor"].to_numpy(float), v17, vpg,
+                        np.array([s], dtype=np.int64), h)[0]
+    zeiten = d.index[s] + pd.to_timedelta(h, unit="min")
+    verlauf = pd.DataFrame({"modell": mu[0], "unten": mu[0] - halb, "oben": mu[0] + halb,
+                            "blueprint": bpv, "bleibt": d.fuehler[s]}, index=zeiten)
+    fenster = df.iloc[max(0, s - vorher_min): s + horizont + 1]
+    werte = {}
+    for hz in (30, 60):
+        ist = d.fuehler[s + hz] if s + hz < len(d.fuehler) else np.nan
+        werte[hz] = {"modell": float(mu[0][hz - 1]), "intervall": float(halb[hz - 1]),
+                     "blueprint": float(bpv[hz - 1]), "bleibt": float(d.fuehler[s]),
+                     "ist": float(ist)}
+    return {"start": d.index[s], "situation": klasse,
+            "puls": bool(sit["Puls"].iloc[0]), "morgens": bool(sit["morgens"].iloc[0]),
+            "nach_lueften": bool(sit["nach Lüften"].iloc[0]), "fit_ok": bool(d.fit_ok[s]),
+            "verlauf": verlauf, "fenster": fenster, "werte": werte}
+
+
+# ---------------------------------------------------------------- Modell
+
+
+def modell_uebersicht(eng: Engine) -> dict:
+    """Aktive Modelle in verständlichen Größen, gemeinsame Hausheizung, Modellbau-Protokoll."""
+    import numpy as np
+
+    from .db import modelle
+    from .modell import raummodell as rm
+
+    prot = modelle.lade_protokoll(eng) or {}
+    raeume = {}
+    for k in RAEUME:
+        fin = modelle.lade_final(eng, k)
+        if fin is None:
+            continue
+        w = fin["werte"]
+        s = rm.STRUKTUREN[fin["struktur"]]
+        a0, a1, b = rm.matrizen(s, w)
+        ia = s.luft
+        andere = [i for i in range(len(s.zustaende)) if i != ia]
+
+        def verlust_17(a: float, a0=a0, b=b, ia=ia, andere=andere, s=s) -> float:
+            """Abkühlrate ohne Heizen bei 17 °C innen, 0 °C außen, übrige Speicher im
+            Gleichgewicht (K/h, positiv = kühlt ab)."""
+            x = np.zeros(len(s.zustaende))
+            x[ia] = 17.0
+            c = b @ np.array([0.0, 0.0, a, 1.0, 0.0, 17.0])
+            if andere:
+                x[andere] = np.linalg.solve(a0[np.ix_(andere, andere)],
+                                            -(c[andere] + a0[np.ix_(andere, [ia])][:, 0] * 17))
+            return float(-60 * (a0 @ x + c)[ia])
+
+        groessen = {"Struktur": f"{s.name} – {s.text}"}
+        if "h" in s.zustaende:
+            ih = s.zustaende.index("h")
+            v30 = 0.3 ** w["gamma"]
+            groessen["Ladezeit Heizkörper bei Ventil 30 %"] = (
+                -1 / (a0 + v30 * a1)[ih, ih], "min")
+            groessen["Abkühlzeit Heizkörper"] = (w["tau_hk"], "min")
+        if "totzeit" in s.parameter:
+            groessen["Totzeit Ventil → Heizkörper"] = (w["totzeit"], "min")
+        groessen["Verlust bei 17 °C (0 °C außen), Hausheizung an"] = (verlust_17(1.0), "K/h")
+        groessen["Verlust bei 17 °C (0 °C außen), Nachtpause"] = (verlust_17(0.0), "K/h")
+        if "w" in s.zustaende:
+            iw = s.zustaende.index("w")
+            groessen["Zeitkonstante Wände"] = (-1 / a0[iw, iw] / 60, "h")
+        groessen["Steigleitung bei laufender Hausheizung"] = (w["k_steig"] * 60, "K/h")
+        groessen["Sonne bei voller Einstrahlung"] = (w["g_sonne"] * 60, "K/h")
+        groessen["Ventilkennlinie γ (1 = linear)"] = (w["gamma"], "")
+        groessen["Fühler-Versatz zur Stufengrenze"] = (w.get("fuehler_versatz", 0.0), "K")
+        cal = fin["c"] if isinstance(fin["c"], dict) else {"ruhig": fin["c"], "Änderung": fin["c"]}
+        groessen["Intervall-Faktor 60 min ruhig / mit Änderung"] = (
+            f"{cal['ruhig'][1]:.2f} / {cal['Änderung'][1]:.2f}".replace(".", ","), "")
+        raeume[k] = {"groessen": groessen, "erstellt": fin["erstellt"],
+                     "am_rand": prot.get("final", {}).get(k, {}).get("am_rand", [])}
+    return {"raeume": raeume, "gemeinsam": prot.get("gemeinsam", {}), "protokoll": prot}
+
+
+def tagesgang(gemeinsam: dict) -> pd.Series:
+    """Faktor der Hausheizung über den Tag (1 = Mittel), je Stunde."""
+    import numpy as np
+
+    stunden = np.arange(0, 24, 0.25)
+    om = 2 * np.pi * stunden / 24
+    g = {n: gemeinsam.get(n, 0.0) for n in ("a_c1", "a_s1", "a_c2", "a_s2")}
+    f = 1 + g["a_c1"] * np.cos(om) + g["a_s1"] * np.sin(om) + g["a_c2"] * np.cos(2 * om) \
+        + g["a_s2"] * np.sin(2 * om)
+    return pd.Series(f, index=stunden)
