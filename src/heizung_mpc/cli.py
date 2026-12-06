@@ -104,6 +104,27 @@ def _db_migrieren() -> int:
     return 0
 
 
+def _db_import() -> int:
+    from .db import engine
+    from .dbimport import importiere_parquet, pruefe_import
+    from .konfig import lade_konfig
+
+    raw = lade_konfig().data_dir / "raw"
+    eng = engine()
+    erg = importiere_parquet(eng, raw)
+    print(f"Import fertig: {erg['neu']} neue Zeilen, Daten bis {erg['bis']}")
+    abw = pruefe_import(eng, raw)
+    bericht = lade_konfig().data_dir / "bericht_db_import.md"
+    if abw.empty:
+        text = "# Prüfung DB-Import\n\nKeine Abweichungen: Anzahl je Entität und Tag gleich.\n"
+        print("Prüfung: keine Abweichungen (Anzahl je Entität und Tag in DB = Parquet).")
+    else:
+        text = "# Prüfung DB-Import\n\n" + abw.to_markdown(index=False) + "\n"
+        print(f"Prüfung: {len(abw)} Abweichungen, siehe {bericht}")
+    bericht.write_text(text, encoding="utf-8")
+    return 0 if abw.empty else 1
+
+
 def _db_status() -> int:
     from sqlalchemy import text
 
@@ -149,6 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--neu", action="store_true", help="Zwischenergebnisse verwerfen")
     unter.add_parser("db-migrieren", help="Datenbankschema anlegen/aktualisieren (Alembic)")
     unter.add_parser("db-status", help="Schema-Version, Zeilen je Tabelle, letzte Läufe")
+    unter.add_parser("db-import", help="Parquet-Archiv in die Datenbank (idempotent) + Prüfung")
     p = unter.add_parser("bewerten", help="Vorhersagetest mit den gespeicherten Modellen "
                          "(neue Tage kommen automatisch dazu)")
     p.add_argument("--raum", nargs="+", default=["WZ", "SZ", "KU", "AZ"])
@@ -167,11 +189,12 @@ def main(argv: list[str] | None = None) -> int:
         return _aufbereiten(not args.ohne_plots)
     if args.befehl == "fit":
         return _fit(args.raum, args.tage, args.kerne, args.neu)
-    if args.befehl in ("db-migrieren", "db-status"):
+    if args.befehl in ("db-migrieren", "db-status", "db-import"):
         from .konfig import KonfigFehler
 
         try:
-            return _db_migrieren() if args.befehl == "db-migrieren" else _db_status()
+            return {"db-migrieren": _db_migrieren, "db-status": _db_status,
+                    "db-import": _db_import}[args.befehl]()
         except KonfigFehler as e:
             print(f"Fehler: {e}", file=sys.stderr)
             return 1

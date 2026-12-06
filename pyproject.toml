@@ -38,8 +38,11 @@ packages = ["src/heizung_mpc"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# kein Cache-Ordner im Projekt (liegt in OneDrive)
+addopts = "-p no:cacheprovider"
 markers = ["db: braucht eine Test-Datenbank (testcontainers/Docker oder TEST_DATABASE_URL)"]
 
 [tool.ruff]
 line-length = 100
+cache-dir = "~/.cache/heizung-mpc/ruff"  # nicht im Projektordner (OneDrive)
 target-version = "py312"

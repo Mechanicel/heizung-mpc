@@ -16,6 +16,7 @@ import subprocess
 import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import lru_cache
 
 import pandas as pd
@@ -54,54 +55,74 @@ def _schluessel(name: str) -> int:
 
 @contextmanager
 def sperre(conn: Connection, name: str = "datenlauf", warten: bool = False) -> Iterator[None]:
-    """Sitzungsweite Sperre. Ohne `warten` meldet ein zweiter Start sofort „läuft schon“."""
+    """Sitzungsweite Sperre auf der (Steuer-)Verbindung `conn`. Ohne `warten` meldet ein
+    zweiter Start sofort „läuft schon“."""
     k = _schluessel(name)
     if warten:
         conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": k})
+        conn.commit()
     else:
         ok = conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": k}).scalar()
+        laufend = None if ok else conn.execute(text(
+            "SELECT id, art, start FROM laeufe WHERE status = 'läuft' "
+            "ORDER BY start DESC LIMIT 1")).first()
+        conn.commit()
         if not ok:
-            laufend = conn.execute(text(
-                "SELECT id, art, start FROM laeufe WHERE status = 'läuft' "
-                "ORDER BY start DESC LIMIT 1")).first()
-            info = f" (Lauf {laufend.id}, {laufend.art}, seit {laufend.start:%d.%m. %H:%M})" \
-                if laufend else ""
+            info = f" (Lauf {laufend.id}, {laufend.art}, seit {laufend.start:%d.%m. %H:%M})"                 if laufend else ""
             raise LaeuftSchon(f"Ein anderer Datenlauf läuft schon{info}.")
     try:
         yield
     finally:
+        conn.rollback()
         conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": k})
+        conn.commit()
+
+
+@dataclass
+class Lauf:
+    """Laufender Datenlauf: `conn` für die Arbeit (Transaktionen mit `with conn.begin():`),
+    `id` für Verweise, `melde()` schreibt eine Zwischenmeldung ins Protokoll."""
+
+    conn: Connection
+    id: int
+    _steuer: Connection
+
+    def melde(self, meldung: str) -> None:
+        self._steuer.execute(text("UPDATE laeufe SET meldung = :m WHERE id = :i"),
+                             {"m": meldung[:2000], "i": self.id})
+        self._steuer.commit()
 
 
 @contextmanager
 def lauf(eng: Engine, art: str, parameter: dict | None = None,
-         warten: bool = False) -> Iterator[tuple[Connection, int]]:
-    """Datenlauf mit Sperre und Protokoll in `laeufe`. Liefert (Verbindung, lauf_id).
+         warten: bool = False) -> Iterator[Lauf]:
+    """Datenlauf mit Sperre und Protokoll in `laeufe`.
 
-    Die Verbindung arbeitet im Autocommit-Modus; jede Teilaufgabe öffnet ihre eigene
-    Transaktion (`with conn.begin():`), damit ein Abbruch keine halben Daten hinterlässt.
+    Zwei Verbindungen: die Steuerverbindung hält die Sperre und schreibt das Protokoll
+    (sofort festgeschrieben), die Arbeitsverbindung macht die Datenarbeit in eigenen
+    Transaktionen – ein Abbruch hinterlässt keine halben Daten.
     """
-    with eng.connect() as conn:
-        conn = conn.execution_options(isolation_level="AUTOCOMMIT")
-        with sperre(conn, warten=warten):
-            lauf_id = conn.execute(text(
-                "INSERT INTO laeufe (art, start, status, code_version, parameter) "
-                "VALUES (:a, now(), 'läuft', :v, CAST(:p AS jsonb)) RETURNING id"),
-                {"a": art, "v": code_version(), "p": json.dumps(parameter or {})}).scalar_one()
-            try:
-                yield conn, lauf_id
-            except BaseException as e:
-                conn.execute(text(
-                    "UPDATE laeufe SET ende = now(), status = 'fehler', meldung = :m "
-                    "WHERE id = :i"), {"m": f"{type(e).__name__}: {e}"[:2000], "i": lauf_id})
-                raise
-            conn.execute(text("UPDATE laeufe SET ende = now(), status = 'ok' WHERE id = :i "
-                              "AND status = 'läuft'"), {"i": lauf_id})
-
-
-def melde(conn: Connection, lauf_id: int, meldung: str) -> None:
-    conn.execute(text("UPDATE laeufe SET meldung = :m WHERE id = :i"),
-                 {"m": meldung[:2000], "i": lauf_id})
+    with eng.connect() as steuer, sperre(steuer, warten=warten):
+        lauf_id = steuer.execute(text(
+            "INSERT INTO laeufe (art, start, status, code_version, parameter) "
+            "VALUES (:a, now(), 'läuft', :v, CAST(:p AS jsonb)) RETURNING id"),
+            {"a": art, "v": code_version(), "p": json.dumps(parameter or {})}).scalar_one()
+        steuer.commit()
+        try:
+            with eng.connect() as arbeit:
+                yield Lauf(arbeit, lauf_id, steuer)
+                if arbeit.in_transaction():
+                    arbeit.commit()
+        except BaseException as e:
+            steuer.rollback()
+            steuer.execute(text(
+                "UPDATE laeufe SET ende = now(), status = 'fehler', meldung = :m "
+                "WHERE id = :i"), {"m": f"{type(e).__name__}: {e}"[:2000], "i": lauf_id})
+            steuer.commit()
+            raise
+        steuer.execute(text("UPDATE laeufe SET ende = now(), status = 'ok' WHERE id = :i"),
+                       {"i": lauf_id})
+        steuer.commit()
 
 
 def kopiere(conn: Connection, tabelle: str, df: pd.DataFrame) -> int:
