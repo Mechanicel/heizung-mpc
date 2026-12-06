@@ -165,11 +165,47 @@ def _db_status(args) -> int:
             print(f"  {t:12s} {n:>10,d} Zeilen".replace(",", "."))
         stand = c.execute(text("SELECT min(geholt_bis) FROM export_stand")).scalar()
         if stand:
-            print(f"  Export-Stand: {stand:%d.%m.%Y %H:%M} UTC")
+            from .konfig import TZ
+
+            print(f"  Export-Stand: {stand.astimezone(TZ):%d.%m.%Y %H:%M} Uhr")
         for z in c.execute(text("SELECT id, art, start, status, meldung FROM laeufe "
                                 "ORDER BY id DESC LIMIT 6")):
             print(f"  Lauf {z.id}: {z.art}, {z.start:%d.%m. %H:%M}, {z.status}"
                   + (f" – {z.meldung}" if z.meldung else ""))
+    return 0
+
+
+def _ui(args) -> int:
+    try:
+        from .ui.app import starte
+    except ImportError as e:
+        print("Die Oberfläche braucht das Extra „ui“: "
+              "uv sync --extra ui  (Fehler: " + str(e) + ")", file=sys.stderr)
+        return 1
+    starte()
+    return 0
+
+
+def _passwort_zuruecksetzen(args) -> int:
+    from getpass import getpass
+
+    from .ui import anmeldung as anm
+
+    eng = _engine()
+    if args.loeschen:
+        anm.loesche_passwort(eng)
+        print("Passwort gelöscht. Beim nächsten Aufruf der Oberfläche wird ein neues festgelegt.")
+        return 0
+    neu = getpass(f"Neues Passwort (mindestens {anm.MIN_LAENGE} Zeichen): ")
+    if neu != getpass("Wiederholen: "):
+        print("Fehler: Die Passwörter stimmen nicht überein.", file=sys.stderr)
+        return 1
+    try:
+        anm.setze_passwort(eng, neu)
+    except ValueError as e:
+        print(f"Fehler: {e}", file=sys.stderr)
+        return 1
+    print("Passwort gesetzt. Alle bisherigen Sitzungen sind abgemeldet.")
     return 0
 
 
@@ -209,6 +245,11 @@ def _parser() -> argparse.ArgumentParser:
     befehl("db-migrieren", _db_migrieren, "Datenbankschema anlegen/aktualisieren (Alembic)")
     befehl("db-status", _db_status, "Schema-Version, Zeilen je Tabelle, letzte Läufe")
     befehl("db-import", _db_import, "Parquet-Archiv in die Datenbank (idempotent) + Prüfung")
+    befehl("ui", _ui, "Oberfläche starten (UI_HOST:UI_PORT, Standard 127.0.0.1:8080)")
+    p = befehl("passwort-zuruecksetzen", _passwort_zuruecksetzen,
+               "Passwort der Oberfläche neu setzen (meldet alle Sitzungen ab)")
+    p.add_argument("--loeschen", action="store_true",
+                   help="Passwort löschen; die Oberfläche fragt beim nächsten Aufruf neu")
     return parser
 
 

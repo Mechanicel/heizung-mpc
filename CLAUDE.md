@@ -21,7 +21,7 @@ Einweisung für Claude Code. Bitte zu Beginn jeder Sitzung lesen, dazu `PLAN.md`
 5. Antworten auf Deutsch. Vor größeren Änderungen kurz erklären, was und warum; der Nutzer entscheidet. Fachbegriffe erklären, wenn sie neu sind.
 6. Git: Der Nutzer möchte, dass du das Repo anlegst und pushst. Vor dem Anlegen des GitHub-Repos und vor jedem Push kurz zeigen, was hineingeht.
 7. Virtuelle Umgebung **nicht** im Projektordner anlegen (der liegt in OneDrive, das würde Tausende Dateien synchronisieren), z. B. unter `%USERPROFILE%\.venvs\` bzw. mit `UV_PROJECT_ENVIRONMENT`.
-8. Alle Daten (Rohdaten, aufbereitete Daten, Plots) liegen unter `privat/data/`. Rohdaten unverändert aufheben (`privat/data/raw/`), alles Weitere reproduzierbar daraus ableiten.
+8. Rohdaten unverändert aufheben (Tabelle `rohwerte` in der Datenbank, zusätzlich als Parquet-Archiv unter `privat/data/raw/`), alles Weitere reproduzierbar daraus ableiten. Berichte und Plots liegen unter `privat/data/`.
 
 ## Physik und Eigenheiten, die das Modell kennen muss
 - **Raumfühler SNZB-02D:** meldet nur bei Änderung, in 0,2-K-Stufen; Lücken bis ~2,7 h ohne Meldung sind normal. Zwischen zwei Meldungen liegt die echte Temperatur grob im Band ±0,1…0,2 K um den letzten Wert → als Band behandeln, nicht als exakten Wert.
@@ -50,7 +50,7 @@ Einweisung für Claude Code. Bitte zu Beginn jeder Sitzung lesen, dazu `PLAN.md`
 
 ## Code-Aufbau
 - Paket `src/heizung_mpc/` mit Unterpaketen `daten/` (HA lesen, Export, Parquet-Archiv, Aufbereitung), `db/` (PostgreSQL: Rohwerte, Minutenraster, Modelle, Vorhersagen), `modell/` (Kalman-Kern, Strukturen, Schätzung, Modellbau in Stufen, Blueprint-Nachbildung) und `bewertung/` (Vorhersagetest, Bericht). Übersicht je Datei: README, „Aufbau des Codes“.
-- Abhängigkeiten nur in eine Richtung: `konfig`/`entitaeten` ← `db` ← `daten`/`modell` ← `bewertung` ← `ablauf`/`cli` (später `ui/`). Kern und Schätzung (`modell/raummodell`, `kalman`, `schaetzung`, `mehrschritt`) kennen die Datenbank nicht; nur `modell/raumdaten` (Laden) und `modell/modellbau` (Zwischenstände) greifen auf `db` zu.
+- Abhängigkeiten nur in eine Richtung: `konfig`/`entitaeten` ← `db` ← `daten`/`modell` ← `bewertung` ← `ablauf`/`cli`/`ui`. Die Oberfläche (`ui/`, optionales Extra) ruft nur Paketfunktionen auf; reine Abfragen für sie stehen in `abfragen.py`. Kern und Schätzung (`modell/raummodell`, `kalman`, `schaetzung`, `mehrschritt`) kennen die Datenbank nicht; nur `modell/raumdaten` (Laden) und `modell/modellbau` (Zwischenstände) greifen auf `db` zu.
 - Befehle und Tests immer mit `UV_PROJECT_ENVIRONMENT=%USERPROFILE%\.venvs\heizung-mpc` ausführen (sonst legt `uv run` eine `.venv` im Projektordner an, siehe Regel 7).
 - Refaktorierungen gegen die Vergleichsbasis prüfen: `heizung-mpc bewerten` muss dieselben Werte in `vorhersagen`/`bewertungen` liefern.
 

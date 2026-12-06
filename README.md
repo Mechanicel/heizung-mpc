@@ -55,6 +55,7 @@ src/heizung_mpc/
   entitaeten.py     welche HA-Entitäten geholt werden (nur Heizung, Fenster, Wetter, Sonne)
   jsonwerte.py      Zahlen sicher nach JSON (NaN/inf) und zurück
   plots.py          Tagesplots und Testtag-Plots
+  abfragen.py       Abfragen für die Oberfläche (ohne UI-Abhängigkeit)
   daten/            Daten holen und aufbereiten
     ha.py             Nur-Lese-Client für die HA-REST-API
     export.py         Verlauf inkrementell nach `rohwerte`
@@ -78,11 +79,33 @@ src/heizung_mpc/
     vorhersagetest.py Modell gegen „bleibt wie jetzt“ und Blueprint, Kennzahlen
     bewerten.py       Test aller Räume → Datenbank, Bericht, Plots
     bericht.py        Markdown-Bericht zu Modellbau und Vorhersagetest
+  ui/               Oberfläche (NiceGUI + Plotly, optionales Extra „ui“)
+    app.py            Seiten, Anmeldung, „Daten aktualisieren“
+    anmeldung.py      Passwort-Hash (scrypt), Sitzungs-Cookie, Sperre nach Fehlversuchen
+    abbildungen.py    Plotly-Diagramme
 ```
 
 Einstiegspunkte für eine Oberfläche (ruft nur Paketfunktionen auf):
 `ablauf.aktualisieren`, `bewertung.bewerten.bewerten`, `db.rohwerte.lade_minuten` /
 `lade_roh`, `db.modelle.lade_final` / `lade_stufen` / `lade_protokoll`.
+
+## Oberfläche
+Nur lokal erreichbar (Standard `127.0.0.1:8080`, siehe `UI_HOST`/`UI_PORT` in `.env`), mit
+Anmeldung. Braucht die Datenbank und `UI_SESSION_SECRET` in `.env`.
+
+```powershell
+uv sync --extra ui                         # einmalig: NiceGUI und Plotly installieren
+uv run heizung-mpc ui                      # starten, dann http://127.0.0.1:8080 öffnen
+uv run heizung-mpc passwort-zuruecksetzen  # neues Passwort (meldet alle Sitzungen ab)
+uv run heizung-mpc passwort-zuruecksetzen --loeschen   # beim nächsten Aufruf neu festlegen
+```
+
+Beim ersten Aufruf wird ein Passwort festgelegt (mindestens 10 Zeichen); gespeichert wird nur
+ein scrypt-Hash in der Datenbank. Nach 5 Fehlversuchen ist die Anmeldung 5 Minuten gesperrt.
+
+- **Übersicht:** je Raum Temperatur, Soll, Ventil, Fenster, Stand der Daten; optional live aus
+  Home Assistant (nur lesend); Knopf „Daten aktualisieren“ (export → aufbereiten → bewerten).
+- **Tag ansehen:** Raum und Datum wählen; Kurven mit Zoom, Markierungen per Legende ein/aus.
 
 ## Datenbank (PostgreSQL per Docker)
 Zugangsdaten in `.env` eintragen (`POSTGRES_*`, siehe `.env.example`). Die Daten liegen in

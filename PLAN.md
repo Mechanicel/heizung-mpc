@@ -53,6 +53,8 @@ Jeder Schritt endet mit einem Ergebnis, das der Nutzer ansehen kann. Nach jedem 
 - Ansichten: Daten je Raum und Tag, Modellparameter, Vorhersage-Test, Vergleich mit dem heutigen Modell; später Live-Zustand und geplante Pulse.
 - Kern (Daten, Modell, Schätzung, Test, später MPC) ohne Abhängigkeit von der Oberfläche. Die Oberfläche kommt als eigenes Unterpaket `ui/` dazu und ruft nur Paketfunktionen auf (Einstiegspunkte siehe README, „Aufbau des Codes“).
 - Oberfläche nur im Heimnetz bzw. lokal erreichbar, kein öffentliches Hosting.
+- Stand: NiceGUI + Plotly mit Anmeldung (scrypt-Hash in der DB, signiertes Sitzungs-Cookie, Sperre nach Fehlversuchen); Seiten Übersicht und Tag ansehen fertig, als Nächstes Vorhersage, Bewertung, Modell.
+- Später auf dem Heimserver im Heimnetz erreichbar oder als Panel in Home Assistant, dann nur mit HTTPS (Reverse-Proxy) und `UI_COOKIE_SECURE=true`.
 
 ## 6. Schattenbetrieb (nur nach Freigabe des Nutzers)
 - Dienst liest alle 2–5 min den Zustand aus HA, schätzt den Raumzustand, plant Pulse über die nächsten Stunden (zunächst durch Simulieren von Kandidaten-Pulsfolgen, Ziel: Fühler bleibt auf Soll, nie darüber), schreibt nichts nach HA, protokolliert nur.
