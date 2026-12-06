@@ -22,7 +22,6 @@ gemeinsamen Parametern – bis sich die Summe um weniger als 0,5 verbessert.
 from __future__ import annotations
 
 import json
-import shutil
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
@@ -33,15 +32,15 @@ import pandas as pd
 from scipy.optimize import minimize
 from scipy.stats import chi2
 
+from . import db
+from . import dbmodell as dbm
 from . import raummodell as rm
 from . import schaetzung as sz
 
-STUFEN = sz.MODELL_ORDNER / "stufen"
 # Nachbarkopplung (Stufe B3) ist in KU/AZ signifikant, verschlechterte am Testtag 06.12. aber
 # die 60-min-Vorhersage mit Änderung (65 % → 62 % innerhalb ±0,2 K). Erweiterungen müssen
 # sich auch an Testtagen bewähren → vorerst nur geprüft, nicht übernommen.
 NACHBARN_UEBERNEHMEN = False
-FINAL = sz.MODELL_ORDNER / "final"
 
 
 def zusatz_von(f: sz.FitErgebnis, ohne: tuple[str, ...] = ()) -> tuple[str, ...]:
@@ -100,22 +99,22 @@ def _parallel(fn, auftraege: list[tuple], kerne: int, ausgabe) -> list[dict]:
 # ---------------------------------------------------------------- Zwischenspeicher
 
 
-def _pfad(basis: Path, stufe: str, k: str) -> Path:
-    return basis / stufe / f"{k}.json"
+class Speicher:
+    """Zwischenstände des Modellbaus in der Datenbank (Tabelle `modelle`).
 
+    Ohne `neu` werden vorhandene Ergebnisse mit gleichem Trainingszeitraum wiederverwendet
+    (ein abgebrochener Lauf setzt dort fort); mit `neu` zählen nur Ergebnisse dieses Laufs.
+    """
 
-def _lade(basis: Path, stufe: str, raeume: list[str]) -> dict[str, dict] | None:
-    if all(_pfad(basis, stufe, k).exists() for k in raeume):
-        return {k: json.loads(_pfad(basis, stufe, k).read_text(encoding="utf-8"))
-                for k in raeume}
-    return None
+    def __init__(self, eng, lauf, train, neu: bool) -> None:
+        self.eng, self.lauf, self.train, self.neu = eng, lauf, train, neu
 
+    def lade(self, stufe: str, raeume: list[str]) -> dict[str, dict] | None:
+        return dbm.lade_stufen(self.eng, stufe, raeume, self.train,
+                               self.lauf.id if self.neu else None)
 
-def _speichere(basis: Path, stufe: str, k: str, inhalt: dict) -> None:
-    p = _pfad(basis, stufe, k)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(inhalt, indent=1, ensure_ascii=False, default=float),
-                 encoding="utf-8")
+    def speichere(self, stufe: str, raum: str, inhalt: dict) -> None:
+        dbm.speichere_stufe(self.lauf.conn, self.lauf.id, raum, stufe, inhalt, self.train)
 
 
 # ---------------------------------------------------------------- gemeinsame Parameter
@@ -191,40 +190,47 @@ def _aus_stufe(st: dict[str, dict]) -> tuple[dict[str, sz.FitErgebnis], dict[str
 # ---------------------------------------------------------------- Ablauf
 
 
-def modellbau(raeume: list[str], tage: int | None = None, kerne: int | None = None,
+def modellbau(eng, raeume: list[str], tage: int | None = None, kerne: int | None = None,
               neu: bool = False, ausgabe=print) -> dict:
+    """Modellbau in Stufen. Läuft als Datenlauf (Sperre, Protokoll); Zwischenstände und
+    Endmodelle landen in der Datenbank."""
+    with db.lauf(eng, "modellbau", {"raeume": raeume, "tage": tage, "neu": neu}) as lauf:
+        sp = Speicher(eng, lauf, sz.training(tage), neu)
+        prot = _modellbau(sp, lauf, raeume, tage, kerne, ausgabe)
+        lauf.melde(f"fertig nach {prot['laufzeit_s']:.0f} s")
+    return prot
+
+
+def _modellbau(sp: Speicher, lauf, raeume: list[str], tage: int | None, kerne: int | None,
+               ausgabe) -> dict:
     kerne = kerne or min(len(raeume), 8)
     t_start = time.perf_counter()
-    basis_dir = STUFEN if tage is None else sz.MODELL_ORDNER / f"stufen_{tage}tage"
-    final_dir = FINAL if tage is None else sz.MODELL_ORDNER / f"final_{tage}tage"
-    if neu and basis_dir.exists():
-        shutil.rmtree(basis_dir)
     prot: dict = {"train": [str(t) for t in sz.training(tage)], "raeume": raeume}
     R = len(raeume)
 
     # A: Vorwärtsauswahl
-    a = _lade(basis_dir, "A", raeume)
+    a = sp.lade("A", raeume)
     if a is None:
         ausgabe("Stufe A: Vorwärtsauswahl je Raum")
         for r in _parallel(_w_vorwaerts, [(k, tage) for k in raeume], kerne, ausgabe):
-            _speichere(basis_dir, "A", r["k"], r)
-        a = _lade(basis_dir, "A", raeume)
+            sp.speichere("A", r["k"], r)
+        a = sp.lade("A", raeume)
     prot["A"] = {k: {"tests": a[k]["tests"], "gewaehlt": a[k]["gewaehlt"]} for k in raeume}
     basis = {k: next(sz.FitErgebnis.aus_dict(e) for e in a[k]["ergebnisse"]
                      if e["struktur"] == a[k]["gewaehlt"]) for k in raeume}
 
     # B: Totzeit
-    b = _lade(basis_dir, "B", raeume)
+    b = sp.lade("B", raeume)
     if b is None:
         ausgabe("Stufe B: Totzeit Ventil → Heizkörper")
         auftraege = [(k, "LHWT", basis[k].werte, {}, tage, True) for k in raeume
                      if basis[k].struktur == "LHW"]
         for r in _parallel(_w_schaetze, auftraege, kerne, ausgabe):
-            _speichere(basis_dir, "B", r["k"], r)
+            sp.speichere("B", r["k"], r)
         for k in raeume:
             if basis[k].struktur != "LHW":
-                _speichere(basis_dir, "B", k, {"k": k, "fit": None})
-        b = _lade(basis_dir, "B", raeume)
+                sp.speichere("B", k, {"k": k, "fit": None})
+        b = sp.lade("B", raeume)
     gew: dict[str, sz.FitErgebnis] = {}
     prot["B"] = {}
     for k in raeume:
@@ -241,14 +247,14 @@ def modellbau(raeume: list[str], tage: int | None = None, kerne: int | None = No
                 f"{'aufnehmen' if t['angenommen'] else 'nicht nötig'}")
 
     # B2: Fühler-Richtung
-    b2 = _lade(basis_dir, "B2", raeume)
+    b2 = sp.lade("B2", raeume)
     if b2 is None:
         ausgabe("Stufe B2: Fühler-Richtung (Meldung an der Stufengrenze)")
         auftraege = [(k, gew[k].struktur, gew[k].werte | {"fuehler_versatz": 0.05}, {}, tage,
                       True, ("fuehler_versatz",)) for k in raeume]
         for r in _parallel(_w_schaetze, auftraege, kerne, ausgabe):
-            _speichere(basis_dir, "B2", r["k"], r)
-        b2 = _lade(basis_dir, "B2", raeume)
+            sp.speichere("B2", r["k"], r)
+        b2 = sp.lade("B2", raeume)
     prot["B2"] = {}
     for k in raeume:
         fv = sz.FitErgebnis.aus_dict(b2[k]["fit"])
@@ -260,14 +266,14 @@ def modellbau(raeume: list[str], tage: int | None = None, kerne: int | None = No
         ausgabe(f"  {k}: Versatz {t['wert']:.3f} K, p = {t['p']:.2g} → "
                 f"{'aufnehmen' if t['angenommen'] else 'nicht nötig'}")
     # B3: Austausch mit den Nachbarräumen (gemessene Temperatur der anderen Räume)
-    b3 = _lade(basis_dir, "B3", raeume)
+    b3 = sp.lade("B3", raeume)
     if b3 is None:
         ausgabe("Stufe B3: Austausch mit den Nachbarräumen")
         auftraege = [(k, gew[k].struktur, gew[k].werte | {"k_nb": 0.002}, {}, tage, True,
                       (*zusatz_von(gew[k]), "k_nb")) for k in raeume]
         for r in _parallel(_w_schaetze, auftraege, kerne, ausgabe):
-            _speichere(basis_dir, "B3", r["k"], r)
-        b3 = _lade(basis_dir, "B3", raeume)
+            sp.speichere("B3", r["k"], r)
+        b3 = sp.lade("B3", raeume)
     prot["B3"] = {}
     for k in raeume:
         fn = sz.FitErgebnis.aus_dict(b3[k]["fit"])
@@ -283,13 +289,13 @@ def modellbau(raeume: list[str], tage: int | None = None, kerne: int | None = No
     n_einzeln = sum(gew[k].n_param for k in raeume)
 
     # C: Hausheizung gemeinsam
-    c = _lade(basis_dir, "C", raeume)
+    c = sp.lade("C", raeume)
     if c is None:
         ausgabe("Stufe C: Hausheizung gemeinsam für alle Räume")
         fits, gem = gemeinsam_schaetzen(raeume, gew, rm.HAUSHEIZUNG, tage, kerne, ausgabe)
         for k in raeume:
-            _speichere(basis_dir, "C", k, {"fit": fits[k].als_dict(), "gemeinsam": gem})
-        c = _lade(basis_dir, "C", raeume)
+            sp.speichere("C", k, {"fit": fits[k].als_dict(), "gemeinsam": gem})
+        c = sp.lade("C", raeume)
     fits_c, gem_c = _aus_stufe(c)
     ll_c = sum(f.ll for f in fits_c.values())
     t = _lr(ll_c, ll_einzeln, 4 * (R - 1))
@@ -298,7 +304,7 @@ def modellbau(raeume: list[str], tage: int | None = None, kerne: int | None = No
     ausgabe(f"  je Raum Σ log L = {ll_einzeln:.1f}, gemeinsam {ll_c:.1f}: p = {t['p']:.2g}")
 
     # C2: Steigleitung je Raum
-    c2 = _lade(basis_dir, "C2", raeume)
+    c2 = sp.lade("C2", raeume)
     if c2 is None:
         ausgabe("Stufe C2: Steigleitung je Raum (eigene Verzögerung/Anlauf), Pause gemeinsam")
         tau0 = float(np.clip(gem_c["tau_an"], 3.0, 300.0))
@@ -309,8 +315,8 @@ def modellbau(raeume: list[str], tage: int | None = None, kerne: int | None = No
         fits, gem = gemeinsam_schaetzen(raeume, start, rm.HAUSHEIZUNG, tage, kerne, ausgabe,
                                         zusatz_neu=("steig_verz", "tau_steig"))
         for k in raeume:
-            _speichere(basis_dir, "C2", k, {"fit": fits[k].als_dict(), "gemeinsam": gem})
-        c2 = _lade(basis_dir, "C2", raeume)
+            sp.speichere("C2", k, {"fit": fits[k].als_dict(), "gemeinsam": gem})
+        c2 = sp.lade("C2", raeume)
     fits_c2, gem_c2 = _aus_stufe(c2)
     ll_c2 = sum(f.ll for f in fits_c2.values())
     t = _lr(ll_c, ll_c2, 2 * R)
@@ -325,7 +331,7 @@ def modellbau(raeume: list[str], tage: int | None = None, kerne: int | None = No
     gem_namen: tuple[str, ...] = rm.HAUSHEIZUNG
 
     # D: Tagesgang
-    d = _lade(basis_dir, "D", raeume)
+    d = sp.lade("D", raeume)
     if d is None:
         ausgabe("Stufe D: Tagesgang der Hausheizung")
         start = {k: sz.FitErgebnis(**{**fits_ml[k].__dict__,
@@ -334,8 +340,8 @@ def modellbau(raeume: list[str], tage: int | None = None, kerne: int | None = No
         fits, gemd = gemeinsam_schaetzen(raeume, start, rm.HAUSHEIZUNG + rm.TAGESGANG, tage,
                                          kerne, ausgabe)
         for k in raeume:
-            _speichere(basis_dir, "D", k, {"fit": fits[k].als_dict(), "gemeinsam": gemd})
-        d = _lade(basis_dir, "D", raeume)
+            sp.speichere("D", k, {"fit": fits[k].als_dict(), "gemeinsam": gemd})
+        d = sp.lade("D", raeume)
     fits_d, gem_d = _aus_stufe(d)
     ll_d = sum(f.ll for f in fits_d.values())
     t = _lr(ll_ml, ll_d, len(rm.TAGESGANG))
@@ -346,21 +352,20 @@ def modellbau(raeume: list[str], tage: int | None = None, kerne: int | None = No
         fits_ml, gem, gem_namen = fits_d, gem_d, rm.HAUSHEIZUNG + rm.TAGESGANG
 
     # E: Endabstimmung + Kalibrierung
-    e = _lade(basis_dir, "E", raeume)
+    e = sp.lade("E", raeume)
     if e is None:
         ausgabe("Stufe E: Endabstimmung auf die 30/60-min-Vorhersage, Kalibrierung")
         auftraege = [(k, fits_ml[k].struktur, fits_ml[k].werte | gem, gem_namen, tage,
                       zusatz_von(fits_ml[k], gem_namen)) for k in raeume]
         for r in _parallel(_w_mehrschritt, auftraege, kerne, ausgabe):
-            _speichere(basis_dir, "E", r["k"], r)
-        e = _lade(basis_dir, "E", raeume)
-    final_dir.mkdir(parents=True, exist_ok=True)
+            sp.speichere("E", r["k"], r)
+        e = sp.lade("E", raeume)
+    train = sz.training(tage)
     for k in raeume:
-        (final_dir / f"{k}.json").write_text(json.dumps({
-            "struktur": fits_ml[k].struktur, "werte": e[k]["werte"], "c": e[k]["c"],
-            "zusatz": list(zusatz_von(fits_ml[k], gem_namen)), "werte_ml": fits_ml[k].werte,
-            "train": prot["train"],
-        }, indent=1, ensure_ascii=False), encoding="utf-8")
+        dbm.speichere_final(
+            lauf.conn, lauf.id, k, fits_ml[k].struktur, e[k]["werte"], e[k]["c"],
+            {"zusatz": list(zusatz_von(fits_ml[k], gem_namen)), "werte_ml": fits_ml[k].werte,
+             "train": prot["train"]}, train)
     prot["E"] = {k: {"c": e[k]["c"], **e[k].get("info", {})} for k in raeume}
     prot["final"] = {k: {"struktur": fits_ml[k].struktur,
                          "zusatz": list(zusatz_von(fits_ml[k], gem_namen)),
@@ -368,31 +373,65 @@ def modellbau(raeume: list[str], tage: int | None = None, kerne: int | None = No
                      for k in raeume}
     prot["gemeinsam"] = gem
     prot["laufzeit_s"] = time.perf_counter() - t_start
-    (sz.MODELL_ORDNER / ("modellbau.json" if tage is None else f"modellbau_{tage}tage.json")
-     ).write_text(json.dumps(prot, indent=1, ensure_ascii=False, default=float),
-                  encoding="utf-8")
+    dbm.speichere_protokoll(lauf.conn, lauf.id, prot, train)
     ausgabe(f"Modellbau fertig nach {prot['laufzeit_s']:.0f} s")
     return prot
 
 
-def neu_kalibrieren(raeume: list[str], ausgabe=print) -> None:
-    """Kalibrierfaktoren der Endmodelle neu berechnen (ohne neu zu schätzen)."""
+def importiere_modelle(eng, ordner: Path, ausgabe=print) -> int:
+    """Modelle aus den alten JSON-Dateien (Zwischenstände, Endmodelle, Protokoll) einmalig in
+    die Datenbank übernehmen, damit nicht neu gerechnet werden muss."""
+
+    prot_datei = ordner / "modellbau.json"
+    if not prot_datei.exists():
+        raise RuntimeError(f"{prot_datei} fehlt – nichts zu übernehmen.")
+    prot = json.loads(prot_datei.read_text(encoding="utf-8"))
+    train = tuple(pd.Timestamp(t) for t in prot["train"])
+    n = 0
+    with db.lauf(eng, "import", {"quelle": "modelle-json"}) as lauf:
+        stufen = ordner / "stufen"
+        for stufe_dir in sorted(stufen.iterdir()) if stufen.exists() else []:
+            for datei in sorted(stufe_dir.glob("*.json")):
+                inhalt = json.loads(datei.read_text(encoding="utf-8"))
+                dbm.speichere_stufe(lauf.conn, lauf.id, datei.stem, stufe_dir.name, inhalt,
+                                    train)
+                n += 1
+        for datei in sorted((ordner / "final").glob("*.json")):
+            j = json.loads(datei.read_text(encoding="utf-8"))
+            dbm.speichere_final(lauf.conn, lauf.id, datei.stem, j["struktur"], j["werte"],
+                                j["c"], {"zusatz": j.get("zusatz"), "werte_ml": j.get("werte_ml"),
+                                         "train": j.get("train")}, train)
+            n += 1
+        dbm.speichere_protokoll(lauf.conn, lauf.id, prot, train)
+        n += 1
+        lauf.melde(f"{n} Einträge aus JSON übernommen")
+    ausgabe(f"{n} Einträge in die Datenbank übernommen (Zwischenstände, Endmodelle, Protokoll)")
+    return n
+
+
+def neu_kalibrieren(eng, raeume: list[str], ausgabe=print) -> None:
+    """Kalibrierfaktoren der aktiven Endmodelle neu berechnen (ohne neu zu schätzen)."""
+    from sqlalchemy import text
+
     from .mehrschritt import kalibriere
 
     for k in raeume:
-        pfad = FINAL / f"{k}.json"
-        j = json.loads(pfad.read_text(encoding="utf-8"))
-        m = sz.Modell(rm.STRUKTUREN[j["struktur"]], j["werte"])
-        train = tuple(pd.Timestamp(t) for t in j["train"])
-        j["c"] = kalibriere(m, sz.lade_raumdaten(k), train)
-        pfad.write_text(json.dumps(j, indent=1, ensure_ascii=False), encoding="utf-8")
-        ausgabe(f"  {k}: Kalibrierfaktor 60 min ruhig {j['c']['ruhig'][1]:.2f}, "
-                f"mit Änderung {j['c']['Änderung'][1]:.2f}")
+        fin = dbm.lade_final(eng, k)
+        m = sz.Modell(rm.STRUKTUREN[fin["struktur"]], fin["werte"])
+        c = kalibriere(m, sz.lade_raumdaten(k, eng=eng), fin["train"])
+        with eng.begin() as conn:
+            conn.execute(text("UPDATE modelle SET kalibrierung = CAST(:c AS jsonb) "
+                              "WHERE id = :i"), {"c": dbm._j(c), "i": fin["id"]})
+        ausgabe(f"  {k}: Kalibrierfaktor 60 min ruhig {c['ruhig'][1]:.2f}, "
+                f"mit Änderung {c['Änderung'][1]:.2f}")
 
 
-def lade_final(k: str) -> tuple[sz.Modell, dict]:
-    j = json.loads((FINAL / f"{k}.json").read_text(encoding="utf-8"))
-    return sz.Modell(rm.STRUKTUREN[j["struktur"]], j["werte"]), j["c"]
+def lade_final(eng, k: str) -> tuple[sz.Modell, dict, int]:
+    """Aktives Endmodell eines Raums: (Modell, Kalibrierfaktoren, modell_id)."""
+    fin = dbm.lade_final(eng, k)
+    if fin is None:
+        raise RuntimeError(f"Kein Endmodell für {k} in der Datenbank – erst `fit`.")
+    return sz.Modell(rm.STRUKTUREN[fin["struktur"]], fin["werte"]), fin["c"], fin["id"]
 
 
 # ---------------------------------------------------------------- Bericht
@@ -457,27 +496,46 @@ def _bericht_modellbau(prot: dict, alle: pd.DataFrame) -> list[str]:
     return z
 
 
-def bewerten(raeume: list[str], ausgabe=print) -> Path:
-    """Vorhersagetest mit den gespeicherten Endmodellen auf Training und allen Testtagen
-    (neue Tage kommen automatisch dazu, ohne neu zu schätzen)."""
+def bewerten(eng, raeume: list[str], ausgabe=print) -> Path:
+    """Vorhersagetest mit den aktiven Endmodellen auf Training und allen Testtagen (neue Tage
+    kommen automatisch dazu, ohne neu zu schätzen). Ergebnisse: Tabellen `vorhersagen` und
+    `bewertungen` sowie der Bericht unter privat/data/modell/."""
     from . import vorhersagetest as vt
     from .modell_plots import plot_vorhersage_tag
 
     zeilen = []
-    for k in raeume:
-        m, c = lade_final(k)
-        d = sz.lade_raumdaten(k)
-        for real in (False, True):
-            zeilen.append(vt.vergleich(d, m, c, *sz.TRAIN, "Training", realistisch=real))
-        for von, bis in sz.testtage(d.index):
-            v = vt.vergleich(d, m, c, von, bis, f"Test {von:%d.%m.}")
-            zeilen.append(v)
-            zeilen.append(vt.vergleich(d, m, c, von, bis, f"Test {von:%d.%m.}",
-                                       realistisch=True))
-            plot_vorhersage_tag(d, m, v, von, bis,
-                                sz.MODELL_ORDNER / "plots" / f"{k}_vorhersage_{von:%Y-%m-%d}.png")
-    gesamt = pd.concat([z for z in zeilen if len(z)], ignore_index=True)
-    gesamt.to_parquet(sz.MODELL_ORDNER / "vorhersagetest.parquet")
+    modell_ids: dict[str, int] = {}
+    with db.lauf(eng, "bewerten", {"raeume": raeume}) as lauf:
+        for k in raeume:
+            m, c, modell_id = lade_final(eng, k)
+            modell_ids[k] = modell_id
+            d = sz.lade_raumdaten(k, eng=eng)
+            teile = []
+
+            def sammle(v: pd.DataFrame, zeitraum: str, teile=teile) -> pd.DataFrame:
+                if len(v):
+                    v["zeitraum"] = zeitraum
+                    teile.append(v)
+                return v
+
+            for real in (False, True):
+                sammle(vt.vergleich(d, m, c, *sz.TRAIN, "Training", realistisch=real),
+                       "Training")
+            for von, bis in sz.testtage(d.index):
+                tag = f"{von:%Y-%m-%d}"
+                v = sammle(vt.vergleich(d, m, c, von, bis, f"Test {von:%d.%m.}"), tag)
+                sammle(vt.vergleich(d, m, c, von, bis, f"Test {von:%d.%m.}", realistisch=True),
+                       tag)
+                plot_vorhersage_tag(d, m, v, von, bis, sz.MODELL_ORDNER / "plots"
+                                    / f"{k}_vorhersage_{von:%Y-%m-%d}.png")
+            wide = pd.concat(teile, ignore_index=True)
+            n_v = dbm.schreibe_vorhersagen(lauf.conn, modell_id, k, wide)
+            n_b = dbm.schreibe_bewertungen(
+                lauf.conn, modell_id, dbm.bewertungen_berechnen(wide, modell_id, lauf.id))
+            ausgabe(f"  {k}: {n_v} Vorhersagen, {n_b} Bewertungen in der Datenbank")
+            zeilen.append(wide)
+        lauf.melde(f"{len(raeume)} Räume bewertet")
+    gesamt = pd.concat(zeilen, ignore_index=True)
     alle = gesamt[gesamt["auswahl"] == "bekannte Eingänge"]
     real = gesamt[gesamt["auswahl"] == "realistisch"]
     saetze = ["Training", *sorted(s for s in alle["satz"].unique() if s.startswith("Test")),
@@ -485,9 +543,9 @@ def bewerten(raeume: list[str], ausgabe=print) -> Path:
     teile = ["# Vorhersagetest 60 min", "", vt.__doc__.split("\n\n", 1)[1].strip(), "",
              ("Kriterien-Spalte: ±0,2 ≥ 80 % · Intervall trifft 90–97 % · Intervall ≤ ±0,4 K · "
               "klar besser als beide Vergleiche."), ""]
-    pfad = sz.MODELL_ORDNER / "modellbau.json"
-    if pfad.exists():
-        teile += _bericht_modellbau(json.loads(pfad.read_text(encoding="utf-8")), alle)
+    prot = dbm.lade_protokoll(eng)
+    if prot:
+        teile += _bericht_modellbau(prot, alle)
     teile += ["## Alle Räume zusammen – realistisch (Maßstab für den Betrieb)", "",
               vt.tabelle(real, saetze), "",
               "## Alle Räume zusammen – bekannte Eingänge (Modellvergleich)", "",
@@ -500,6 +558,7 @@ def bewerten(raeume: list[str], ausgabe=print) -> Path:
               vt.fehlerbild(real), ""]
     teile += ["## 30 min (alle Räume)", "", vt.tabelle(alle, ["Training", "alle Testtage"], 30)]
     datei = sz.MODELL_ORDNER / "bericht_vorhersage.md"
+    datei.parent.mkdir(parents=True, exist_ok=True)
     datei.write_text("\n".join(teile), encoding="utf-8")
     ausgabe(f"Bericht: {datei}")
     return datei

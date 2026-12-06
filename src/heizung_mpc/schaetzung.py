@@ -21,10 +21,10 @@ from scipy.optimize import minimize
 from scipy.stats import chi2
 
 from . import raummodell as rm
-from .aufbereitung import AUFBEREITET_ORDNER
 from .export import TZ
+from .konfig import lade_konfig
 
-MODELL_ORDNER = AUFBEREITET_ORDNER.parent / "modell"
+MODELL_ORDNER = lade_konfig().data_dir / "modell"  # nur Berichte und Plots; Daten in der DB
 FILTER_START = pd.Timestamp("2026-11-27 12:00", tz=TZ)
 # Training 28.11. bis einschließlich 05.12.; jeder spätere Tag ist automatisch Testtag
 TRAIN = (pd.Timestamp("2026-11-28", tz=TZ), pd.Timestamp("2026-12-06", tz=TZ))
@@ -126,26 +126,43 @@ def messungen(fuehler: pd.Series, fit_ok: pd.Series, mit_richtung: bool = False)
     return y, sig
 
 
+def _minuten(kuerzel: str, ordner: Path | None, eng) -> pd.DataFrame | None:
+    """Minutenraster eines Raums: aus der Datenbank, oder (Tests) aus einem Parquet-Ordner."""
+    if ordner is not None:
+        datei = ordner / f"{kuerzel}.parquet"
+        return pd.read_parquet(datei) if datei.exists() else None
+    from . import dbdaten
+    from .db import engine
+
+    df = dbdaten.lade_minuten(eng or engine(), kuerzel)
+    return df if len(df) else None
+
+
 def nachbar_temperatur(kuerzel: str, index: pd.DatetimeIndex, eigene: pd.Series,
-                       ordner: Path = AUFBEREITET_ORDNER) -> np.ndarray:
+                       ordner: Path | None = None, eng=None) -> np.ndarray:
     """Mittel der gemessenen Temperaturen der anderen Räume (fehlende Werte: eigener Raum,
     dann wirkt der Austausch nicht)."""
     from .entitaeten import RAEUME
 
     andere = []
     for k in RAEUME:
-        if k == kuerzel or not (ordner / f"{k}.parquet").exists():
+        if k == kuerzel:
             continue
-        andere.append(pd.read_parquet(ordner / f"{k}.parquet", columns=["fuehler_korr"])
-                      ["fuehler_korr"].reindex(index))
+        m = _minuten(k, ordner, eng)
+        if m is not None:
+            andere.append(m["fuehler_korr"].reindex(index))
     if not andere:
         return eigene.ffill().bfill().to_numpy(dtype=float)
     mittel = pd.concat(andere, axis=1).mean(axis=1)
     return mittel.fillna(eigene).ffill().bfill().to_numpy(dtype=float)
 
 
-def lade_raumdaten(kuerzel: str, ordner: Path = AUFBEREITET_ORDNER) -> RaumDaten:
-    df = pd.read_parquet(ordner / f"{kuerzel}.parquet")
+def lade_raumdaten(kuerzel: str, ordner: Path | None = None, eng=None) -> RaumDaten:
+    """Raumdaten für das Modell aus der Datenbank (Tabelle `minuten`); mit `ordner` aus einem
+    Parquet-Ordner (nur für Vergleiche und Tests)."""
+    df = _minuten(kuerzel, ordner, eng)
+    if df is None:
+        raise RuntimeError(f"Keine aufbereiteten Daten für {kuerzel} – erst `aufbereiten`.")
     df = df[df.index >= FILTER_START]
     heizt = df["heizt"].fillna(False).astype(bool)
     u = (df["ventil"] / 100).where(heizt, 0.0).fillna(0.0).clip(0, 1)
@@ -164,7 +181,7 @@ def lade_raumdaten(kuerzel: str, ordner: Path = AUFBEREITET_ORDNER) -> RaumDaten
         fuehler=df["fuehler_korr"].to_numpy(dtype=float),
         df=df,
         richtung=richtung,
-        t_nb=nachbar_temperatur(kuerzel, idx, df["fuehler_korr"], ordner),
+        t_nb=nachbar_temperatur(kuerzel, idx, df["fuehler_korr"], ordner, eng),
     )
 
 
@@ -243,9 +260,12 @@ class FitErgebnis:
 
     @classmethod
     def aus_dict(cls, d: dict) -> FitErgebnis:
+        from .dbmodell import zahl  # jsonb kennt kein NaN/inf: null bzw. "inf"
+
+        korr = pd.DataFrame(d["korrelation"]).apply(pd.to_numeric, errors="coerce")
         return cls(d["kuerzel"], d["struktur"], d["werte"], d["frei"], d["ll"], d["n_mess"],
-                   d["sigma"], pd.DataFrame(d["korrelation"]), d["am_rand"], d["hesse_ok"],
-                   d["laufzeit_s"])
+                   {k: zahl(v) for k, v in d["sigma"].items()}, korr, d["am_rand"],
+                   d["hesse_ok"], d["laufzeit_s"])
 
     @property
     def aic(self) -> float:

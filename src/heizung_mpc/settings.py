@@ -30,5 +30,7 @@ def lade_ha_settings(env_datei: Path | None = None) -> HaSettings:
     token = os.environ.get("HA_TOKEN", "").strip()
     fehlend = [name for name, wert in (("HA_URL", url), ("HA_TOKEN", token)) if not wert]
     if fehlend:
-        raise RuntimeError(f"In .env fehlt: {', '.join(fehlend)}")
+        from .konfig import KonfigFehler
+
+        raise KonfigFehler(f"In .env fehlt: {', '.join(fehlend)} (siehe .env.example)")
     return HaSettings(url=url, token=token)

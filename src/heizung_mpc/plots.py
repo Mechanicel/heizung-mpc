@@ -15,11 +15,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from .aufbereitung import AUFBEREITET_ORDNER
 from .entitaeten import RAEUME
 from .export import TZ
+from .konfig import lade_konfig
 
-PLOT_ORDNER = AUFBEREITET_ORDNER.parent / "plots"
+PLOT_ORDNER = lade_konfig().data_dir / "plots"
 NAMEN = {"WZ": "Wohnzimmer", "SZ": "Schlafzimmer", "KU": "Küche", "AZ": "Arbeitszimmer"}
 
 
@@ -107,13 +107,17 @@ def plot_tag(df: pd.DataFrame, kuerzel: str, tag: pd.Timestamp, datei: Path) -> 
     plt.close(fig)
 
 
-def erstelle_plots(ausgabe=print) -> int:
+def erstelle_plots(eng=None, ausgabe=print) -> int:
+    """Übersichtsplots je Raum und Tag aus dem Minutenraster der Datenbank."""
+    from . import dbdaten
+    from .db import engine
+
+    eng = eng or engine()
     n = 0
     for k in RAEUME:
-        datei = AUFBEREITET_ORDNER / f"{k}.parquet"
-        if not datei.exists():
+        df = dbdaten.lade_minuten(eng, k)
+        if df.empty:
             continue
-        df = pd.read_parquet(datei)
         for tag, teil in df.groupby(df.index.date):
             if teil["fuehler"].notna().sum() == 0:
                 continue

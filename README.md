@@ -21,17 +21,26 @@ uv run pytest
 uv run heizung-mpc check   # Verbindungstest: "API running."
 ```
 
-## Daten holen und aufbereiten
-Alle Daten und die lokale Konfiguration liegen unter `privat/` (nicht im Repo).
+## Daten holen, aufbereiten, bewerten
+Alle Daten liegen in der PostgreSQL-Datenbank (siehe unten); Home Assistant wird nur gelesen.
+Konfiguration und Berichte liegen unter `privat/` (nicht im Repo).
 
 ```powershell
-uv run heizung-mpc export        # Verlauf tageweise nach privat/data/raw/ (nur fehlende Tage)
-uv run heizung-mpc standort      # Standort für die Sonnenhöhe nach privat/config/standort.toml
-uv run heizung-mpc aufbereiten   # 1-Minuten-Tabellen je Raum + Übersichtsplots je Tag
+uv run heizung-mpc aktualisieren   # export → aufbereiten → bewerten (täglicher Ablauf)
+
+uv run heizung-mpc export          # nur Neues aus HA holen (inkrementell, ohne Doppelte)
+uv run heizung-mpc standort        # Standort für die Sonnenhöhe nach privat/config/standort.toml
+uv run heizung-mpc aufbereiten     # Minutenraster je Raum, nur der neue Zeitraum (--voll: alles)
+uv run heizung-mpc fit             # Raummodell schätzen (dauert ~20 min), danach bewerten
+uv run heizung-mpc bewerten        # Vorhersagetest mit den aktiven Modellen; neue Tage kommen
+                                   # automatisch als Testtage dazu (--kalibrieren: Intervalle neu)
 ```
 
+Rohdaten werden zusätzlich tageweise als Parquet archiviert (`PARQUET_ARCHIV=true` in `.env`);
+`uv run heizung-mpc db-import` liest ein solches Archiv idempotent in die Datenbank.
 Harte Ausschlüsse (Zeiträume, die nicht in den Modell-Fit dürfen) stehen in
-`privat/config/ausschluesse.toml`; Format siehe `config/ausschluesse.beispiel.toml`.
+`privat/config/ausschluesse.toml`; Format siehe `config/ausschluesse.beispiel.toml`. Nach einer
+Änderung dort: `uv run heizung-mpc aufbereiten --voll`.
 
 ## Datenbank (PostgreSQL per Docker)
 Zugangsdaten in `.env` eintragen (`POSTGRES_*`, siehe `.env.example`). Die Daten liegen in

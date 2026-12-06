@@ -1,51 +1,50 @@
-"""Tests für Export und Bericht mit synthetischen Daten (kein Zugriff auf HA)."""
+"""Export in die Datenbank mit einem simulierten Home Assistant (Wegwerf-Datenbank)."""
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
-import pandas as pd
+import pytest
+from sqlalchemy import text
 
-from heizung_mpc.bericht import erstelle_bericht, lade_rohdaten
+from heizung_mpc.dbimport import importiere_parquet, pruefe_import
 from heizung_mpc.entitaeten import abfrage_gruppen, alle_entitaeten
-from heizung_mpc.export import exportiere, zeilen_aus_antwort, zeitraum
+from heizung_mpc.export import (
+    exportiere_db,
+    schreibe_parquet_archiv,
+    zeilen_aus_antwort,
+    zeitraum,
+)
 
 UTC = ZoneInfo("UTC")
 FUEHLER = "sensor.temperatursensor_wohnzimmer_temperature"
-KLIMA = "climate.thermostat_wohnzimmer"
+EREIGNISSE = [("2029-12-31T00:00:00+00:00", "17.0"), ("2030-01-01T05:00:00+00:00", "17.2"),
+              ("2030-01-01T09:00:00+00:00", "17.4"), ("2030-01-02T03:00:00+00:00", "17.6")]
 
 
 class FakeHa:
-    """Liefert für jeden Tag einen Startwert und zwei Meldungen."""
+    """Simuliert die History-API für einen Fühler mit festen Ereignissen."""
 
     def __init__(self) -> None:
-        self.aufrufe: list[tuple[str, dict]] = []
+        self.fenster: list[tuple[str, str]] = []
 
     def get(self, pfad: str, params: dict | None = None):
-        self.aufrufe.append((pfad, params or {}))
+        if pfad == "/api/states":
+            return [{"entity_id": FUEHLER, "state": "17.4",
+                     "attributes": {"unit_of_measurement": "°C"}}]
         start = unquote(pfad.rsplit("/", 1)[1])
         t0 = datetime.fromisoformat(start)
-        ids = params["filter_entity_id"].split(",")
-        antwort = []
-        if FUEHLER in ids:
-            antwort.append(
-                [
-                    {"entity_id": FUEHLER, "state": "17.0", "last_changed": start,
-                     "last_updated": start},
-                    {"state": "17.2", "last_changed": (t0 + timedelta(hours=2)).isoformat()},
-                    {"state": "17.4", "last_changed": (t0 + timedelta(hours=5)).isoformat()},
-                ]
-            )
-        if KLIMA in ids:
-            antwort.append(
-                [
-                    {"entity_id": KLIMA, "state": "heat", "last_changed": start,
-                     "last_updated": start,
-                     "attributes": {"hvac_action": "idle", "temperature": 17}},
-                ]
-            )
-        return antwort
+        t1 = datetime.fromisoformat(params["end_time"])
+        if FUEHLER not in params["filter_entity_id"].split(","):
+            return []
+        self.fenster.append((start, params["end_time"]))
+        vorher = [e for e in EREIGNISSE if datetime.fromisoformat(e[0]) <= t0]
+        reihe = [{"entity_id": FUEHLER, "state": vorher[-1][1], "last_changed": start,
+                  "last_updated": start}]
+        reihe += [{"state": w, "last_changed": ts} for ts, w in EREIGNISSE
+                  if t0 < datetime.fromisoformat(ts) <= t1]
+        return [reihe]
 
 
 def test_zeitraum_winterzeit() -> None:
@@ -83,24 +82,47 @@ def test_minimal_response_wird_aufgefuellt() -> None:
     assert zeilen[1]["attributes"] is None
 
 
-def test_export_ueberspringt_vollstaendige_tage(tmp_path: Path) -> None:
+def _zeiten(eng) -> list[str]:
+    with eng.connect() as c:
+        return [f"{z.ts:%d %H:%M}{'*' if z.startwert else ''}" for z in c.execute(text(
+            "SELECT ts, startwert FROM rohwerte WHERE entity_id = :e ORDER BY ts"),
+            {"e": FUEHLER})]
+
+
+@pytest.mark.db
+def test_export_inkrementell_ohne_doppelte(test_engine, tmp_path: Path) -> None:
     ha = FakeHa()
-    exportiere(ha, von=date(2026, 11, 28), bis=date(2026, 11, 29), ziel=tmp_path, ausgabe=lambda s: None)
-    n = len(ha.aufrufe)
-    assert n == 2 * len(abfrage_gruppen())
-    df = pd.read_parquet(tmp_path / "2026-11-28" / "zustaende.parquet")
-    assert set(df["entity_id"]) == {FUEHLER, KLIMA}
-    assert '"hvac_action": "idle"' in df.loc[df["entity_id"] == KLIMA, "attributes"].iloc[0]
+    still = lambda s: None
+    j1 = datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
+    r1 = exportiere_db(ha, test_engine, jetzt=j1, von=date(2030, 1, 1), parquet=False,
+                       ausgabe=still)
+    assert r1["neu"] == 3  # Startwert + 2 Meldungen
+    assert _zeiten(test_engine) == ["31 23:00*", "01 05:00", "01 09:00"]
 
-    exportiere(ha, von=date(2026, 11, 28), bis=date(2026, 11, 29), ziel=tmp_path, ausgabe=lambda s: None)
-    assert len(ha.aufrufe) == n  # nichts neu geholt
+    # Nachladen am nächsten Tag: Überlappung, Startwert der neuen Abfrage wird verworfen
+    j2 = datetime(2030, 1, 2, 12, 0, tzinfo=UTC)
+    ha.fenster.clear()
+    r2 = exportiere_db(ha, test_engine, jetzt=j2, von=date(2030, 1, 1), parquet=False,
+                       ausgabe=still)
+    assert r2["neu"] == 1
+    assert ha.fenster[0][0].startswith("2030-01-01T10:00")  # Stand 12:00 − 2 h Überlappung
+    assert _zeiten(test_engine) == ["31 23:00*", "01 05:00", "01 09:00", "02 03:00"]
 
+    # gleicher Zeitpunkt nochmal und vollständiger Neuabruf: nichts Neues
+    assert exportiere_db(ha, test_engine, jetzt=j2, von=date(2030, 1, 1), parquet=False,
+                         ausgabe=still)["neu"] == 0
+    assert exportiere_db(ha, test_engine, jetzt=j2, von=date(2030, 1, 1), voll=True,
+                         parquet=False, ausgabe=still)["neu"] == 0
+    with test_engine.connect() as c:
+        stand = c.execute(text("SELECT count(*) FROM export_stand")).scalar()
+        einheit = c.execute(text("SELECT einheit FROM entitaeten WHERE entity_id = :e"),
+                            {"e": FUEHLER}).scalar()
+        laeufe = c.execute(text("SELECT count(*) FROM laeufe WHERE art = 'export' "
+                                "AND status = 'ok'")).scalar()
+    assert stand == len(alle_entitaeten()) and einheit == "°C" and laeufe == 4
 
-def test_bericht_ohne_startwerte(tmp_path: Path) -> None:
-    exportiere(FakeHa(), von=date(2026, 11, 28), bis=date(2026, 11, 29), ziel=tmp_path, ausgabe=lambda s: None)
-    df = lade_rohdaten(tmp_path)
-    echt = df[~df["startwert"] & (df["entity_id"] == FUEHLER)]
-    assert len(echt) == 4  # je Tag zwei echte Meldungen
-    text = erstelle_bericht(tmp_path)
-    assert "Export-Bericht" in text
-    assert FUEHLER in text
+    # Parquet-Archiv aus der Datenbank: gleiche Anzahl je Entität und Tag, Re-Import ohne Neues
+    n = schreibe_parquet_archiv(test_engine, tmp_path, date(2030, 1, 1), j2, ausgabe=still)
+    assert n == 2
+    assert pruefe_import(test_engine, tmp_path).empty
+    assert importiere_parquet(test_engine, tmp_path, ausgabe=still)["neu"] == 0
