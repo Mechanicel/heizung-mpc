@@ -100,7 +100,8 @@ def _fit(args) -> int:
     from .modell.modellbau import modellbau
 
     eng = _engine()
-    modellbau(eng, args.raum, tage=args.tage, kerne=args.kerne, neu=args.neu, ausgabe=_ausgabe)
+    modellbau(eng, args.raum, tage=args.tage, kerne=args.kerne, neu=args.neu, ab=args.ab,
+              ausgabe=_ausgabe)
     if args.tage is None:
         bewerten(eng, args.raum, ausgabe=_ausgabe)
     return 0
@@ -236,6 +237,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--kerne", type=int, default=None,
                    help="Anzahl paralleler Prozesse (Standard: ein Prozess je Raum)")
     p.add_argument("--neu", action="store_true", help="Zwischenergebnisse nicht wiederverwenden")
+    p.add_argument("--ab", default=None, metavar="STUFE",
+                   help="nur diese Stufe (A, B, B2, B3, C, C2, D, E) und spätere neu rechnen")
     p = befehl("bewerten", _bewerten, "Vorhersagetest mit den aktiven Modellen "
                "(neue Tage kommen automatisch dazu)")
     p.add_argument("--raum", nargs="+", default=raeume)

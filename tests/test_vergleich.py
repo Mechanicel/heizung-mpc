@@ -1,6 +1,7 @@
 """Tests für Totzeit, Tagesgang, Blueprint-Nachbildung und Situationen (synthetisch)."""
 
 import numpy as np
+import pytest
 
 from heizung_mpc.modell import blueprint as bp
 from heizung_mpc.modell import raummodell as rm
@@ -86,3 +87,27 @@ def test_situation_kausaler_abfall() -> None:
                   np.zeros(n), np.ones(n, bool), f, df)
     s = situationen(d, np.array([95, 105, 200]))
     assert list(s["nach Lüften"]) == [False, True, False]
+
+
+def test_speicher_neu_ab_stufe() -> None:
+    from heizung_mpc.modell.modellbau import Speicher
+
+    sp = Speicher(None, None, None, neu=False, ab="C2")
+    assert [s for s in ("A", "B", "B2", "B3", "C", "C2", "D", "E") if sp._neu_rechnen(s)] \
+        == ["C2", "D", "E"]
+    assert not Speicher(None, None, None, neu=False)._neu_rechnen("E")
+    assert Speicher(None, None, None, neu=True)._neu_rechnen("A")
+    with pytest.raises(ValueError, match="Unbekannte Stufe"):
+        Speicher(None, None, None, neu=False, ab="X")
+
+
+def test_bericht_rand_und_verschiebung() -> None:
+    from heizung_mpc.bewertung.bericht import _rand_und_verschiebung
+    from heizung_mpc.modell.raummodell import startwerte
+
+    w = startwerte() | {"tau_lade": 30.0, "tau_hk": 15.0, "tau_la": 3000.0}  # tau_lade oben
+    ml = dict(w) | {"tau_hk": 100.0}  # Nachtraining hat tau_hk von 100 auf 15 min gezogen
+    prot = {"final": {"WZ": {"struktur": "LHW", "zusatz": [], "werte": w, "werte_ml": ml}}}
+    zeile = _rand_und_verschiebung(prot)[-1]
+    assert "tau_lade (oben)" in zeile and "tau_hk 100 → 15" in zeile
+    assert "p_heiz" not in zeile and "k_nb" not in zeile  # nicht benutzte Parameter ignorieren

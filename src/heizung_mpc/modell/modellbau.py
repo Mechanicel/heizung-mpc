@@ -108,19 +108,34 @@ def _parallel(fn, auftraege: list[tuple], kerne: int, ausgabe) -> list[dict]:
 # ---------------------------------------------------------------- Zwischenspeicher
 
 
+# Im Nachtraining auf die 30/60-min-Vorhersage festgehalten: Der Fühler-Versatz wirkt nur zu
+# den Meldezeitpunkten im Filter, das Ziel ist aber der gehaltene Wert – freigegeben wird er
+# dort beliebig (in WZ, KU, AZ lief er auf 0, obwohl die ML-Schätzung ihn klar fand).
+NACHTRAINING_FEST = ("fuehler_versatz",)
+
+STUFEN_REIHE = ("A", "B", "B2", "B3", "C", "C2", "D", "E")
+
+
 class Speicher:
     """Zwischenstände des Modellbaus in der Datenbank (Tabelle `modelle`).
 
     Ohne `neu` werden vorhandene Ergebnisse mit gleichem Trainingszeitraum wiederverwendet
     (ein abgebrochener Lauf setzt dort fort); mit `neu` zählen nur Ergebnisse dieses Laufs.
+    Mit `ab` (z. B. "E") werden nur diese Stufe und alle späteren neu gerechnet.
     """
 
-    def __init__(self, eng, lauf, train, neu: bool) -> None:
-        self.eng, self.lauf, self.train, self.neu = eng, lauf, train, neu
+    def __init__(self, eng, lauf, train, neu: bool, ab: str | None = None) -> None:
+        if ab is not None and ab not in STUFEN_REIHE:
+            raise ValueError(f"Unbekannte Stufe {ab!r}; erlaubt: {', '.join(STUFEN_REIHE)}")
+        self.eng, self.lauf, self.train, self.neu, self.ab = eng, lauf, train, neu, ab
+
+    def _neu_rechnen(self, stufe: str) -> bool:
+        return self.neu or (self.ab is not None
+                            and STUFEN_REIHE.index(stufe) >= STUFEN_REIHE.index(self.ab))
 
     def lade(self, stufe: str, raeume: list[str]) -> dict[str, dict] | None:
         return dbm.lade_stufen(self.eng, stufe, raeume, self.train,
-                               self.lauf.id if self.neu else None)
+                               self.lauf.id if self._neu_rechnen(stufe) else None)
 
     def speichere(self, stufe: str, raum: str, inhalt: dict) -> None:
         dbm.speichere_stufe(self.lauf.conn, self.lauf.id, raum, stufe, inhalt, self.train)
@@ -256,11 +271,12 @@ def _ja(t: dict, ja: str = "aufnehmen", nein: str = "nicht nötig") -> str:
 
 
 def modellbau(eng, raeume: list[str], tage: int | None = None, kerne: int | None = None,
-              neu: bool = False, ausgabe=print) -> dict:
+              neu: bool = False, ausgabe=print, ab: str | None = None) -> dict:
     """Modellbau in Stufen. Läuft als Datenlauf (Sperre, Protokoll); Zwischenstände und
     Endmodelle landen in der Datenbank."""
-    with db.lauf(eng, "modellbau", {"raeume": raeume, "tage": tage, "neu": neu}) as lauf:
-        sp = Speicher(eng, lauf, training(tage), neu)
+    with db.lauf(eng, "modellbau", {"raeume": raeume, "tage": tage, "neu": neu,
+                                         "ab": ab}) as lauf:
+        sp = Speicher(eng, lauf, training(tage), neu, ab)
         prot = _modellbau(sp, lauf, raeume, tage, kerne, ausgabe)
         lauf.melde(f"fertig nach {prot['laufzeit_s']:.0f} s")
     return prot
@@ -355,8 +371,9 @@ def _modellbau(sp: Speicher, lauf, raeume: list[str], tage: int | None, kerne: i
     e = sp.lade_oder_rechne(
         "E", raeume, "Stufe E: Endabstimmung auf die 30/60-min-Vorhersage, Kalibrierung",
         ausgabe, lambda: {r["k"]: r for r in _parallel(
-            _w_mehrschritt, [(k, fits_ml[k].struktur, fits_ml[k].werte | gem, gem_namen, tage,
-                              zusatz[k]) for k in raeume], kerne, ausgabe)})
+            _w_mehrschritt, [(k, fits_ml[k].struktur, fits_ml[k].werte | gem,
+                              gem_namen + NACHTRAINING_FEST, tage, zusatz[k])
+                             for k in raeume], kerne, ausgabe)})
     for k in raeume:
         dbm.speichere_final(
             lauf.conn, lauf.id, k, fits_ml[k].struktur, e[k]["werte"], e[k]["c"],
@@ -364,7 +381,8 @@ def _modellbau(sp: Speicher, lauf, raeume: list[str], tage: int | None, kerne: i
             train)
     prot["E"] = {k: {"c": e[k]["c"], **e[k].get("info", {})} for k in raeume}
     prot["final"] = {k: {"struktur": fits_ml[k].struktur, "zusatz": list(zusatz[k]),
-                         "werte": e[k]["werte"], "am_rand": fits_ml[k].am_rand}
+                         "werte": e[k]["werte"], "werte_ml": fits_ml[k].werte,
+                         "am_rand": fits_ml[k].am_rand}
                      for k in raeume}
     prot["gemeinsam"] = gem
     prot["laufzeit_s"] = time.perf_counter() - t_start

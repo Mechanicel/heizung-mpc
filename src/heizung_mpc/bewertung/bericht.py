@@ -12,6 +12,33 @@ def _ja(v: dict) -> str:
     return "ja" if v["angenommen"] else "nein"
 
 
+def _rand_und_verschiebung(prot: dict) -> list[str]:
+    """Parameter an der Grenze ihres Bereichs und solche, die das Nachtraining auf die
+    30/60-min-Vorhersage stark gegenüber der Maximum-Likelihood-Schätzung verschoben hat
+    (≥ 15 % des Bereichs, bei logarithmischen Parametern auf der Log-Skala)."""
+    from ..modell.raummodell import PARAMETER, STRUKTUREN
+
+    grenzen = {p.name: (p.lo, p.hi, p.log) for p in PARAMETER}
+    z = ["Parameter am Rand und starke Verschiebung (Maximum-Likelihood → Nachtraining):", "",
+         "| Raum | am Rand (Endmodell) | stark verschoben |", "|---|---|---|"]
+    for k, v in prot["final"].items():
+        w, ml = v["werte"], v.get("werte_ml") or {}
+        benutzt = set(STRUKTUREN[v["struktur"]].parameter) | set(v.get("zusatz", []))
+        rand, verschoben = [], []
+        for n, (lo, hi, log) in grenzen.items():
+            if n not in w or n not in benutzt:
+                continue
+            f = (lambda x: np.log(max(x, 1e-300))) if log else (lambda x: x)
+            spanne = f(hi) - f(lo)
+            pos = (f(w[n]) - f(lo)) / spanne
+            if pos <= 0.01 or pos >= 0.99:
+                rand.append(f"{n} ({'unten' if pos <= 0.01 else 'oben'})")
+            if n in ml and abs(f(w[n]) - f(ml[n])) / spanne >= 0.15:
+                verschoben.append(f"{n} {ml[n]:.3g} → {w[n]:.3g}")
+        z.append(f"| {k} | {', '.join(rand) or '–'} | {', '.join(verschoben) or '–'} |")
+    return z
+
+
 def modellbau_abschnitt(prot: dict, alle: pd.DataFrame) -> list[str]:
     """Ergebnis je Stufe, gemeinsame Hausheizung, Endmodelle, systematische Fehler nach Pulsen."""
     z = ["## Modellbau (Training {} – {})".format(*[t[:10] for t in prot["train"]]), "",
@@ -57,6 +84,7 @@ def modellbau_abschnitt(prot: dict, alle: pd.DataFrame) -> list[str]:
                  f"{w['g_sonne']:.4f} | {e.get('rms_vorher', float('nan')):.3f} → "
                  f"{e.get('rms_nachher', float('nan')):.3f} | {e['c']['ruhig'][1]:.2f} / "
                  f"{e['c']['Änderung'][1]:.2f} | {', '.join(v['am_rand']) or '–'} |")
+    z += ["", *_rand_und_verschiebung(prot), ""]
     # Prüfpunkt: systematische Fehler nach Pulsen
     t = alle.copy()
     t["fehler"] = t["y60"] - t["m60"]
