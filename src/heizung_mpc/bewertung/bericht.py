@@ -20,7 +20,8 @@ def _rand_und_verschiebung(prot: dict) -> list[str]:
 
     grenzen = {p.name: (p.lo, p.hi, p.log) for p in PARAMETER}
     z = ["Parameter am Rand und starke Verschiebung (Maximum-Likelihood → Nachtraining):", "",
-         "| Raum | am Rand (Endmodell) | stark verschoben |", "|---|---|---|"]
+         "| Raum | Anzahl am Rand | am Rand (Endmodell) | stark verschoben |",
+         "|---|---|---|---|"]
     for k, v in prot["final"].items():
         w, ml = v["werte"], v.get("werte_ml") or {}
         benutzt = set(STRUKTUREN[v["struktur"]].parameter) | set(v.get("zusatz", []))
@@ -35,7 +36,8 @@ def _rand_und_verschiebung(prot: dict) -> list[str]:
                 rand.append(f"{n} ({'unten' if pos <= 0.01 else 'oben'})")
             if n in ml and abs(f(w[n]) - f(ml[n])) / spanne >= 0.15:
                 verschoben.append(f"{n} {ml[n]:.3g} → {w[n]:.3g}")
-        z.append(f"| {k} | {', '.join(rand) or '–'} | {', '.join(verschoben) or '–'} |")
+        z.append(f"| {k} | {len(rand)} | {', '.join(rand) or '–'} | "
+                 f"{', '.join(verschoben) or '–'} |")
     return z
 
 

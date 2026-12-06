@@ -12,7 +12,8 @@ from heizung_mpc.modell import raummodell as rm
 
 def _werte(**extra) -> dict:
     return rm.startwerte() | {"tau_la": 1000.0, "tau_lw": 60.0, "r_w": 32.0, "tau_hk": 30.0,
-                              "k_steig": 0.0, "g_sonne": 0.0, "gamma": 1.0} | extra
+                              "k_steig": 0.0, "g_sonne": 0.01, "gamma": 0.8,
+                              "fuehler_versatz": 0.05} | extra
 
 
 def test_abgeleitete_groessen() -> None:
@@ -69,6 +70,10 @@ def test_markierungen_und_nur_raeume() -> None:
     assert math.isinf(_zelle(t, "k_steig", "WZ").sigma)
     assert _zelle(t, "sonnenstunden", "WZ").wert == 11.3
     assert _zelle(t, "c_aenderung", "WZ").wert == 2.5
+    # Kennzahl: WZ hat tau_hk, k_steig und g_sonne am Rand, SZ keinen
+    assert _zelle(t, "anzahl_rand", "WZ").wert >= 3 and _zelle(t, "anzahl_rand", "SZ").wert == 0
+    assert mt.bereich_text(mt.ZEILEN[0]).startswith("0,5") and "100.000" in mt.bereich_text(
+        next(z for z in mt.ZEILEN if z.name == "tau_la"))
 
 
 def test_aenderung_zum_vorherigen_modell() -> None:

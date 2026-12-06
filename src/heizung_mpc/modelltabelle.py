@@ -237,6 +237,10 @@ def bereich_text(z: Zeile) -> str:
     lo, hi = _anzeigewert(z, p.lo), _anzeigewert(z, p.hi)
 
     def f(x: float) -> str:
+        if abs(x) >= 1000:
+            return f"{x:,.0f}".replace(",", ".")
+        if x != 0 and abs(x) < 0.001:
+            return f"{x:.5f}".rstrip("0").replace(".", ",")
         return f"{x:.3g}".replace(".", ",")
 
     return f"{f(lo)} … {f(hi)}" + (" (log.)" if p.log else "")
@@ -283,7 +287,8 @@ def baue_tabelle(modelle: dict[str, dict], vorher: dict[str, dict] | None = None
                 s = (m.get("sigma") or {}).get(z.name)
                 sig = None if s is None else (math.inf if not np.isfinite(s) else
                                               _anzeigewert(z, s))
-                zelle.rand = _rand(z.name, w[z.name])
+                # k_nw = 0: vom LR-Test abgelehnt, nicht geschätzt → kein Randwert
+                zelle.rand = None if (z.name == "k_nw" and w[z.name] == 0) else                     _rand(z.name, w[z.name])
             else:
                 wert, sig = None, None
             zelle.wert, zelle.sigma = wert, sig
@@ -299,6 +304,15 @@ def baue_tabelle(modelle: dict[str, dict], vorher: dict[str, dict] | None = None
             zellen[k] = zelle
         gruppen.setdefault(z.gruppe, []).append({"zeile": z, "zellen": zellen,
                                                  "bereich": bereich_text(z)})
+    # Gesamtbild: Zahl der Parameter am Rand je Raum (je mehr, desto weniger belastbar)
+    zaehler = Zeile("Gesamtbild", "anzahl_rand", "Parameter am Rand ihres Bereichs", "Anzahl",
+                    "Zahl der Parameter, die an der Grenze ihres erlaubten Bereichs liegen. Dort "
+                    "ist der Wert unsicher bzw. ersetzt etwas, das das Modell nicht kennt; je "
+                    "mehr, desto schlechter bisher die Vorhersage.", stellen=0)
+    gruppen["Gesamtbild"] = [{"zeile": zaehler, "bereich": "", "zellen": {
+        k: Zelle(wert=float(sum(1 for gz in gruppen.values() for e in gz
+                                if e["zellen"].get(k) and e["zellen"][k].rand)))
+        for k in modelle}}]
     return [{"gruppe": g, "zeilen": zs} for g, zs in gruppen.items()]
 
 
