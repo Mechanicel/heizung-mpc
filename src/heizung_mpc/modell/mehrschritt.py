@@ -21,6 +21,7 @@ import pandas as pd
 from scipy.optimize import minimize
 
 from . import raummodell as rm
+from .parallel import vorwaerts_gradient
 from .raumdaten import VAR_STUFE, VORLAUF, RaumDaten, Zeitraum
 from .schaetzung import FTOL, HORIZONTE, Modell, Parametrisierung, raum_fest
 
@@ -94,9 +95,13 @@ def mehrschritt_fit(d: RaumDaten, struktur: str, werte: dict[str, float], fest: 
     t0 = time.perf_counter()
     f0 = verlust(z)
     f = f0
+    def verlust_und_gradient(zz: np.ndarray) -> tuple[float, np.ndarray]:
+        v0 = verlust(zz)
+        return v0, vorwaerts_gradient(verlust, zz, v0, grenzen)
+
     for _ in range(3):
-        res = minimize(verlust, z, method="L-BFGS-B", bounds=grenzen,
-                       options={"maxiter": 2000, "eps": 1e-6, "ftol": FTOL})
+        res = minimize(verlust_und_gradient, z, jac=True, method="L-BFGS-B", bounds=grenzen,
+                       options={"maxiter": 2000, "ftol": FTOL})
         pol = minimize(verlust, res.x, method="Powell", bounds=grenzen,
                        options={"maxfev": 2000, "xtol": 1e-4, "ftol": FTOL})
         z_neu, f_neu = (pol.x, pol.fun) if pol.fun < res.fun else (res.x, res.fun)

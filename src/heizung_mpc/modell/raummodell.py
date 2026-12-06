@@ -243,7 +243,7 @@ def steigleitung(minute_tag: np.ndarray, w: dict[str, float], a_arr: np.ndarray)
                                *_tagesgang(w))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def hausheizung_verlauf(
     minute_tag: np.ndarray, p_start: float, p_ende: float, tau_ab: float, tau_an: float,
     c1: float = 0.0, s1: float = 0.0, c2: float = 0.0, s2: float = 0.0,
@@ -273,7 +273,7 @@ def hausheizung_verlauf(
     return a_arr
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def stellgroesse(gamma: float, u: np.ndarray, a_arr: np.ndarray) -> np.ndarray:
     v = np.empty(u.shape[0])
     for i in range(u.shape[0]):
@@ -284,14 +284,14 @@ def stellgroesse(gamma: float, u: np.ndarray, a_arr: np.ndarray) -> np.ndarray:
 STUETZ = 2000  # Stützstellen-Intervalle für v ∈ [0, 1]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _neuer_cache(nz):
     """Leerer Cache für F, G an den Stützstellen (wird bei Bedarf gefüllt)."""
     return (np.zeros((STUETZ + 1, nz, nz)), np.zeros((STUETZ + 1, nz, nz)),
             np.zeros(STUETZ + 1, dtype=np.bool_))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _fg(a0, a1, v, cache):
     """F, G für v: lineare Interpolation zwischen exakt berechneten Stützstellen."""
     f_cache, g_cache, ok = cache
@@ -309,12 +309,12 @@ def _fg(a0, a1, v, cache):
     return f, g
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _eingang(b, t_aussen, sonne, a, v, t_nb):
     return mv(b, np.array([t_aussen, sonne, a, 1.0, v, t_nb]))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def kalman_lauf(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, y, sigma, ll_maske,
                 x0, p0, qdiag, speichern):
     """Kalman-Filter über alle Minuten. Index i = Zeitpunkt t_i (Minutenbeginn).
@@ -360,7 +360,7 @@ def kalman_lauf(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, y, 
     return ll, n_mess, xs, ps, innov, svar
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def simuliere(a0, a1, b, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, start, x0, schritte):
     """Freier Lauf (ohne Messungen) ab Index `start` mit Zustand x0.
     Ergebnis[k] = Zustand bei start + k."""
@@ -381,7 +381,7 @@ def simuliere(a0, a1, b, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, start, x0
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, starts, xs,
                         ps, qdiag, horizonte, mit_varianz):
     """Vorhersage der Luft für mehrere Horizonte (aufsteigend) ab jedem Start, freier Lauf

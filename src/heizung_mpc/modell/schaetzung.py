@@ -18,7 +18,9 @@ from scipy.optimize import minimize
 from scipy.stats import chi2
 
 from ..jsonwerte import zahl
+from . import parallel
 from . import raummodell as rm
+from .parallel import abbilden, vorwaerts_gradient
 from .raumdaten import TRAIN, VORLAUF, RaumDaten, Zeitraum
 
 FTOL = 1e-7  # relative Abbruchschwelle; Unterschiede < 0,01 in log L sind bedeutungslos
@@ -82,10 +84,20 @@ class Modell:
         (_ll, _n, xs, ps, _i, _s), a_arr = self.lauf(d, np.zeros(len(d.u), bool), True)
         a0, a1, b = self.kern()
         s = self.struktur
-        return rm.vorhersagen_mehrere(a0, a1, b, s.luft, self.werte["gamma"], self.u(d), a_arr,
-                                      self.a_steig(d, a_arr), d.t_aussen, d.sonne, d.nachbarn(),
-                                      starts, xs, ps, rm.rauschen(s, self.werte), horizonte,
-                                      mit_varianz)
+        u, a_st, nb = self.u(d), self.a_steig(d, a_arr), d.nachbarn()
+        q = rm.rauschen(s, self.werte)
+
+        def teil(sel: np.ndarray):
+            return rm.vorhersagen_mehrere(a0, a1, b, s.luft, self.werte["gamma"], u, a_arr,
+                                          a_st, d.t_aussen, d.sonne, nb, starts[sel], xs, ps,
+                                          q, horizonte, mit_varianz)
+
+        n = parallel.THREADS
+        if n <= 1 or len(starts) < 2 * n:
+            return teil(np.arange(len(starts)))
+        # die Startpunkte sind voneinander unabhängig: in Stücken parallel, Ergebnis identisch
+        teile = abbilden(teil, np.array_split(np.arange(len(starts)), n), threads=n)
+        return (np.concatenate([t[0] for t in teile]), np.concatenate([t[1] for t in teile]))
 
 
 @dataclass
@@ -200,10 +212,13 @@ def schaetze(
 
     def lbfgsb(z: np.ndarray) -> tuple[np.ndarray, float]:
         f_alt = nll(z)
+        def nll_und_gradient(zz: np.ndarray) -> tuple[float, np.ndarray]:
+            f0 = nll(zz)
+            return f0, vorwaerts_gradient(nll, zz, f0, grenzen)
+
         for _ in range(10):
-            res = minimize(nll, z, method="L-BFGS-B", bounds=grenzen,
-                           options={"maxiter": 3000, "maxfun": 300000, "eps": 1e-6,
-                                    "ftol": FTOL})
+            res = minimize(nll_und_gradient, z, jac=True, method="L-BFGS-B", bounds=grenzen,
+                           options={"maxiter": 3000, "maxfun": 300000, "ftol": FTOL})
             if res.fun < f_alt:
                 z = res.x
             if f_alt - res.fun < 0.01:
@@ -255,19 +270,35 @@ def _kovarianz(f, z: np.ndarray, innen: list[int], h: float = 1e-3):
     hm = np.zeros((n, n))
     f0 = f(z)
 
-    def fz(delta: dict[int, float]) -> float:
-        zz = z.copy()
-        for i, dlt in delta.items():
-            zz[i] += dlt
-        return f(zz)
+    # alle benötigten Punkte einsammeln und parallel auswerten (Reihenfolge unverändert)
+    punkte: dict[tuple, np.ndarray] = {}
 
+    def punkt(delta: dict[int, float]) -> tuple:
+        schluessel = tuple(sorted(delta.items()))
+        if schluessel not in punkte:
+            zz = z.copy()
+            for i, dlt in delta.items():
+                zz[i] += dlt
+            punkte[schluessel] = zz
+        return schluessel
+
+    plan = []
     for a in range(n):
         ia = innen[a]
-        hm[a, a] = (fz({ia: h}) - 2 * f0 + fz({ia: -h})) / h**2
+        plan.append(("d", a, punkt({ia: h}), punkt({ia: -h})))
         for b in range(a + 1, n):
             ib = innen[b]
-            v = (fz({ia: h, ib: h}) - fz({ia: h, ib: -h}) - fz({ia: -h, ib: h})
-                 + fz({ia: -h, ib: -h})) / (4 * h * h)
+            plan.append(("o", a, b, punkt({ia: h, ib: h}), punkt({ia: h, ib: -h}),
+                         punkt({ia: -h, ib: h}), punkt({ia: -h, ib: -h})))
+    schluessel = list(punkte)
+    werte = dict(zip(schluessel, abbilden(f, [punkte[k] for k in schluessel]), strict=True))
+    for eintrag in plan:
+        if eintrag[0] == "d":
+            _, a, p, m = eintrag
+            hm[a, a] = (werte[p] - 2 * f0 + werte[m]) / h**2
+        else:
+            _, a, b, pp, pm, mp, mm = eintrag
+            v = (werte[pp] - werte[pm] - werte[mp] + werte[mm]) / (4 * h * h)
             hm[a, b] = hm[b, a] = v
     flach_pos = [a for a in range(n) if hm[a, a] <= 1e-3]
     behalten = [a for a in range(n) if a not in flach_pos]

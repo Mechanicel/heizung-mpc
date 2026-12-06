@@ -17,7 +17,7 @@ from numba import njit
 LOG_2PI = float(np.log(2 * np.pi))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def mm(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Matrixprodukt für kleine Matrizen (schneller als BLAS-Aufruf in numba)."""
     n, k = a.shape
@@ -32,7 +32,7 @@ def mm(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return c
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def mv(a: np.ndarray, x: np.ndarray) -> np.ndarray:
     n, k = a.shape
     y = np.zeros(n)
@@ -44,7 +44,7 @@ def mv(a: np.ndarray, x: np.ndarray) -> np.ndarray:
     return y
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def expm(m: np.ndarray) -> np.ndarray:
     """Matrix-Exponential (Skalieren und Quadrieren mit Taylorreihe 16. Ordnung).
 
@@ -72,7 +72,7 @@ def expm(m: np.ndarray) -> np.ndarray:
     return e
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def diskretisiere(a: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Exakte Diskretisierung über eine Zeiteinheit bei konstantem Eingang c:
     x(1) = F x(0) + G c  mit  F = e^A,  G = ∫₀¹ e^(A s) ds.
@@ -85,14 +85,14 @@ def diskretisiere(a: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return e[:n, :n].copy(), e[:n, n:].copy()
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def vorhersage_linear(
     x: np.ndarray, p: np.ndarray, f: np.ndarray, d: np.ndarray, q: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     return mv(f, x) + d, mm(mm(f, p), f.T.copy()) + q
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def aktualisiere(
     x: np.ndarray, p: np.ndarray, h: np.ndarray, y: float, r: float
 ) -> tuple[np.ndarray, np.ndarray, float, float]:
@@ -109,6 +109,6 @@ def aktualisiere(
     return x_neu, p_neu, e, s
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def log_likelihood_beitrag(e: float, s: float) -> float:
     return -0.5 * (LOG_2PI + np.log(s) + e * e / s)

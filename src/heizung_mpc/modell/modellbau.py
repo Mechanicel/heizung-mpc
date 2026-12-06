@@ -21,6 +21,7 @@ gemeinsamen Parametern – bis sich die Summe um weniger als 0,5 verbessert.
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
@@ -32,8 +33,10 @@ from scipy.optimize import minimize
 from .. import db
 from ..db import modelle as dbm
 from ..entitaeten import OHNE_STEIGLEITUNG
+from . import parallel
 from . import raummodell as rm
 from .mehrschritt import kalibriere, mehrschritt_fit
+from .parallel import abbilden, setze_threads
 from .raumdaten import VORLAUF, RaumDaten, lade_raumdaten, training
 from .schaetzung import (
     FTOL,
@@ -95,10 +98,16 @@ def _w_mehrschritt(k: str, struktur: str, werte: dict, fest: tuple, tage: int | 
 
 
 def _parallel(fn, auftraege: list[tuple], kerne: int, ausgabe) -> list[dict]:
-    if kerne <= 1 or len(auftraege) <= 1:
+    """Aufträge in `kerne` Prozessen; in jedem Prozess teilen sich die übrigen Kerne die
+    unabhängigen Filterläufe (Ableitungen, Hesse-Matrix) per Threads."""
+    n = min(kerne, len(auftraege))
+    if n <= 1:
+        setze_threads(parallel.kerne())  # ein Prozess: alle Kerne für die Threads
         erg = [fn(*a) for a in auftraege]
     else:
-        with ProcessPoolExecutor(max_workers=min(kerne, len(auftraege))) as pool:
+        threads = int(os.environ.get("HEIZUNG_THREADS", "0")) or max(1, parallel.kerne() // n)
+        with ProcessPoolExecutor(max_workers=n, initializer=setze_threads,
+                                 initargs=(threads,)) as pool:
             erg = list(pool.map(fn, *zip(*auftraege, strict=True)))
     for r in erg:
         for z in r.get("protokoll", []):
@@ -167,10 +176,15 @@ def _fit_gemeinsam(daten: dict[str, RaumDaten], fits: dict[str, FitErgebnis],
 
     def nll(z: np.ndarray) -> float:
         g = par.werte_aus(z)
-        tot = 0.0
-        for k, a in ausschnitte.items():
+
+        def eines(k: str) -> float:
             m = Modell(rm.STRUKTUREN[fits[k].struktur], fits[k].werte | g)
-            tot -= m.log_likelihood(a, masken[k])
+            return m.log_likelihood(ausschnitte[k], masken[k])
+
+        # die Räume sind unabhängig: parallel rechnen, in fester Reihenfolge aufsummieren
+        tot = 0.0
+        for ll in abbilden(eines, list(ausschnitte), threads=len(ausschnitte)):
+            tot -= ll
         return tot if np.isfinite(tot) else 1e12
 
     z = par.z0()
