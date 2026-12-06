@@ -75,6 +75,30 @@ class RaumDaten:
                          None if self.richtung is None else self.richtung[m],
                          None if self.t_nb is None else self.t_nb[m])
 
+    def verlaengere(self, minuten: int) -> RaumDaten:
+        """Eingänge über das Datenende hinaus fortschreiben, um in die Zukunft zu rechnen.
+
+        Annahmen: kein weiteres Heizen (Ventil 0), Außen- und Nachbartemperatur wie zuletzt,
+        keine Sonne, keine Messungen. Das Ergebnis dient nur der Modellrechnung; `df` bleibt
+        das Original (ohne die angehängten Minuten).
+        """
+        n = len(self.u)
+        neu = pd.DatetimeIndex(self.index[-1] + pd.to_timedelta(np.arange(1, minuten + 1),
+                                                                unit="min"))
+        rand = lambda a: np.concatenate([a, np.full(minuten, a[-1])])
+        index = self.index.append(neu)
+        return RaumDaten(
+            self.kuerzel, index,
+            np.concatenate([self.u, np.zeros(minuten)]), rand(self.t_aussen),
+            np.concatenate([self.sonne, np.zeros(minuten)]),
+            (index.hour * 60 + index.minute).to_numpy(dtype=float),
+            np.concatenate([self.y, np.full(minuten, np.nan)]),
+            np.concatenate([self.sigma, np.full(minuten, np.nan)]),
+            np.concatenate([self.fit_ok, np.ones(minuten, bool)]),
+            np.concatenate([self.fuehler, np.full(minuten, np.nan)]), self.df,
+            None if self.richtung is None else np.concatenate([self.richtung, np.zeros(minuten)]),
+            rand(self.nachbarn()) if n else None)
+
     def nachbarn(self) -> np.ndarray:
         if self.t_nb is not None:
             return self.t_nb

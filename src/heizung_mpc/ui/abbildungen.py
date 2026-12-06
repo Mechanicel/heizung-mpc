@@ -173,6 +173,9 @@ def vorhersage_figur(erg: dict, raum: str) -> go.Figure:
     for zeile in (1, 2):
         fig.add_vline(x=start, line={"color": "#555", "dash": "dot", "width": 1}, row=zeile,
                       col=1)
+        if v.index[-1] > erg["daten_ende"]:  # Zukunft: ab hier gibt es keine Daten mehr
+            fig.add_vrect(x0=erg["daten_ende"], x1=v.index[-1], fillcolor="rgba(0,0,0,0.04)",
+                          line_width=0, row=zeile, col=1)
     werte = pd.concat([f["fuehler_korr"], v["unten"], v["oben"]]).dropna()
     if len(werte):
         fig.update_yaxes(range=[werte.min() - 0.3, werte.max() + 0.3], row=1, col=1)

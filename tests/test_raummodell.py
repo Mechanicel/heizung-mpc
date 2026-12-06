@@ -125,3 +125,21 @@ def test_nachbarkopplung_zieht_zur_nachbartemperatur() -> None:
     traj = rm.simuliere(a0, a1, b, 0.5, np.zeros(n), np.ones(n), np.ones(n), np.full(n, 0.0),
                         np.zeros(n), np.full(n, 17.0), 0, np.full(1, 20.0), n - 2)
     assert abs(traj[-1, 0] - 17.0) < 0.1
+
+
+def test_verlaengern_fuer_die_zukunft() -> None:
+    from heizung_mpc.modell.raumdaten import RaumDaten
+
+    idx = pd.date_range("2030-01-01 22:00", periods=30, freq="min", tz="Europe/Berlin")
+    n = len(idx)
+    df = pd.DataFrame(index=idx)
+    d = RaumDaten("WZ", idx, np.full(n, 0.3), np.full(n, 2.0), np.full(n, 0.1),
+                  (idx.hour * 60 + idx.minute).to_numpy(float), np.full(n, 17.0),
+                  np.full(n, 0.07), np.ones(n, bool), np.full(n, 17.0), df,
+                  np.zeros(n), np.full(n, 16.0))
+    e = d.verlaengere(20)
+    assert len(e.u) == n + 20 and e.index[-1] == idx[-1] + pd.Timedelta(minutes=20)
+    assert (e.u[n:] == 0).all() and (e.sonne[n:] == 0).all()      # kein Heizen, keine Sonne
+    assert (e.t_aussen[n:] == 2.0).all() and (e.nachbarn()[n:] == 16.0).all()
+    assert np.isnan(e.y[n:]).all() and e.minute_tag[n] == (idx[-1].hour * 60 + 30) % 1440
+    assert len(d.u) == n  # Original bleibt unverändert

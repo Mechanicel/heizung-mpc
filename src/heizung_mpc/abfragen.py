@@ -57,6 +57,13 @@ def letzte_laeufe(eng: Engine, anzahl: int = 8) -> pd.DataFrame:
     return df
 
 
+def letzter_zeitpunkt(eng: Engine) -> pd.Timestamp | None:
+    """Letzte Minute mit aufbereiteten Daten (lokal)."""
+    with eng.connect() as c:
+        z = c.execute(text("SELECT max(ts) FROM minuten")).scalar()
+    return None if z is None else pd.Timestamp(z).tz_convert(TZ)
+
+
 def zeitraum_der_daten(eng: Engine) -> tuple[date, date] | None:
     """Erster und letzter Tag (lokal) mit aufbereiteten Daten."""
     with eng.connect() as c:
@@ -206,7 +213,12 @@ def vorhersage_verlauf(eng: Engine, raum: str, zeitpunkt: pd.Timestamp,
     if s >= len(d.index) or d.index[s] != zp:
         return None
     h = np.arange(1, horizont + 1, dtype=np.int64)
-    mu, var = m.vorhersage(d, np.array([s], dtype=np.int64), True, h)
+    daten_ende = d.index[-1]
+    # Reicht der Horizont über das Datenende hinaus, wird mit Annahmen weitergerechnet
+    # (kein weiteres Heizen, Außen wie zuletzt, keine Sonne) – siehe RaumDaten.verlaengere.
+    ueber_ende = s + horizont >= len(d.index) - 1
+    d_rechnen = d.verlaengere(horizont + 2) if ueber_ende else d
+    mu, var = m.vorhersage(d_rechnen, np.array([s], dtype=np.int64), True, h)
     sit = situationen(d, np.array([s]))
     klasse = "Änderung" if bool(sit["Änderung"].iloc[0]) else "ruhig"
     faktoren = c[klasse] if isinstance(c, dict) else c
@@ -216,8 +228,10 @@ def vorhersage_verlauf(eng: Engine, raum: str, zeitpunkt: pd.Timestamp,
     te = bp.te_verlauf(d.fuehler, df["restwaerme"].to_numpy(float),
                        df["nachheiz_faktor"].to_numpy(float), df["ventil"].to_numpy(float),
                        v17, vpg)
-    bpv = bp.vorhersage(te, df["restwaerme"].to_numpy(float),
-                        df["nachheiz_faktor"].to_numpy(float), v17, vpg,
+    zu = horizont + 2 if ueber_ende else 0  # Restwärme/Faktor fortschreiben (nichts Neues)
+    rest = np.pad(df["restwaerme"].to_numpy(float), (0, zu), mode="edge")
+    faktor = np.pad(df["nachheiz_faktor"].to_numpy(float), (0, zu), mode="edge")
+    bpv = bp.vorhersage(np.pad(te, (0, zu), mode="edge"), rest, faktor, v17, vpg,
                         np.array([s], dtype=np.int64), h)[0]
     zeiten = d.index[s] + pd.to_timedelta(h, unit="min")
     verlauf = pd.DataFrame({"modell": mu[0], "unten": mu[0] - halb, "oben": mu[0] + halb,
@@ -229,7 +243,7 @@ def vorhersage_verlauf(eng: Engine, raum: str, zeitpunkt: pd.Timestamp,
         werte[hz] = {"modell": float(mu[0][hz - 1]), "intervall": float(halb[hz - 1]),
                      "blueprint": float(bpv[hz - 1]), "bleibt": float(d.fuehler[s]),
                      "ist": float(ist)}
-    return {"start": d.index[s], "situation": klasse,
+    return {"start": d.index[s], "daten_ende": daten_ende, "situation": klasse,
             "puls": bool(sit["Puls"].iloc[0]), "morgens": bool(sit["morgens"].iloc[0]),
             "nach_lueften": bool(sit["nach Lüften"].iloc[0]), "fit_ok": bool(d.fit_ok[s]),
             "verlauf": verlauf, "fenster": fenster, "werte": werte}

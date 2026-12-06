@@ -450,8 +450,9 @@ def _auswertungsseiten_einrichten(eng: Engine) -> None:
             zp = pd.Timestamp(zeit).tz_localize(TZ) if zeit else None
         except ValueError:
             zp = None
-        if zp is None:
-            zp = (pd.Timestamp.now(tz=TZ) - pd.Timedelta(hours=2)).floor("10min")
+        if zp is None:  # Standard: jüngster Zeitpunkt mit Daten → Blick in die Zukunft
+            ende = abfragen.letzter_zeitpunkt(eng)
+            zp = (ende if ende is not None else pd.Timestamp.now(tz=TZ)).floor("10min")
         zustand = {"raum": raum if raum in RAEUME else "WZ", "zeit": zp}
 
         @ui.refreshable
@@ -471,6 +472,12 @@ def _auswertungsseiten_einrichten(eng: Engine) -> None:
                      + (f" ({', '.join(merkmale)})" if merkmale else "")
                      + ("" if erg["fit_ok"] else " · Zeitpunkt liegt außerhalb des Fits "
                         "(z. B. Fenster offen oder Ausschluss)")).classes("text-slate-600")
+            if erg["verlauf"].index[-1] > erg["daten_ende"]:
+                ui.label(
+                    f"Die Daten reichen bis {erg['daten_ende']:%H:%M}. Danach nimmt die Rechnung "
+                    "an: kein weiteres Heizen (Ventil 0), Außentemperatur wie zuletzt, keine "
+                    "Sonne. Geplante Pulse sind hier nicht berücksichtigt; „tatsächlich“ gibt "
+                    "es dort noch nicht.").classes("text-amber-800 text-sm")
             _plotly(vorhersage_figur(erg, zustand["raum"]))
             zeilen = []
             for h, w in erg["werte"].items():
