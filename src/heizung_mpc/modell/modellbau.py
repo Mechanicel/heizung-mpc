@@ -31,6 +31,7 @@ from scipy.optimize import minimize
 
 from .. import db
 from ..db import modelle as dbm
+from ..entitaeten import OHNE_STEIGLEITUNG
 from . import raummodell as rm
 from .mehrschritt import kalibriere, mehrschritt_fit
 from .raumdaten import VORLAUF, RaumDaten, lade_raumdaten, training
@@ -111,9 +112,11 @@ def _parallel(fn, auftraege: list[tuple], kerne: int, ausgabe) -> list[dict]:
 # Im Nachtraining auf die 30/60-min-Vorhersage festgehalten: Der Fühler-Versatz wirkt nur zu
 # den Meldezeitpunkten im Filter, das Ziel ist aber der gehaltene Wert – freigegeben wird er
 # dort beliebig (in WZ, KU, AZ lief er auf 0, obwohl die ML-Schätzung ihn klar fand).
-NACHTRAINING_FEST = ("fuehler_versatz",)
+# k_nw (Nachbarwohnungen) ist ein physikalischer Wärmestrom und bleibt ebenfalls bei der
+# Maximum-Likelihood-Schätzung.
+NACHTRAINING_FEST = ("fuehler_versatz", "k_nw")
 
-STUFEN_REIHE = ("A", "B", "B2", "B3", "C", "C2", "D", "E")
+STUFEN_REIHE = ("A", "B", "B2", "B3", "C", "C2", "D", "C3", "C4", "E")
 
 
 class Speicher:
@@ -343,13 +346,15 @@ def _modellbau(sp: Speicher, lauf, raeume: list[str], tage: int | None, kerne: i
         sp, "C2", "Stufe C2: Steigleitung je Raum (eigene Verzögerung/Anlauf), Pause gemeinsam",
         {k: fits_c[k].mit_werten({"steig_verz": 0.0, "tau_steig": tau0}) for k in raeume},
         rm.HAUSHEIZUNG, raeume, tage, kerne, ausgabe, zusatz_neu=("steig_verz", "tau_steig"))
-    t = lr_p(ll_c, ll_c2, 2 * R)
+    R_steig = len([k for k in raeume if k not in OHNE_STEIGLEITUNG])  # nur WZ und AZ
+    t = lr_p(ll_c, ll_c2, 2 * R_steig)
     t["angenommen"] = t["p"] < SIGNIFIKANZ
     n_c2 = sum(f.n_param for f in fits_c2.values()) + len(rm.HAUSHEIZUNG)
     t["aic_c2"] = -2 * ll_c2 + 2 * n_c2
     t["aic_einzeln"] = -2 * ll_einzeln + 2 * n_einzeln
     prot["C2"] = t | {"gemeinsam": gem_c2, "ll": ll_c2}
-    ausgabe(f"  Steigleitung je Raum: 2ΔlogL = {t['lr']:.1f}, df = {2 * R}, p = {t['p']:.2g}; "
+    ausgabe(f"  Steigleitung je Raum: 2ΔlogL = {t['lr']:.1f}, df = {2 * R_steig}, "
+            f"p = {t['p']:.2g}; "
             f"AIC {t['aic_c2']:.1f} (Hausheizung je Raum: {t['aic_einzeln']:.1f})")
     fits_ml, gem, ll_ml = (fits_c2, gem_c2, ll_c2) if t["angenommen"] else (fits_c, gem_c, ll_c)
     gem_namen: tuple[str, ...] = rm.HAUSHEIZUNG
@@ -364,7 +369,35 @@ def _modellbau(sp: Speicher, lauf, raeume: list[str], tage: int | None, kerne: i
     prot["D"] = t | {"gemeinsam": gem_d, "ll": ll_d}
     ausgabe(f"  Tagesgang: 2ΔlogL = {t['lr']:.1f}, df = 4, p = {t['p']:.2g}")
     if t["angenommen"]:
-        fits_ml, gem, gem_namen = fits_d, gem_d, rm.HAUSHEIZUNG + rm.TAGESGANG
+        fits_ml, gem, gem_namen, ll_ml = (fits_d, gem_d, rm.HAUSHEIZUNG + rm.TAGESGANG, ll_d)
+
+    # C3: Nachbarwohnungen über die Hausheizung – ein gemeinsamer Wert für alle Räume
+    fits_c3, gem_c3, ll_c3 = _gemeinsame_stufe(
+        sp, "C3", "Stufe C3: Nachbarwohnungen über die Hausheizung (gemeinsamer Wert)",
+        {k: fits_ml[k].mit_werten({"k_nw": 0.002}) for k in raeume}, (*gem_namen, "k_nw"),
+        raeume, tage, kerne, ausgabe)
+    t = lr_p(ll_ml, ll_c3, 1)
+    t["angenommen"] = t["p"] < SIGNIFIKANZ
+    t["wert"] = gem_c3["k_nw"]
+    prot["C3"] = t | {"gemeinsam": gem_c3, "ll": ll_c3}
+    ausgabe(f"  Nachbarwohnungen: k_nw = {gem_c3['k_nw'] * 60:.2f} K/h, "
+            f"2ΔlogL = {t['lr']:.1f}, df = 1, p = {t['p']:.2g} → {_ja(t)}")
+    if t["angenommen"]:
+        fits_ml, gem, gem_namen, ll_ml = fits_c3, gem_c3, (*gem_namen, "k_nw"), ll_c3
+        # C4: reicht ein gemeinsamer Wert, oder braucht jeder Raum seinen eigenen?
+        gem_ohne = tuple(n for n in gem_namen if n != "k_nw")
+        fits_c4, gem_c4, ll_c4 = _gemeinsame_stufe(
+            sp, "C4", "Stufe C4: Nachbarwohnungen je Raum", fits_c3, gem_ohne, raeume, tage,
+            kerne, ausgabe, zusatz_neu=("k_nw",))
+        t4 = lr_p(ll_ml, ll_c4, R - 1)
+        t4["angenommen"] = t4["p"] < SIGNIFIKANZ
+        t4["werte"] = {k: fits_c4[k].werte["k_nw"] for k in raeume}
+        prot["C4"] = t4 | {"ll": ll_c4}
+        ausgabe("  je Raum: " + ", ".join(f"{k} {v * 60:.2f}" for k, v in t4["werte"].items())
+                + f" K/h, 2ΔlogL = {t4['lr']:.1f}, df = {R - 1}, p = {t4['p']:.2g} → "
+                + _ja(t4, "je Raum nötig", "ein gemeinsamer Wert reicht"))
+        if t4["angenommen"]:
+            fits_ml, gem, gem_namen, ll_ml = fits_c4, gem_c4, gem_ohne, ll_c4
 
     # E: Endabstimmung + Kalibrierung
     zusatz = {k: zusatz_von(fits_ml[k], gem_namen) for k in raeume}

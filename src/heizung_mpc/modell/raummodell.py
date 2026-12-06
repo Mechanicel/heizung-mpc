@@ -79,6 +79,9 @@ PARAMETER: tuple[Param, ...] = (
     # um diesen Betrag in Gegenrichtung der Änderung (steigend: darunter)
     Param("fuehler_versatz", 0.0, 0.15, False, 0.05, "K", "Lage der Meldung zur Stufengrenze"),
     Param("k_nb", 0.0, 0.05, False, 0.002, "1/min", "Austausch mit den Nachbarräumen"),
+    # Wärme aus den Nachbarwohnungen über die Hausheizung (∝ a(t), alle Räume, gemeinsam
+    # geschätzt); getrennt von der Steigleitung k_steig (nur WZ und AZ)
+    Param("k_nw", 0.0, 0.03, False, 0.002, "K/min", "Nachbarwohnungen über die Hausheizung"),
     # Prozessrauschen (Standardabweichung je Minute)
     Param("q_h", 1e-3, 2.0, True, 0.05, "K/√min", "Rauschen Heizkörper"),
     Param("q_a", 1e-3, 0.3, True, 0.01, "K/√min", "Rauschen Luft"),
@@ -155,6 +158,7 @@ def startwerte() -> dict[str, float]:
     w = {p.name: p.start for p in PARAMETER if p.name not in OPTIONAL}
     w["fuehler_versatz"] = 0.0  # neutral, solange nicht geschätzt
     w["k_nb"] = 0.0
+    w["k_nw"] = 0.0
     return w
 
 
@@ -169,7 +173,7 @@ def matrizen(s: Struktur, w: dict[str, float]) -> tuple[np.ndarray, np.ndarray, 
     a0[ia, ia] -= k_la
     b[ia, 0] += k_la
     b[ia, 1] = w["g_sonne"]
-    b[ia, 2] = w["k_steig"]
+    b[ia, 2] = w["k_steig"] + w.get("k_nw", 0.0)  # beide ∝ a(t), siehe Param k_nw
     k_nb = w.get("k_nb", 0.0)  # Austausch mit den Nachbarräumen (Türen, Innenwände)
     a0[ia, ia] -= k_nb
     b[ia, 5] = k_nb

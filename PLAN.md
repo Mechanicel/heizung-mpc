@@ -32,7 +32,7 @@ Jeder Schritt endet mit einem Ergebnis, das der Nutzer ansehen kann. Nach jedem 
   - Heizkörper: lädt bei `hvac_action` = heating mit Ventilöffnung × (Vorlauf − Heizkörper), gibt an die Luft ab.
   - Luft (= Fühler): Wärme vom Heizkörper, Austausch mit Wänden und außen, Störgrößen.
   - Wände/Möbel: großer, träger Speicher.
-- Vorlauf der Hausheizung unbekannt → mitschätzen: Nachtpause 23–4 Uhr nur als Startwert, Ende (real 03:35–04:40) und langsamen Anlauf morgens schätzen; AZ zusätzlich Fremdwärme-Term für die Steigleitung.
+- Vorlauf der Hausheizung unbekannt → mitschätzen: Nachtpause 23–4 Uhr nur als Startwert, Ende (real 03:35–04:40) und langsamen Anlauf morgens schätzen; Steigleitung (WZ und AZ, je zwei Rohre) als Zusatzterm nur dort; SZ und KU ohne Steigleitung; Nachbarwohnungen als gemeinsamer Term für alle Räume.
 - Sonne als Eingang (Spalte `sonne`) mit eigenem Faktor je Raum; Lüften: nur Zeit mit offenem Fenster raus (Spalte `fit_ok`), die 30 min danach drin.
 - Zustandsschätzung mit Kalman-Filter, Parameter per Maximum-Likelihood oder kleinsten Quadraten; Fühler als 0,2-K-Band behandeln.
 - Training etwa 28.11.–03.12., Test auf späteren Tagen, die das Modell nicht gesehen hat.

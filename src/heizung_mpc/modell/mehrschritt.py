@@ -22,7 +22,7 @@ from scipy.optimize import minimize
 
 from . import raummodell as rm
 from .raumdaten import VAR_STUFE, VORLAUF, RaumDaten, Zeitraum
-from .schaetzung import FTOL, HORIZONTE, Modell, Parametrisierung
+from .schaetzung import FTOL, HORIZONTE, Modell, Parametrisierung, raum_fest
 
 
 def startpunkte(d: RaumDaten, von: pd.Timestamp, bis: pd.Timestamp, schritt: int = 10,
@@ -76,6 +76,9 @@ def mehrschritt_fit(d: RaumDaten, struktur: str, werte: dict[str, float], fest: 
                     train: Zeitraum, zusatz: tuple[str, ...] = (),
                     ausgabe=print) -> tuple[dict[str, float], dict[str, float]]:
     s = rm.STRUKTUREN[struktur]
+    festwerte = raum_fest(d.kuerzel)  # z. B. keine Steigleitung in SZ und KU
+    werte = werte | festwerte
+    fest = (*fest, *festwerte)
     dd = d.ausschnitt(train[0] - VORLAUF, train[1])
     st = startpunkte(dd, *train, schritt=15)
     ziel = np.column_stack([dd.fuehler[st + h] for h in HORIZONTE])

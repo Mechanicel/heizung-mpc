@@ -35,6 +35,9 @@ FENSTER: dict[str, str] = {
 # Räume, die eine Verlust-Korrektur haben
 MIT_VERLUST_KORREKTUR = {"WZ", "SZ"}
 
+# Räume ohne Steigleitung (nur WZ und AZ haben je zwei Rohre) → k_steig dort fest 0
+OHNE_STEIGLEITUNG = {"SZ", "KU"}
+
 # Domänen, bei denen die Attribute gebraucht werden (Soll, hvac_action, Sonnenhöhe ...)
 DOMAENEN_MIT_ATTRIBUTEN = {"climate", "weather", "sun"}
 

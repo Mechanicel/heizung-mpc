@@ -143,3 +143,24 @@ def test_verlaengern_fuer_die_zukunft() -> None:
     assert (e.t_aussen[n:] == 2.0).all() and (e.nachbarn()[n:] == 16.0).all()
     assert np.isnan(e.y[n:]).all() and e.minute_tag[n] == (idx[-1].hour * 60 + 30) % 1440
     assert len(d.u) == n  # Original bleibt unverändert
+
+
+def test_nachbarwohnungen_heizen_wie_die_steigleitung() -> None:
+    """k_nw und k_steig wirken beide ∝ a(t) auf die Luft (Summe), nur getrennt benannt."""
+    n = 5
+    basis = rm.startwerte() | {"g_sonne": 0.0, "tau_la": 1e5, "p_heiz": 0.01, "gamma": 1.0}
+    for extra, soll in (({"k_nw": 0.004}, 0.004), ({"k_steig": 0.003}, 0.003),
+                        ({"k_nw": 0.004, "k_steig": 0.003}, 0.007)):
+        _s, a0, a1, b = _lauf_args("L", basis | {"k_steig": 0.0} | extra, n)
+        traj = rm.simuliere(a0, a1, b, 1.0, np.zeros(n), np.ones(n), np.ones(n),
+                            np.full(n, 18.0), np.zeros(n), np.full(n, 17.0), 0,
+                            np.full(1, 18.0), 1)
+        assert abs((traj[1, 0] - 18.0) - soll) < 1e-6
+    assert rm.startwerte()["k_nw"] == 0.0  # ohne Angabe wirkt der Term nicht
+
+
+def test_raum_fest_ohne_steigleitung() -> None:
+    from heizung_mpc.modell.schaetzung import raum_fest
+
+    assert raum_fest("SZ") == {"k_steig": 0.0} and raum_fest("KU") == {"k_steig": 0.0}
+    assert raum_fest("WZ") == {} and raum_fest("AZ") == {}

@@ -154,6 +154,13 @@ class FitErgebnis:
         return -2 * self.ll + np.log(self.n_mess) * self.n_param
 
 
+def raum_fest(kuerzel: str) -> dict[str, float]:
+    """Physikalisch bekannte Festwerte je Raum: SZ und KU haben keine Steigleitung."""
+    from ..entitaeten import OHNE_STEIGLEITUNG
+
+    return {"k_steig": 0.0} if kuerzel in OHNE_STEIGLEITUNG else {}
+
+
 def schaetze(
     d: RaumDaten,
     struktur: str,
@@ -172,7 +179,7 @@ def schaetze(
     Unsicherheiten aus der Hesse-Matrix.
     """
     s = rm.STRUKTUREN[struktur]
-    fest = fest or {}
+    fest = raum_fest(d.kuerzel) | (fest or {})
     par = Parametrisierung(rm.startwerte() | (start or {}) | fest,
                            [n for n in (*s.parameter, *zusatz) if n not in fest])
     frei = par.frei

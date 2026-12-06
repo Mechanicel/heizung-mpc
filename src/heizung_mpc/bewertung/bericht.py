@@ -64,6 +64,17 @@ def modellbau_abschnitt(prot: dict, alle: pd.DataFrame) -> list[str]:
              f"(Hausheizung je Raum) |")
     dd = prot["D"]
     z.append(f"| D Tagesgang | 2ΔlogL = {dd['lr']:.1f}, p = {dd['p']:.2g} → {_ja(dd)} |")
+    if "C3" in prot:
+        c3 = prot["C3"]
+        z.append(f"| C3 Nachbarwohnungen (gemeinsam, ∝ a(t)) | k_nw = {c3['wert'] * 60:.2f} K/h, "
+                 f"2ΔlogL = {c3['lr']:.1f}, p = {c3['p']:.2g} → {_ja(c3)} |")
+    if "C4" in prot:
+        c4 = prot["C4"]
+        z.append("| C4 Nachbarwohnungen je Raum | "
+                 + ", ".join(f"{k} {v * 60:.2f}" for k, v in c4["werte"].items())
+                 + f" K/h, 2ΔlogL = {c4['lr']:.1f}, p = {c4['p']:.2g} → "
+                 + ("je Raum nötig" if c4["angenommen"] else "ein gemeinsamer Wert reicht")
+                 + " |")
     g = prot["gemeinsam"]
     z += ["", "Gemeinsame Hausheizung: " + ", ".join(f"{n} = {v:.3g}" for n, v in g.items()), ""]
     if "a_c1" in g:
@@ -84,6 +95,11 @@ def modellbau_abschnitt(prot: dict, alle: pd.DataFrame) -> list[str]:
                  f"{w['g_sonne']:.4f} | {e.get('rms_vorher', float('nan')):.3f} → "
                  f"{e.get('rms_nachher', float('nan')):.3f} | {e['c']['ruhig'][1]:.2f} / "
                  f"{e['c']['Änderung'][1]:.2f} | {', '.join(v['am_rand']) or '–'} |")
+    ks = {k: v["werte"].get("k_steig", 0.0) * 60 for k, v in prot["final"].items()}
+    if "WZ" in ks and "AZ" in ks:
+        z += ["", (f"Plausibilität Steigleitung (je zwei Rohre in WZ und AZ, SZ und KU keine): "
+              f"k_steig WZ {ks['WZ']:.2f} K/h, AZ {ks['AZ']:.2f} K/h – erwartet ähnlich "
+              f"(Unterschied nur durch die Raumgröße); SZ und KU fest 0.")]
     z += ["", *_rand_und_verschiebung(prot), ""]
     # Prüfpunkt: systematische Fehler nach Pulsen
     t = alle.copy()
