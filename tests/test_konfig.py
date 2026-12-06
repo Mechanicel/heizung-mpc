@@ -33,6 +33,25 @@ def test_database_url_hat_vorrang() -> None:
     lade_konfig(DB, umgebung=u)  # keine POSTGRES_* nötig
 
 
+def test_ha_aus_env_datei_token_verdeckt(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HA_URL", raising=False)
+    monkeypatch.delenv("HA_TOKEN", raising=False)
+    env = tmp_path / ".env"
+    env.write_text("HA_URL=http://ha.example:8123/\nHA_TOKEN=geheim123\n", encoding="utf-8")
+    k = lade_konfig(HA, env_datei=env)
+    assert k.ha_url == "http://ha.example:8123" and k.ha_token == "geheim123"
+    assert "geheim123" not in repr(k)
+
+
+def test_fehlender_token(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HA_URL", raising=False)
+    monkeypatch.delenv("HA_TOKEN", raising=False)
+    env = tmp_path / ".env"
+    env.write_text("HA_URL=http://ha.example:8123\n", encoding="utf-8")
+    with pytest.raises(KonfigFehler, match="HA_TOKEN"):
+        lade_konfig(HA, env_datei=env)
+
+
 def test_nur_benoetigtes_wird_geprueft() -> None:
     k = lade_konfig((), umgebung={})
     assert k.datenbank_url == "" and k.tz == "Europe/Berlin"

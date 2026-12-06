@@ -1,0 +1,165 @@
+"""Eingänge und Messungen eines Raums für das Modell, Trainings- und Testzeiträume.
+
+Messmodell:
+- Eine Messung nur, wenn der Fühler einen neuen Wert meldet (σ = SIGMA_MELDUNG).
+- Zwischen Meldungen höchstens alle STUFE_INTERVALL Minuten eine schwache Messung
+  „noch in der Stufe“ (σ = SIGMA_STUFE) mit dem gehaltenen Wert.
+- Nur in Minuten mit fit_ok; sonst läuft das Modell ohne Messung weiter.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+from ..entitaeten import RAEUME
+from ..konfig import TZ
+
+FILTER_START = pd.Timestamp("2026-11-27 12:00", tz=TZ)
+# Training 28.11. bis einschließlich 05.12.; jeder spätere Tag ist automatisch Testtag
+TRAIN = (pd.Timestamp("2026-11-28", tz=TZ), pd.Timestamp("2026-12-06", tz=TZ))
+VORLAUF = pd.Timedelta(hours=12)  # Einschwingzeit des Filters vor dem Training
+
+SIGMA_MELDUNG = 0.07
+SIGMA_STUFE = 0.12
+STUFE_INTERVALL = 30
+VAR_STUFE = 0.2**2 / 12  # gehaltener Fühlerwert: echte Temperatur ±0,1 K (gleichverteilt)
+
+Zeitraum = tuple[pd.Timestamp, pd.Timestamp]
+
+
+def training(tage: int | None = None) -> Zeitraum:
+    """Trainingszeitraum; `tage` = nur die letzten n Tage (schnelle Entwicklungsläufe)."""
+    if tage is None:
+        return TRAIN
+    return (TRAIN[1] - pd.Timedelta(days=tage), TRAIN[1])
+
+
+def testtage(index: pd.DatetimeIndex) -> list[Zeitraum]:
+    """Alle Kalendertage nach dem Training, für die Daten vorliegen (auch der laufende)."""
+    tage = []
+    t = TRAIN[1]
+    while t <= index[-1]:
+        tage.append((t, t + pd.Timedelta(days=1)))
+        t = t + pd.Timedelta(days=1)
+    return tage
+
+
+@dataclass
+class RaumDaten:
+    kuerzel: str
+    index: pd.DatetimeIndex
+    u: np.ndarray
+    t_aussen: np.ndarray
+    sonne: np.ndarray
+    minute_tag: np.ndarray
+    y: np.ndarray
+    sigma: np.ndarray
+    fit_ok: np.ndarray
+    fuehler: np.ndarray
+    df: pd.DataFrame = field(repr=False)
+    richtung: np.ndarray | None = None  # +1 steigende, −1 fallende Meldung, 0 sonst
+    t_nb: np.ndarray | None = None  # mittlere gemessene Temperatur der anderen Räume
+
+    def maske(self, von: pd.Timestamp, bis: pd.Timestamp) -> np.ndarray:
+        return np.asarray((self.index >= von) & (self.index < bis))
+
+    def ausschnitt(self, von: pd.Timestamp, bis: pd.Timestamp) -> RaumDaten:
+        """Nur die Minuten in [von, bis) – der Filter muss nicht über alle Tage laufen."""
+        m = self.maske(von, bis)
+        return RaumDaten(self.kuerzel, self.index[m], self.u[m], self.t_aussen[m],
+                         self.sonne[m], self.minute_tag[m], self.y[m], self.sigma[m],
+                         self.fit_ok[m], self.fuehler[m], self.df[m],
+                         None if self.richtung is None else self.richtung[m],
+                         None if self.t_nb is None else self.t_nb[m])
+
+    def nachbarn(self) -> np.ndarray:
+        if self.t_nb is not None:
+            return self.t_nb
+        return np.nan_to_num(self.fuehler, nan=self.t0)
+
+    @property
+    def t0(self) -> float:
+        return float(self.fuehler[~np.isnan(self.fuehler)][0])
+
+
+def messungen(fuehler: pd.Series, fit_ok: pd.Series, mit_richtung: bool = False):
+    """Messzeitpunkte nach dem Messmodell (siehe Moduldoku). Mit `mit_richtung` auch die
+    Richtung jeder echten Meldung (+1 gestiegen, −1 gefallen; 0 für Stufen-Messungen)."""
+    f = fuehler.to_numpy(dtype=float)
+    ok = fit_ok.to_numpy(dtype=bool)
+    y = np.full(len(f), np.nan)
+    sig = np.full(len(f), np.nan)
+    richtung = np.zeros(len(f))
+    letzte_messung = -(10**9)
+    vorher = np.nan
+    for i in range(len(f)):
+        neu = not np.isnan(f[i]) and (np.isnan(vorher) or f[i] != vorher)
+        rtg = 0.0 if (not neu or np.isnan(vorher)) else float(np.sign(f[i] - vorher))
+        if not np.isnan(f[i]):
+            vorher = f[i]
+        if not ok[i] or np.isnan(f[i]):
+            continue
+        if neu:
+            y[i], sig[i] = f[i], SIGMA_MELDUNG
+            richtung[i] = rtg
+            letzte_messung = i
+        elif i - letzte_messung >= STUFE_INTERVALL:
+            y[i], sig[i] = f[i], SIGMA_STUFE
+            letzte_messung = i
+    if mit_richtung:
+        return y, sig, richtung
+    return y, sig
+
+
+def _minuten(kuerzel: str, eng) -> pd.DataFrame | None:
+    from ..db import engine, rohwerte
+
+    df = rohwerte.lade_minuten(eng or engine(), kuerzel)
+    return df if len(df) else None
+
+
+def nachbar_temperatur(kuerzel: str, index: pd.DatetimeIndex, eigene: pd.Series,
+                       eng=None) -> np.ndarray:
+    """Mittel der gemessenen Temperaturen der anderen Räume (fehlende Werte: eigener Raum,
+    dann wirkt der Austausch nicht)."""
+    andere = []
+    for k in RAEUME:
+        if k == kuerzel:
+            continue
+        m = _minuten(k, eng)
+        if m is not None:
+            andere.append(m["fuehler_korr"].reindex(index))
+    if not andere:
+        return eigene.ffill().bfill().to_numpy(dtype=float)
+    mittel = pd.concat(andere, axis=1).mean(axis=1)
+    return mittel.fillna(eigene).ffill().bfill().to_numpy(dtype=float)
+
+
+def lade_raumdaten(kuerzel: str, eng=None) -> RaumDaten:
+    """Raumdaten für das Modell aus der Datenbank (Tabelle `minuten`)."""
+    df = _minuten(kuerzel, eng)
+    if df is None:
+        raise RuntimeError(f"Keine aufbereiteten Daten für {kuerzel} – erst `aufbereiten`.")
+    df = df[df.index >= FILTER_START]
+    heizt = df["heizt"].fillna(False).astype(bool)
+    u = (df["ventil"] / 100).where(heizt, 0.0).fillna(0.0).clip(0, 1)
+    y, sig, richtung = messungen(df["fuehler_korr"], df["fit_ok"], mit_richtung=True)
+    idx = df.index
+    return RaumDaten(
+        kuerzel=kuerzel,
+        index=idx,
+        u=u.to_numpy(dtype=float),
+        t_aussen=df["aussen"].ffill().bfill().to_numpy(dtype=float),
+        sonne=df["sonne"].fillna(0.0).to_numpy(dtype=float),
+        minute_tag=(idx.hour * 60 + idx.minute).to_numpy(dtype=float),
+        y=y,
+        sigma=sig,
+        fit_ok=df["fit_ok"].to_numpy(dtype=bool),
+        fuehler=df["fuehler_korr"].to_numpy(dtype=float),
+        df=df,
+        richtung=richtung,
+        t_nb=nachbar_temperatur(kuerzel, idx, df["fuehler_korr"], eng),
+    )

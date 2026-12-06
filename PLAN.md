@@ -18,12 +18,14 @@ Jeder Schritt endet mit einem Ergebnis, das der Nutzer ansehen kann. Nach jedem 
 - Skript, das den Verlauf aller Entitäten aus `privat/reference/ENTITAETEN.md` ab 26.11.2026 tageweise holt und unverändert als Parquet nach `privat/data/raw/<datum>/` schreibt. Erneuter Lauf holt nur fehlende Tage (und den laufenden Tag neu). Die Entitätenliste im Code als Konfiguration ablegen (nur Raum-Entitäten der Heizung, Fenster, Außentemperatur, Wetter, Sonne).
 - Plausibilität: Werte je Entität und Tag, größte Lücken, Einheiten.
 - **Ergebnis:** vollständige Rohdaten, kurzer Bericht (Tabelle: Entität × Tag).
+- **Stand 06.12.:** umgesetzt (`daten/export.py`). Arbeitsgrundlage ist inzwischen die PostgreSQL-Datenbank (Tabelle `rohwerte`, inkrementell und ohne Doppelte); das Parquet-Archiv unter `privat/data/raw/` wird optional daraus geschrieben (`daten/archiv.py`).
 
 ## 2. Aufbereiten
 - Je Raum eine Tabelle im 1-Minuten-Raster: Fühler (letzter Wert + Zeit seit Meldung), Soll, Ventilöffnung, `hvac_action`, an das Thermostat gesendeter externer Wert, Fenster, Feuchte, Außentemperatur, Sonnenhöhe, Hausheizungspause, Restwärme und erwartete Nachwärme des heutigen Modells.
 - Störungen markieren (Lüften, Kochen, Sonne) statt sie zu löschen; harte Ausschlüsse (CLAUDE.md) in einer Konfigurationsdatei, damit der Nutzer sie sieht und ändern kann.
 - Kalibrierwechsel KU/AZ am 05.12. berücksichtigen.
 - **Ergebnis:** aufbereitete Daten + Übersichtsplot je Raum und Tag, beides unter `privat/data/` (nicht committen).
+- **Stand 06.12.:** umgesetzt (`daten/aufbereitung.py`, `plots.py`); das Minutenraster steht in der Tabelle `minuten` und wird inkrementell fortgeschrieben, Ausschlüsse in `privat/config/ausschluesse.toml`.
 
 ## 3. Raummodell schätzen
 - Graues Modell (grey box) mit drei Wärmespeichern je Raum:
@@ -37,17 +39,19 @@ Jeder Schritt endet mit einem Ergebnis, das der Nutzer ansehen kann. Nach jedem 
 - Plausibilität der Parameter prüfen (Heizkörper Minuten, Luft Minuten bis eine Stunde, Wände Stunden).
 - WZ: Residuen 28.11.–02.12. bei Ventil 0 ansehen; wird der Raum systematisch wärmer als erklärt, den Ausschluss (Ventilstift) nach vorne verlängern.
 - **Ergebnis:** Parameter je Raum mit Unsicherheit, Kurven Simulation gegen Fühler.
+- **Stand 06.12.:** umgesetzt als Modellbau in Stufen (`modell/modellbau.py`): Vorwärtsauswahl L → LH → LHW → LHW+ mit LR-Test, dann Totzeit, Fühler-Richtung, Nachbarräume (geprüft, nicht übernommen), gemeinsame Hausheizung, Steigleitung je Raum, Tagesgang, Endabstimmung auf die 30/60-min-Vorhersage. Training 28.11.–05.12.; Zwischenstände und Endmodelle in der Tabelle `modelle`.
 
 ## 4. Vorhersage-Test und Entscheidung
 - Für viele Zeitpunkte: aktuellen Zustand schätzen, dann 30/60/120 min vorhersagen mit den tatsächlich gefahrenen Ventilbefehlen.
 - Kennzahl: Trefferquote auf die richtige 0,2-Stufe (dazu mittlerer Fehler); getrennt nach Halten, Aufheizen, nach Lüften, Nacht.
 - Gleiche Rechnung für das heutige Modell (Restwärme × Faktor, Verlustkurve, Schätzung te).
 - **Ergebnis:** Vergleichstabelle und klare Empfehlung: MPC lohnt sich oder nicht. Der Nutzer entscheidet.
+- **Stand 06.12.:** Vorhersagetest für 30 und 60 min umgesetzt (`bewertung/`), zwei Auswahlen („bekannte Eingänge“, „realistisch“), getrennt nach Situation (ruhig, Puls, morgens, nach Lüften); jeder Tag nach dem Training kommt automatisch als Testtag dazu (`heizung-mpc bewerten`). Ergebnisse in `vorhersagen`/`bewertungen` und im Bericht unter `privat/data/modell/`.
 
 ## 5. Oberfläche
 - Vorschlag: NiceGUI (läuft auf FastAPI, Live-Kurven möglich, dieselbe App kann später als Dienst laufen). Alternativen kurz abwägen und dem Nutzer vorschlagen.
 - Ansichten: Daten je Raum und Tag, Modellparameter, Vorhersage-Test, Vergleich mit dem heutigen Modell; später Live-Zustand und geplante Pulse.
-- Kern (Daten, Modell, Schätzung, Test, später MPC) ohne Abhängigkeit von der Oberfläche.
+- Kern (Daten, Modell, Schätzung, Test, später MPC) ohne Abhängigkeit von der Oberfläche. Die Oberfläche kommt als eigenes Unterpaket `ui/` dazu und ruft nur Paketfunktionen auf (Einstiegspunkte siehe README, „Aufbau des Codes“).
 - Oberfläche nur im Heimnetz bzw. lokal erreichbar, kein öffentliches Hosting.
 
 ## 6. Schattenbetrieb (nur nach Freigabe des Nutzers)

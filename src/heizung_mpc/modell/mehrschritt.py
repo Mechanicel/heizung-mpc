@@ -21,9 +21,8 @@ import pandas as pd
 from scipy.optimize import minimize
 
 from . import raummodell as rm
-from .schaetzung import FTOL, VAR_STUFE, VORLAUF, Modell, RaumDaten
-
-HORIZONTE = np.array([30, 60], dtype=np.int64)
+from .raumdaten import VAR_STUFE, VORLAUF, RaumDaten, Zeitraum
+from .schaetzung import FTOL, HORIZONTE, Modell, Parametrisierung
 
 
 def startpunkte(d: RaumDaten, von: pd.Timestamp, bis: pd.Timestamp, schritt: int = 10,
@@ -73,49 +72,22 @@ def situationen(d: RaumDaten, starts: np.ndarray) -> pd.DataFrame:
                          "Änderung": aend, "ruhig": ~aend, "alle": True})
 
 
-def vorhersage(m: Modell, d: RaumDaten, starts: np.ndarray, mit_varianz: bool):
-    """Mittel und Varianz der Luft bei 30 und 60 min für jeden Start."""
-    (_ll, _n, xs, _ps, _i, _s), a_arr = m.lauf(d, np.zeros(len(d.u), bool), True)
-    a0, a1, b = m.kern()
-    s = m.struktur
-    u = m.u(d)
-    a_st = m.a_steig(d, a_arr)
-    q = rm.rauschen(s, m.werte)
-    nz = len(s.zustaende)
-    if mit_varianz:
-        ps = rm.kalman_kovarianzen(a0, a1, b, s.luft, m.werte["gamma"], u, a_arr, a_st,
-                                   d.t_aussen, d.sonne, d.nachbarn(), m.y(d), d.sigma,
-                                   np.full(nz, d.t0),
-                                   rm.anfangs_kovarianz(s), q)
-    else:
-        ps = np.zeros((1, nz, nz))
-    return rm.vorhersagen_mehrere(a0, a1, b, s.luft, m.werte["gamma"], u, a_arr, a_st,
-                                  d.t_aussen, d.sonne, d.nachbarn(), starts, xs, ps, q,
-                                  HORIZONTE, mit_varianz)
-
-
 def mehrschritt_fit(d: RaumDaten, struktur: str, werte: dict[str, float], fest: tuple[str, ...],
-                    train: tuple[pd.Timestamp, pd.Timestamp], zusatz: tuple[str, ...] = (),
+                    train: Zeitraum, zusatz: tuple[str, ...] = (),
                     ausgabe=print) -> tuple[dict[str, float], dict[str, float]]:
     s = rm.STRUKTUREN[struktur]
     dd = d.ausschnitt(train[0] - VORLAUF, train[1])
     st = startpunkte(dd, *train, schritt=15)
     ziel = np.column_stack([dd.fuehler[st + h] for h in HORIZONTE])
-    frei = [n for n in (*s.parameter, *zusatz) if n not in fest]
-
-    def modell(z: np.ndarray) -> Modell:
-        w = dict(werte)
-        for n, zi in zip(frei, z, strict=True):
-            w[n] = rm.wert_aus_z(n, float(zi))
-        return Modell(s, w)
+    par = Parametrisierung(werte, [n for n in (*s.parameter, *zusatz) if n not in fest])
 
     def verlust(z: np.ndarray) -> float:
-        mu, _ = vorhersage(modell(z), dd, st, False)
+        mu, _ = Modell(s, par.werte_aus(z)).vorhersage(dd, st, False)
         v = float(np.nansum((mu - ziel) ** 2))
         return v if np.isfinite(v) else 1e12
 
-    z = np.clip([rm.z_aus_wert(n, werte[n]) for n in frei], 0.0, 1.0)
-    grenzen = [(0.0, 1.0)] * len(z)
+    z = par.z0()
+    grenzen = par.grenzen
     t0 = time.perf_counter()
     f0 = verlust(z)
     f = f0
@@ -135,16 +107,15 @@ def mehrschritt_fit(d: RaumDaten, struktur: str, werte: dict[str, float], fest: 
     ausgabe(f"  {d.kuerzel} {struktur}: RMS der 30/60-min-Vorhersage im Training "
             f"{info['rms_vorher']:.3f} → {info['rms_nachher']:.3f} K ({len(st)} Starts, "
             f"{time.perf_counter() - t0:.0f} s)")
-    return modell(z).werte, info
+    return par.werte_aus(z), info
 
 
-def kalibriere(m: Modell, d: RaumDaten,
-               train: tuple[pd.Timestamp, pd.Timestamp]) -> dict[str, list[float]]:
+def kalibriere(m: Modell, d: RaumDaten, train: Zeitraum) -> dict[str, list[float]]:
     """Faktor c je Horizont und Situation: 95 % der Trainingsfehler liegen in
     ±c·√(Var_Modell + Var_Stufe). Auf der realistischen Auswahl der Starts (auch wenn
     danach ein Fenster aufgeht), damit die Intervalle im Betrieb nicht zu schmal sind."""
     st = startpunkte(d, *train, schritt=10, realistisch=True)
-    mu, var = vorhersage(m, d, st, True)
+    mu, var = m.vorhersage(d, st, True)
     ziel = np.column_stack([d.fuehler[st + h] for h in HORIZONTE])
     z = np.abs(mu - ziel) / np.sqrt(var + VAR_STUFE)
     sit = situationen(d, st)

@@ -1,8 +1,11 @@
-"""Konfiguration aus `.env` bzw. Umgebung.
+"""Konfiguration aus `.env` bzw. Umgebung, Zeitzone und Ablageorte.
 
 Jeder Befehl verlangt nur die Variablen, die er braucht (`benoetigt`). Fehlt etwas,
 bricht das Programm mit den Namen der fehlenden Variablen ab – nie mit Werten.
 Geheimnisse (Token, Passwort, Session-Schlüssel) werden in `repr` verdeckt.
+
+Ablage: Daten, Berichte und Plots unter `daten_ordner()` (Standard privat/data), private
+Einstellungen (Standort, Ausschlüsse, Blueprint-Werte) unter `KONFIG_ORDNER` (privat/config).
 """
 
 from __future__ import annotations
@@ -11,10 +14,13 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
 PROJEKT_ORDNER = Path(__file__).resolve().parents[2]
+KONFIG_ORDNER = PROJEKT_ORDNER / "privat" / "config"
+TZ = ZoneInfo("Europe/Berlin")  # alle Zeiten der Wohnung; HA liefert UTC
 
 HA = ("HA_URL", "HA_TOKEN")
 DB = ("DATENBANK",)  # DATABASE_URL oder POSTGRES_HOST/PORT/DB/USER/PASSWORD
@@ -105,3 +111,8 @@ def lade_konfig(benoetigt: tuple[str, ...] = (), env_datei: Path | None = None,
         parquet_archiv=_bool(g.get("PARQUET_ARCHIV", ""), True),
         tz=g.get("TZ", "").strip() or "Europe/Berlin",
     )
+
+
+def daten_ordner() -> Path:
+    """Ablage für Daten, Berichte und Plots (DATA_DIR, Standard privat/data)."""
+    return lade_konfig().data_dir

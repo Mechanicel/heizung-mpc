@@ -1,4 +1,7 @@
-"""Zugriff auf PostgreSQL (SQLAlchemy 2 Core + psycopg 3).
+"""Datenbank (PostgreSQL, SQLAlchemy 2 Core + psycopg 3): Grundfunktionen.
+
+Tabellenzugriffe: `db.rohwerte` (Entitäten, Rohwerte, Export-Stand, Minutenraster) und
+`db.modelle` (Modelle, Vorhersagen, Bewertungen).
 
 - `engine()` aus der Konfiguration (DATABASE_URL oder POSTGRES_*)
 - `sperre()`: Advisory-Lock gegen gleichzeitige schreibende Läufe
@@ -23,7 +26,7 @@ import pandas as pd
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.engine import Connection
 
-from .konfig import DB, PROJEKT_ORDNER, lade_konfig
+from ..konfig import DB, PROJEKT_ORDNER, lade_konfig
 
 
 class LaeuftSchon(RuntimeError):
@@ -68,7 +71,8 @@ def sperre(conn: Connection, name: str = "datenlauf", warten: bool = False) -> I
             "ORDER BY start DESC LIMIT 1")).first()
         conn.commit()
         if not ok:
-            info = f" (Lauf {laufend.id}, {laufend.art}, seit {laufend.start:%d.%m. %H:%M})"                 if laufend else ""
+            info = (f" (Lauf {laufend.id}, {laufend.art}, seit {laufend.start:%d.%m. %H:%M})"
+                    if laufend else "")
             raise LaeuftSchon(f"Ein anderer Datenlauf läuft schon{info}.")
     try:
         yield

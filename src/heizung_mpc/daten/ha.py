@@ -1,7 +1,7 @@
 """Nur-Lese-Zugriff auf die REST-API von Home Assistant.
 
 Bewusst nur GET: Dieses Modul ruft keine Dienste auf und ändert nichts in HA
-(siehe CLAUDE.md, Regel 2).
+(siehe CLAUDE.md, Regel 2). URL und Token kommen aus `.env` (`HA_URL`, `HA_TOKEN`).
 """
 
 from __future__ import annotations
@@ -10,14 +10,15 @@ from typing import Self
 
 import httpx
 
-from .settings import HaSettings
+from ..konfig import HA, Konfig, lade_konfig
 
 
 class HaClient:
-    def __init__(self, settings: HaSettings, timeout: float = 30.0) -> None:
+    def __init__(self, konfig: Konfig | None = None, timeout: float = 30.0) -> None:
+        konfig = konfig or lade_konfig(HA)
         self._client = httpx.Client(
-            base_url=settings.url,
-            headers={"Authorization": f"Bearer {settings.token}"},
+            base_url=konfig.ha_url,
+            headers={"Authorization": f"Bearer {konfig.ha_token}"},
             timeout=timeout,
         )
 

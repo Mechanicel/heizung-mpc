@@ -8,7 +8,9 @@ Grundsätze:
 - Nichts wird gelöscht. Markierungen sind Spalten; `fit_ok` fasst zusammen, welche
   Minuten in den Modell-Fit dürfen.
 
-Ergebnis: privat/data/aufbereitet/<KÜRZEL>.parquet
+Ergebnis: Tabelle `minuten` (je Raum und Minute), inkrementell aus `rohwerte`.
+Private Eingaben aus privat/config/: standort.toml (für die Sonnenhöhe) und
+ausschluesse.toml (Zeiten, die nicht in den Fit dürfen).
 """
 
 from __future__ import annotations
@@ -22,12 +24,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .entitaeten import FENSTER, MIT_VERLUST_KORREKTUR, RAEUME
-from .export import TZ
-from .settings import PROJEKT_ORDNER
+from .. import db
+from ..db import rohwerte
+from ..entitaeten import FENSTER, MIT_VERLUST_KORREKTUR, RAEUME
+from ..konfig import KONFIG_ORDNER, TZ
 from .sonne import sonnenhoehe
 
-KONFIG_ORDNER = PROJEKT_ORDNER / "privat" / "config"
 UNGUELTIG = ("unavailable", "unknown", "", "None")
 
 
@@ -360,20 +362,18 @@ def bereite_auf(eng, voll: bool = False, ausgabe=print, aus_dateien: bool = True
     `voll=True` rechnet alles neu (z. B. nach geänderten Ausschlüssen oder Regeln).
     `aus_dateien=False` ignoriert Standort und Ausschlüsse aus privat/config (Tests).
     """
-    from . import db, dbdaten
-
-    ende = dbdaten.export_ende(eng)
+    ende = rohwerte.export_ende(eng)
     if ende is None:
         raise RuntimeError("Keine Rohdaten in der Datenbank – erst `export` oder `db-import`.")
-    start_daten = dbdaten.erster_rohwert(eng).ceil("min")
+    start_daten = rohwerte.erster_rohwert(eng).ceil("min")
     with db.lauf(eng, "aufbereiten", {"voll": voll}) as lauf:
         schreib: dict[str, pd.Timestamp] = {}
         for k in RAEUME:
-            letzte = None if voll else dbdaten.letzte_minute(eng, k)
+            letzte = None if voll else rohwerte.letzte_minute(eng, k)
             schreib[k] = start_daten if letzte is None else max(start_daten,
                                                                  letzte - NEU_BERECHNEN)
         rechne_ab = max(start_daten, min(schreib.values()) - WARMUP)
-        roh = dbdaten.lade_roh(eng, rechne_ab - LOOKBACK, ende + pd.Timedelta(minutes=1))
+        roh = rohwerte.lade_roh(eng, rechne_ab - LOOKBACK, ende + pd.Timedelta(minutes=1))
         gitter = raster(rechne_ab, ende)
         standort, ausschluesse = None, []
         if aus_dateien:
@@ -385,7 +385,7 @@ def bereite_auf(eng, voll: bool = False, ausgabe=print, aus_dateien: bool = True
         geschrieben: dict[str, int] = {}
         for k in RAEUME:
             df = bereite_raum_auf(roh, k, gitter, standort, ausschluesse)
-            geschrieben[k] = dbdaten.schreibe_minuten(lauf.conn, k, df, lauf.id, schreib[k])
+            geschrieben[k] = rohwerte.schreibe_minuten(lauf.conn, k, df, lauf.id, schreib[k])
             neu = df[df.index >= schreib[k]]
             mit = neu["fuehler"].notna()
             ausgabe(

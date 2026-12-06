@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 from numba import njit
 
-from .aufbereitung import KONFIG_ORDNER
+from ..konfig import KONFIG_ORDNER
 
 
 def lade_verlust(kuerzel: str, datei: Path | None = None) -> tuple[float, float]:

@@ -4,9 +4,9 @@ import numpy as np
 import pandas as pd
 from scipy.linalg import expm as scipy_expm
 
-from heizung_mpc import raummodell as rm
-from heizung_mpc.kalman import diskretisiere, expm
-from heizung_mpc.schaetzung import SIGMA_MELDUNG, SIGMA_STUFE, messungen
+from heizung_mpc.modell import raummodell as rm
+from heizung_mpc.modell.kalman import diskretisiere, expm
+from heizung_mpc.modell.raumdaten import SIGMA_MELDUNG, SIGMA_STUFE, messungen
 
 
 def test_expm_wie_scipy() -> None:
@@ -97,7 +97,7 @@ def test_likelihood_besser_bei_wahren_parametern() -> None:
 
 
 def test_lr_test() -> None:
-    from heizung_mpc.schaetzung import FitErgebnis, lr_test
+    from heizung_mpc.modell.schaetzung import FitErgebnis, lr_test
 
     def fe(name, ll, n):
         return FitErgebnis("WZ", name, {}, [f"p{i}" for i in range(n)], ll, 500, {},

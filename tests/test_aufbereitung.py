@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from heizung_mpc.aufbereitung import (
+from heizung_mpc.daten.aufbereitung import (
     abfall_ohne_heizen,
     auf_raster,
     bereite_raum_auf,
@@ -15,8 +15,8 @@ from heizung_mpc.aufbereitung import (
     nachlauf_maske,
     raster,
 )
-from heizung_mpc.export import TZ
-from heizung_mpc.sonne import sonnenhoehe
+from heizung_mpc.daten.sonne import sonnenhoehe
+from heizung_mpc.konfig import TZ
 
 T0 = pd.Timestamp("2030-01-01 00:00", tz=TZ)
 
@@ -141,7 +141,7 @@ def test_raum_aufbereitung(tmp_path: Path) -> None:
 
 
 def test_abfall_mit_erholung_nur_nach_lueften() -> None:
-    from heizung_mpc.aufbereitung import abfall_mit_erholung
+    from heizung_mpc.daten.aufbereitung import abfall_mit_erholung
 
     g = raster(T0, T0 + pd.Timedelta(minutes=80))
     heizt = pd.Series(False, index=g)

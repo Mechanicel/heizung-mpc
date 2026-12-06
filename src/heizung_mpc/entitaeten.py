@@ -15,6 +15,13 @@ RAEUME: dict[str, str] = {
     "KU": "kuche",
     "AZ": "arbeitszimmer",
 }
+# Kürzel -> Anzeigename (Plots, Berichte, Oberfläche)
+RAUMNAMEN: dict[str, str] = {
+    "WZ": "Wohnzimmer",
+    "SZ": "Schlafzimmer",
+    "KU": "Küche",
+    "AZ": "Arbeitszimmer",
+}
 
 # Fenster je Raum. WZ/AZ haben keinen eigenen Kontakt: alle_fenster_offen schaltet nur,
 # wenn SZ, KU und Bad gleichzeitig offen sind (grober Hinweis, siehe lueften_vermutet).
@@ -89,6 +96,10 @@ class Gruppe:
     mit_attributen: bool
 
 
+def mit_attributen(entity_id: str) -> bool:
+    return entity_id.split(".", 1)[0] in DOMAENEN_MIT_ATTRIBUTEN
+
+
 def alle_entitaeten() -> list[str]:
     alle: list[str] = []
     for k in RAEUME:
@@ -99,7 +110,7 @@ def alle_entitaeten() -> list[str]:
 
 def abfrage_gruppen() -> list[Gruppe]:
     """Aufteilung in kurze URLs: je Raum ohne Attribute, global ohne, und alle mit Attributen."""
-    mit = [e for e in alle_entitaeten() if e.split(".")[0] in DOMAENEN_MIT_ATTRIBUTEN]
+    mit = [e for e in alle_entitaeten() if mit_attributen(e)]
     gruppen = [Gruppe("attribute", tuple(mit), True)]
     for k in RAEUME:
         ohne = [e for e in raum_entitaeten(k) if e not in mit]

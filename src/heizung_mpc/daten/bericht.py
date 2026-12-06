@@ -1,11 +1,15 @@
-"""Plausibilitätsbericht über die Rohdaten: Werte je Entität und Tag, Lücken, Einheiten."""
+"""Export-Bericht: Plausibilität der Rohdaten (Meldungen je Entität und Tag, Lücken, Einheiten).
+
+Ablage: <daten_ordner>/bericht_export.md (Befehl `bericht`, auch nach jedem `export`).
+"""
 
 from __future__ import annotations
 
 import pandas as pd
 
-from .entitaeten import alle_entitaeten
-from .export import TZ
+from ..db import rohwerte
+from ..entitaeten import alle_entitaeten
+from ..konfig import TZ
 
 
 def groesste_luecken(df: pd.DataFrame) -> pd.DataFrame:
@@ -71,14 +75,7 @@ def erstelle_bericht(df: pd.DataFrame, einheiten: dict[str, str] | None = None) 
 
 def bericht_aus_db(eng) -> str:
     """Export-Bericht aus der Datenbank (Meldungen je Entität und Tag, Lücken, Einheiten)."""
-    from sqlalchemy import text
-
-    from . import dbdaten
-
-    start = dbdaten.erster_rohwert(eng)
-    if start is None:
+    if rohwerte.erster_rohwert(eng) is None:
         return "Keine Rohdaten in der Datenbank."
-    df = dbdaten.lade_roh(eng, None, pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=1))
-    einheiten = {z.entity_id: z.einheit or "" for z in eng.connect().execute(
-        text("SELECT entity_id, einheit FROM entitaeten WHERE einheit IS NOT NULL"))}
-    return erstelle_bericht(df, einheiten)
+    df = rohwerte.lade_roh(eng, None, pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=1))
+    return erstelle_bericht(df, rohwerte.lade_einheiten(eng))

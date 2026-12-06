@@ -220,10 +220,13 @@ def verzoegert(u: np.ndarray, totzeit: float) -> np.ndarray:
     return (1 - f) * u1 + f * u2
 
 
+def _tagesgang(w: dict[str, float]) -> tuple[float, ...]:
+    return tuple(w.get(n, 0.0) for n in TAGESGANG)
+
+
 def hausheizung(minute_tag: np.ndarray, w: dict[str, float]) -> np.ndarray:
     return hausheizung_verlauf(minute_tag, w["p_start"], w["p_ende"], w["tau_ab"], w["tau_an"],
-                               w.get("a_c1", 0.0), w.get("a_s1", 0.0), w.get("a_c2", 0.0),
-                               w.get("a_s2", 0.0))
+                               *_tagesgang(w))
 
 
 def steigleitung(minute_tag: np.ndarray, w: dict[str, float], a_arr: np.ndarray) -> np.ndarray:
@@ -233,8 +236,7 @@ def steigleitung(minute_tag: np.ndarray, w: dict[str, float], a_arr: np.ndarray)
         return a_arr
     m = np.mod(minute_tag - w["steig_verz"], 1440.0)
     return hausheizung_verlauf(m, w["p_start"], w["p_ende"], w["tau_steig"], w["tau_steig"],
-                               w.get("a_c1", 0.0), w.get("a_s1", 0.0), w.get("a_c2", 0.0),
-                               w.get("a_s2", 0.0))
+                               *_tagesgang(w))
 
 
 @njit(cache=True)
@@ -275,15 +277,26 @@ def stellgroesse(gamma: float, u: np.ndarray, a_arr: np.ndarray) -> np.ndarray:
     return v
 
 
+STUETZ = 2000  # Stützstellen-Intervalle für v ∈ [0, 1]
+
+
 @njit(cache=True)
-def _fg(a0, a1, v, f_cache, g_cache, ok):
+def _neuer_cache(nz):
+    """Leerer Cache für F, G an den Stützstellen (wird bei Bedarf gefüllt)."""
+    return (np.zeros((STUETZ + 1, nz, nz)), np.zeros((STUETZ + 1, nz, nz)),
+            np.zeros(STUETZ + 1, dtype=np.bool_))
+
+
+@njit(cache=True)
+def _fg(a0, a1, v, cache):
     """F, G für v: lineare Interpolation zwischen exakt berechneten Stützstellen."""
-    pos = min(max(v, 0.0), 1.0) * 2000.0
-    i0 = min(int(pos), 1999)
+    f_cache, g_cache, ok = cache
+    pos = min(max(v, 0.0), 1.0) * STUETZ
+    i0 = min(int(pos), STUETZ - 1)
     w = pos - i0
     for i in (i0, i0 + 1):
         if not ok[i]:
-            f, g = diskretisiere(a0 + (i / 2000.0) * a1)
+            f, g = diskretisiere(a0 + (i / STUETZ) * a1)
             f_cache[i] = f
             g_cache[i] = g
             ok[i] = True
@@ -304,19 +317,19 @@ def kalman_lauf(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, y, 
 
     Vorhersage von t_{i-1} nach t_i mit den Eingängen der Minute i-1, dann Messupdate
     mit y[i] (NaN = keine Messung) auf Zustand `ia` (Luft).
+    Rückgabe: (log L, Anzahl Messungen, Zustände, volle Kovarianzen, Innovationen,
+    Innovationsvarianzen); die Verläufe nur mit `speichern`, sonst Länge 1.
     """
     n = u.shape[0]
     nz = a0.shape[0]
     v = stellgroesse(gamma, u, a_arr)
-    f_cache = np.zeros((2001, nz, nz))
-    g_cache = np.zeros((2001, nz, nz))
-    ok = np.zeros(2001, dtype=np.bool_)
+    cache = _neuer_cache(nz)
     q = np.diag(qdiag * qdiag)
     h = np.zeros(nz)
     h[ia] = 1.0
     m = n if speichern else 1
     xs = np.full((m, nz), np.nan)
-    ps = np.full((m, nz), np.nan)
+    ps = np.full((m, nz, nz), np.nan)
     innov = np.full(m, np.nan)
     svar = np.full(m, np.nan)
     x = x0.copy()
@@ -325,8 +338,9 @@ def kalman_lauf(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, y, 
     n_mess = 0
     for i in range(n):
         if i > 0:
-            f, g = _fg(a0, a1, v[i - 1], f_cache, g_cache, ok)
-            d = mv(g, _eingang(b, t_aussen[i - 1], sonne[i - 1], a_st[i - 1], v[i - 1], t_nb[i - 1]))
+            f, g = _fg(a0, a1, v[i - 1], cache)
+            d = mv(g, _eingang(b, t_aussen[i - 1], sonne[i - 1], a_st[i - 1], v[i - 1],
+                               t_nb[i - 1]))
             x, p = vorhersage_linear(x, p, f, d, q)
         if not np.isnan(y[i]):
             x, p, e, s = aktualisiere(x, p, h, y[i], sigma[i])
@@ -338,8 +352,7 @@ def kalman_lauf(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, y, 
                 svar[i] = s
         if speichern:
             xs[i] = x
-            for j in range(nz):
-                ps[i, j] = p[j, j]
+            ps[i] = p
     return ll, n_mess, xs, ps, innov, svar
 
 
@@ -350,9 +363,7 @@ def simuliere(a0, a1, b, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, start, x0
     n = u.shape[0]
     nz = a0.shape[0]
     v = stellgroesse(gamma, u, a_arr)
-    f_cache = np.zeros((2001, nz, nz))
-    g_cache = np.zeros((2001, nz, nz))
-    ok = np.zeros(2001, dtype=np.bool_)
+    cache = _neuer_cache(nz)
     out = np.full((schritte + 1, nz), np.nan)
     x = x0.copy()
     out[0] = x
@@ -360,136 +371,37 @@ def simuliere(a0, a1, b, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, start, x0
         i = start + k
         if i >= n - 1:
             break
-        f, g = _fg(a0, a1, v[i], f_cache, g_cache, ok)
+        f, g = _fg(a0, a1, v[i], cache)
         x = mv(f, x) + mv(g, _eingang(b, t_aussen[i], sonne[i], a_st[i], v[i], t_nb[i]))
         out[k + 1] = x
     return out
 
 
 @njit(cache=True)
-def vorhersagen_horizont(a0, a1, b, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, starts, xs, horizont):
-    """Zustand nach `horizont` Minuten freiem Lauf ab xs[start], für jeden Start."""
-    nz = a0.shape[0]
-    erg = np.full((starts.shape[0], nz), np.nan)
-    for j in range(starts.shape[0]):
-        traj = simuliere(a0, a1, b, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, starts[j],
-                         xs[starts[j]], horizont)
-        erg[j] = traj[horizont]
-    return erg
-
-
-@njit(cache=True)
-def vorhersagen_mit_varianz(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, starts, xs, ps_voll,
-                            qdiag, horizont):
-    """Wie `vorhersagen_horizont`, zusätzlich die Varianz der Luft nach `horizont` Minuten
-    (P ← F P Fᵀ + Q ohne Messungen). ps_voll[i] = volle Kovarianz nach dem Update bei i."""
-    n = u.shape[0]
-    nz = a0.shape[0]
-    v = stellgroesse(gamma, u, a_arr)
-    f_cache = np.zeros((2001, nz, nz))
-    g_cache = np.zeros((2001, nz, nz))
-    ok = np.zeros(2001, dtype=np.bool_)
-    q = np.diag(qdiag * qdiag)
-    mittel = np.full(starts.shape[0], np.nan)
-    varianz = np.full(starts.shape[0], np.nan)
-    for j in range(starts.shape[0]):
-        s0 = starts[j]
-        x = xs[s0].copy()
-        p = ps_voll[s0].copy()
-        for k in range(horizont):
-            i = s0 + k
-            if i >= n - 1:
-                break
-            f, g = _fg(a0, a1, v[i], f_cache, g_cache, ok)
-            d = mv(g, _eingang(b, t_aussen[i], sonne[i], a_st[i], v[i], t_nb[i]))
-            x, p = vorhersage_linear(x, p, f, d, q)
-        mittel[j] = x[ia]
-        varianz[j] = p[ia, ia]
-    return mittel, varianz
-
-
-@njit(cache=True)
-def kalman_kovarianzen(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, y, sigma, x0, p0, qdiag):
-    """Volle Kovarianzmatrizen nach jedem Schritt (für Vorhersageintervalle)."""
-    n = u.shape[0]
-    nz = a0.shape[0]
-    v = stellgroesse(gamma, u, a_arr)
-    f_cache = np.zeros((2001, nz, nz))
-    g_cache = np.zeros((2001, nz, nz))
-    ok = np.zeros(2001, dtype=np.bool_)
-    q = np.diag(qdiag * qdiag)
-    h = np.zeros(nz)
-    h[ia] = 1.0
-    ps = np.zeros((n, nz, nz))
-    x = x0.copy()
-    p = p0.copy()
-    for i in range(n):
-        if i > 0:
-            f, g = _fg(a0, a1, v[i - 1], f_cache, g_cache, ok)
-            d = mv(g, _eingang(b, t_aussen[i - 1], sonne[i - 1], a_st[i - 1], v[i - 1], t_nb[i - 1]))
-            x, p = vorhersage_linear(x, p, f, d, q)
-        if not np.isnan(y[i]):
-            x, p, _e, _s = aktualisiere(x, p, h, y[i], sigma[i])
-        ps[i] = p
-    return ps
-
-
-@njit(cache=True)
-def freilauf_mit_varianz(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, start, x0, p0, qdiag,
-                         schritte):
-    """Freier Lauf ab `start` (ohne Messungen): Mittel und Varianz der Luft je Minute."""
-    n = u.shape[0]
-    nz = a0.shape[0]
-    v = stellgroesse(gamma, u, a_arr)
-    f_cache = np.zeros((2001, nz, nz))
-    g_cache = np.zeros((2001, nz, nz))
-    ok = np.zeros(2001, dtype=np.bool_)
-    q = np.diag(qdiag * qdiag)
-    mittel = np.full(schritte + 1, np.nan)
-    varianz = np.full(schritte + 1, np.nan)
-    x = x0.copy()
-    p = p0.copy()
-    mittel[0] = x[ia]
-    varianz[0] = p[ia, ia]
-    for k in range(schritte):
-        i = start + k
-        if i >= n - 1:
-            break
-        f, g = _fg(a0, a1, v[i], f_cache, g_cache, ok)
-        d = mv(g, _eingang(b, t_aussen[i], sonne[i], a_st[i], v[i], t_nb[i]))
-        x, p = vorhersage_linear(x, p, f, d, q)
-        mittel[k + 1] = x[ia]
-        varianz[k + 1] = p[ia, ia]
-    return mittel, varianz
-
-
-@njit(cache=True)
-def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, starts, xs, ps_voll,
-                        qdiag, horizonte, mit_varianz):
+def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, starts, xs,
+                        ps, qdiag, horizonte, mit_varianz):
     """Vorhersage der Luft für mehrere Horizonte (aufsteigend) ab jedem Start, freier Lauf
-    ab dem gefilterten Zustand xs[start]. Mit Varianz (P ← F P Fᵀ + Q), wenn gewünscht.
-    Die Nachbartemperatur bleibt auf ihrem Wert beim Start (Zukunft unbekannt)."""
+    ab dem gefilterten Zustand xs[start]. Mit Varianz (P ← F P Fᵀ + Q, ab ps[start]), wenn
+    gewünscht. Die Nachbartemperatur bleibt auf ihrem Wert beim Start (Zukunft unbekannt)."""
     n = u.shape[0]
     nz = a0.shape[0]
     nh = horizonte.shape[0]
     hmax = horizonte[nh - 1]
     v = stellgroesse(gamma, u, a_arr)
-    f_cache = np.zeros((2001, nz, nz))
-    g_cache = np.zeros((2001, nz, nz))
-    ok = np.zeros(2001, dtype=np.bool_)
+    cache = _neuer_cache(nz)
     q = np.diag(qdiag * qdiag)
     mittel = np.full((starts.shape[0], nh), np.nan)
     varianz = np.full((starts.shape[0], nh), np.nan)
     for j in range(starts.shape[0]):
         s0 = starts[j]
         x = xs[s0].copy()
-        p = ps_voll[s0].copy() if mit_varianz else np.zeros((nz, nz))
+        p = ps[s0].copy() if mit_varianz else np.zeros((nz, nz))
         hi = 0
         for k in range(1, hmax + 1):
             i = s0 + k - 1
             if i >= n - 1:
                 break
-            f, g = _fg(a0, a1, v[i], f_cache, g_cache, ok)
+            f, g = _fg(a0, a1, v[i], cache)
             d = mv(g, _eingang(b, t_aussen[i], sonne[i], a_st[i], v[i], t_nb[s0]))
             if mit_varianz:
                 x, p = vorhersage_linear(x, p, f, d, q)

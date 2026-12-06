@@ -42,6 +42,48 @@ Harte Ausschlüsse (Zeiträume, die nicht in den Modell-Fit dürfen) stehen in
 `privat/config/ausschluesse.toml`; Format siehe `config/ausschluesse.beispiel.toml`. Nach einer
 Änderung dort: `uv run heizung-mpc aufbereiten --voll`.
 
+## Aufbau des Codes
+Datenfluss: Home Assistant → `rohwerte` → `minuten` (1-Minuten-Raster je Raum) → Raummodell
+(`modelle`) → Vorhersagetest (`vorhersagen`, `bewertungen`). Jeder schreibende Schritt läuft als
+Datenlauf mit Sperre und Protokoll (Tabelle `laeufe`).
+
+```
+src/heizung_mpc/
+  cli.py            Kommandozeile (ein Befehl = eine Funktion)
+  ablauf.py         „Daten aktualisieren“: export → aufbereiten → bewerten (auch für die Oberfläche)
+  konfig.py         .env, Zeitzone, Ablageorte (privat/data, privat/config)
+  entitaeten.py     welche HA-Entitäten geholt werden (nur Heizung, Fenster, Wetter, Sonne)
+  jsonwerte.py      Zahlen sicher nach JSON (NaN/inf) und zurück
+  plots.py          Tagesplots und Testtag-Plots
+  daten/            Daten holen und aufbereiten
+    ha.py             Nur-Lese-Client für die HA-REST-API
+    export.py         Verlauf inkrementell nach `rohwerte`
+    archiv.py         optionales Parquet-Archiv (schreiben, importieren, prüfen)
+    aufbereitung.py   Minutenraster mit Markierungen (Lüften, Kochen, Ausschlüsse, fit_ok)
+    sonne.py          Sonnenhöhe
+    bericht.py        Plausibilitätsbericht über die Rohdaten
+  db/               PostgreSQL
+    __init__.py       Engine, Datenlauf (Sperre + Protokoll), COPY, Migrationen
+    rohwerte.py       Entitäten-Katalog, Rohwerte, Export-Stand, Minutenraster
+    modelle.py        Modell-Zwischenstände, Endmodelle, Vorhersagen, Bewertungen
+  modell/           Raummodell
+    kalman.py         Bausteine des Kalman-Filters (numba)
+    raummodell.py     Strukturen (L, LH, LHW …), Parameter, Hausheizung, numba-Kern
+    raumdaten.py      Eingänge/Messungen eines Raums, Trainings- und Testzeiträume
+    schaetzung.py     Modell, Maximum-Likelihood-Fit, LR-Test, Vorwärtsauswahl
+    mehrschritt.py    Endabstimmung auf die 30/60-min-Vorhersage, Kalibrierung der Intervalle
+    modellbau.py      Stufen A–E für alle Räume (parallel), Endmodelle
+    blueprint.py      Nachbildung des heutigen Modells als Vergleich
+  bewertung/        Vorhersagetest
+    vorhersagetest.py Modell gegen „bleibt wie jetzt“ und Blueprint, Kennzahlen
+    bewerten.py       Test aller Räume → Datenbank, Bericht, Plots
+    bericht.py        Markdown-Bericht zu Modellbau und Vorhersagetest
+```
+
+Einstiegspunkte für eine Oberfläche (ruft nur Paketfunktionen auf):
+`ablauf.aktualisieren`, `bewertung.bewerten.bewerten`, `db.rohwerte.lade_minuten` /
+`lade_roh`, `db.modelle.lade_final` / `lade_stufen` / `lade_protokoll`.
+
 ## Datenbank (PostgreSQL per Docker)
 Zugangsdaten in `.env` eintragen (`POSTGRES_*`, siehe `.env.example`). Die Daten liegen in
 einem benannten Docker-Volume, nicht im Projektordner. Der Port ist nur lokal (127.0.0.1)

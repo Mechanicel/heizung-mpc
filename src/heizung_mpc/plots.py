@@ -1,6 +1,9 @@
-"""Übersichtsplot je Raum und Tag aus den aufbereiteten Daten.
+"""Plots (nur unter privat/data, nie committen).
 
-Ablage: privat/data/plots/<KÜRZEL>/<YYYY-MM-DD>.png (nicht committen).
+- `plot_tag`: Übersicht je Raum und Tag aus dem Minutenraster
+  → <daten_ordner>/plots/<KÜRZEL>/<YYYY-MM-DD>.png (Befehl `plots`)
+- `plot_vorhersage_tag`: Testtag mit 60-min-Vorhersagen des Modells und des Blueprints
+  → <daten_ordner>/modell/plots/ (beim Befehl `bewerten`)
 """
 
 from __future__ import annotations
@@ -15,12 +18,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from .entitaeten import RAEUME
-from .export import TZ
-from .konfig import lade_konfig
-
-PLOT_ORDNER = lade_konfig().data_dir / "plots"
-NAMEN = {"WZ": "Wohnzimmer", "SZ": "Schlafzimmer", "KU": "Küche", "AZ": "Arbeitszimmer"}
+from .entitaeten import RAEUME, RAUMNAMEN
+from .konfig import TZ, daten_ordner
 
 
 def _flaechen(ax, x: pd.DatetimeIndex, maske: np.ndarray, **kw) -> None:
@@ -39,7 +38,7 @@ def plot_tag(df: pd.DataFrame, kuerzel: str, tag: pd.Timestamp, datei: Path) -> 
     fig, (a1, a2, a3) = plt.subplots(
         3, 1, figsize=(15, 9), sharex=True, gridspec_kw={"height_ratios": [3, 1.6, 1.2]}
     )
-    fig.suptitle(f"{NAMEN[kuerzel]} ({kuerzel}) – {tag:%a %d.%m.%Y}", fontsize=13)
+    fig.suptitle(f"{RAUMNAMEN[kuerzel]} ({kuerzel}) – {tag:%a %d.%m.%Y}", fontsize=13)
 
     # Hintergründe (in allen Feldern gleich)
     for ax in (a1, a2, a3):
@@ -109,20 +108,69 @@ def plot_tag(df: pd.DataFrame, kuerzel: str, tag: pd.Timestamp, datei: Path) -> 
 
 def erstelle_plots(eng=None, ausgabe=print) -> int:
     """Übersichtsplots je Raum und Tag aus dem Minutenraster der Datenbank."""
-    from . import dbdaten
-    from .db import engine
+    from .db import engine, rohwerte
 
     eng = eng or engine()
+    ordner = daten_ordner() / "plots"
     n = 0
     for k in RAEUME:
-        df = dbdaten.lade_minuten(eng, k)
+        df = rohwerte.lade_minuten(eng, k)
         if df.empty:
             continue
         for tag, teil in df.groupby(df.index.date):
             if teil["fuehler"].notna().sum() == 0:
                 continue
             t0 = pd.Timestamp(tag).tz_localize(TZ)
-            plot_tag(teil, k, t0, PLOT_ORDNER / k / f"{tag}.png")
+            plot_tag(teil, k, t0, ordner / k / f"{tag}.png")
             n += 1
-    ausgabe(f"{n} Plots unter {PLOT_ORDNER}")
+    ausgabe(f"{n} Plots unter {ordner}")
     return n
+
+
+def plot_vorhersage_tag(d, m, v: pd.DataFrame, von: pd.Timestamp, bis: pd.Timestamp,
+                        datei: Path) -> None:
+    """Ein Testtag: Fühler, Filter, 60-min-Vorhersagen (Modell mit kalibriertem
+    95-%-Intervall, Blueprint) am Zielzeitpunkt, Ventil und Hausheizung.
+    `d`: RaumDaten, `m`: Modell, `v`: Zeilen des Vorhersagetests für diesen Tag."""
+    mask = d.maske(von, bis)
+    if not mask.any():
+        return
+    st = m.struktur
+    (_ll, _n, xs, _ps, _i, _s), a_arr = m.lauf(d, np.zeros(len(d.u), bool), True)
+    x = d.index[mask]
+    df = d.df[mask]
+    fig, (a1, a2) = plt.subplots(2, 1, figsize=(16, 8), sharex=True,
+                                 gridspec_kw={"height_ratios": [3, 1]})
+    fig.suptitle(f"{RAUMNAMEN[d.kuerzel]} ({d.kuerzel}) – Modell {st.name} – Testtag "
+                 f"{von:%a %d.%m.} (nicht im Training)", fontsize=13)
+    _flaechen(a1, x, ~df["fit_ok"], color="0.85", label="nicht im Fit")
+    a1.step(x, d.fuehler[mask], where="post", color="k", lw=1.6, label="Fühler")
+    a1.plot(x, xs[mask, st.luft], color="tab:blue", lw=0.8, alpha=0.7, label="Filter: Luft")
+    if len(v):
+        ziel = v["start"] + pd.Timedelta(minutes=60)
+        drin = (v["m60"] - v["y60"]).abs() <= v["hw60"]
+        for sel, farbe, text in ((drin, "tab:green", "Modell 60 min, Fühler im 95-%-Intervall"),
+                                 (~drin, "red", "Modell 60 min, Fühler außerhalb")):
+            a1.errorbar(ziel[sel], v["m60"][sel], yerr=v["hw60"][sel], fmt="o", ms=3, lw=0.7,
+                        color=farbe, label=text)
+        a1.scatter(ziel, v["bp60"], marker="x", s=14, color="0.45", label="Blueprint 60 min")
+    a1.step(x, df["soll"].where(~df["thermostat_aus"].fillna(False)), where="post",
+            color="tab:red", lw=0.8, alpha=0.6, label="Soll")
+    w = pd.Series(d.fuehler[mask]).dropna()
+    if len(w):
+        a1.set_ylim(w.min() - 1.0, w.max() + 1.0)
+    a1.set_ylabel("°C")
+    a1.grid(alpha=0.3)
+    a1.legend(loc="upper left", fontsize=7, ncol=3)
+    a2.step(x, d.u[mask] * 100, where="post", color="tab:green", lw=1, label="Ventil bei Heizen %")
+    a2.plot(x, a_arr[mask] * 100, color="0.3", lw=1, label="Hausheizung a(t) %")
+    a2.set_ylim(-3, 130)
+    a2.grid(alpha=0.3)
+    a2.legend(loc="upper left", fontsize=7)
+    a2.xaxis.set_major_locator(mdates.HourLocator(byhour=range(0, 24, 2), tz=TZ))
+    a2.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M", tz=TZ))
+    a2.set_xlim(von, bis)
+    fig.tight_layout()
+    datei.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(datei, dpi=110)
+    plt.close(fig)

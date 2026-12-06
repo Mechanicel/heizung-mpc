@@ -2,8 +2,8 @@
 
 import numpy as np
 
-from heizung_mpc import blueprint as bp
-from heizung_mpc import raummodell as rm
+from heizung_mpc.modell import blueprint as bp
+from heizung_mpc.modell import raummodell as rm
 
 
 def test_totzeit_verschiebt_glatt() -> None:
@@ -47,8 +47,8 @@ def test_blueprint_te_und_vorhersage() -> None:
 def test_situationen() -> None:
     import pandas as pd
 
-    from heizung_mpc.mehrschritt import situationen
-    from heizung_mpc.schaetzung import RaumDaten
+    from heizung_mpc.modell.mehrschritt import situationen
+    from heizung_mpc.modell.raumdaten import RaumDaten
 
     idx = pd.date_range("2030-01-01 00:00", periods=24 * 60, freq="min", tz="Europe/Berlin")
     n = len(idx)
@@ -73,8 +73,8 @@ def test_situation_kausaler_abfall() -> None:
     """Ein Temperatursturz zählt erst ab dem Zeitpunkt, an dem er passiert ist."""
     import pandas as pd
 
-    from heizung_mpc.mehrschritt import situationen
-    from heizung_mpc.schaetzung import RaumDaten
+    from heizung_mpc.modell.mehrschritt import situationen
+    from heizung_mpc.modell.raumdaten import RaumDaten
 
     idx = pd.date_range("2030-01-01 12:00", periods=300, freq="min", tz="Europe/Berlin")
     n = len(idx)

@@ -7,9 +7,9 @@ import pandas as pd
 import pytest
 from sqlalchemy import text
 
-from heizung_mpc import dbdaten
-from heizung_mpc.aufbereitung import bereite_auf
-from heizung_mpc.dbimport import merge_rohwerte, setze_export_stand
+from heizung_mpc.daten.aufbereitung import bereite_auf
+from heizung_mpc.db import rohwerte
+from heizung_mpc.db.rohwerte import merge_rohwerte, setze_export_stand
 
 pytestmark = pytest.mark.db
 
@@ -69,12 +69,12 @@ def test_inkrementell_gleich_voll(test_engine) -> None:
     bereite_auf(test_engine, ausgabe=still, aus_dateien=False)  # erste Teilmenge
     _lade(test_engine, _daten(1300), 1300)
     bereite_auf(test_engine, ausgabe=still, aus_dateien=False)  # inkrementell weiter
-    inkrementell = dbdaten.lade_minuten(test_engine, "KU")
+    inkrementell = rohwerte.lade_minuten(test_engine, "KU")
     with test_engine.connect() as c:
         n_ink = c.execute(text("SELECT count(*) FROM minuten WHERE raum = 'KU'")).scalar()
 
     bereite_auf(test_engine, voll=True, ausgabe=still, aus_dateien=False)  # alles neu
-    voll = dbdaten.lade_minuten(test_engine, "KU")
+    voll = rohwerte.lade_minuten(test_engine, "KU")
     assert len(voll) == n_ink and len(voll) > 1200
     pd.testing.assert_frame_equal(inkrementell, voll)
     assert voll["fenster_offen"].fillna(False).any() and voll["heizt"].fillna(False).any()
@@ -85,6 +85,6 @@ def test_ohne_neue_daten_aendert_sich_nichts(test_engine) -> None:
     still = lambda s: None
     _lade(test_engine, _daten(900), 900)
     bereite_auf(test_engine, ausgabe=still, aus_dateien=False)
-    a = dbdaten.lade_minuten(test_engine, "WZ")
+    a = rohwerte.lade_minuten(test_engine, "WZ")
     bereite_auf(test_engine, ausgabe=still, aus_dateien=False)
-    pd.testing.assert_frame_equal(a, dbdaten.lade_minuten(test_engine, "WZ"))
+    pd.testing.assert_frame_equal(a, rohwerte.lade_minuten(test_engine, "WZ"))

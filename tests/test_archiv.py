@@ -7,12 +7,8 @@ import pandas as pd
 import pytest
 from sqlalchemy import text
 
-from heizung_mpc.dbimport import (
-    entitaeten_katalog,
-    importiere_parquet,
-    pruefe_import,
-    roh_aus_parquet,
-)
+from heizung_mpc.daten.archiv import importiere_parquet, pruefe_import
+from heizung_mpc.db.rohwerte import entitaeten_katalog, roh_aus_parquet
 
 
 def _tag(ordner: Path, tag: str, start: str, ende: str, zeilen: list[dict]) -> None:

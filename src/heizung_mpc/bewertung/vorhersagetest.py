@@ -21,9 +21,10 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from . import blueprint as bp
-from .mehrschritt import HORIZONTE, situationen, startpunkte, vorhersage
-from .schaetzung import VAR_STUFE, Modell, RaumDaten
+from ..modell import blueprint as bp
+from ..modell.mehrschritt import situationen, startpunkte
+from ..modell.raumdaten import VAR_STUFE, RaumDaten
+from ..modell.schaetzung import HORIZONTE, Modell
 
 KATEGORIEN = ("alle", "ruhig", "Änderung", "Puls", "morgens", "nach Lüften")
 
@@ -35,10 +36,8 @@ def vergleich(d: RaumDaten, m: Modell, c: dict[str, list[float]], von: pd.Timest
     st = startpunkte(d, von, bis, schritt=10, realistisch=realistisch)
     if len(st) == 0:
         return pd.DataFrame()
-    mu, var = vorhersage(m, d, st, True)
+    mu, var = m.vorhersage(d, st, True)
     sit = situationen(d, st)
-    if isinstance(c, list):  # ältere Modelle: ein Faktor für alle Situationen
-        c = {"ruhig": c, "Änderung": c}
     fak = np.where(sit["Änderung"].to_numpy()[:, None], np.asarray(c["Änderung"])[None, :],
                    np.asarray(c["ruhig"])[None, :])
     hw = np.sqrt(var + VAR_STUFE) * fak
@@ -153,3 +152,26 @@ def fehlerbild(t: pd.DataFrame, h: int = 60) -> str:
         tab["MAE"] = tab["MAE"].map(lambda v: f"{v:.2f}")
         teile += [f"### nach {spalte}", "", tab.to_markdown(index=False), ""]
     return "\n".join(teile)
+
+
+def bewertungen_berechnen(wide: pd.DataFrame, modell_id: int, lauf_id: int) -> pd.DataFrame:
+    """Kennzahlen je Zeitraum, Situation, Auswahl und Horizont für ein Modell (ein Raum) –
+    Zeilen für die Tabelle `bewertungen`."""
+    zeilen = []
+    for (auswahl, zeitraum), g in wide.groupby(["auswahl", "zeitraum"]):
+        for sit in KATEGORIEN:
+            t = g[g[sit]]
+            if len(t) == 0:
+                continue
+            for h in HORIZONTE:
+                k = kennzahlen(t, int(h))
+                zeilen.append({
+                    "lauf_id": lauf_id, "modell_id": modell_id, "raum": wide["raum"].iloc[0],
+                    "zeitraum": zeitraum, "situation": sit, "auswahl": auswahl,
+                    "horizont": int(h), "n": k["n"], "band_02": k["Modell ±0,2"],
+                    "mae": k["Modell MAE"], "intervall_trifft": k["Intervall trifft"],
+                    "intervall_halb": k["Intervall ±"], "bleibt_band": k["bleibt ±0,2"],
+                    "bleibt_mae": k["bleibt MAE"], "blueprint_band": k["Blueprint ±0,2"],
+                    "blueprint_mae": k["Blueprint MAE"],
+                })
+    return pd.DataFrame(zeilen)
