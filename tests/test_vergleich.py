@@ -47,15 +47,18 @@ def test_blueprint_te_und_vorhersage() -> None:
 def test_situationen() -> None:
     import pandas as pd
 
+    from heizung_mpc.mehrschritt import situationen
     from heizung_mpc.schaetzung import RaumDaten
-    from heizung_mpc.vorhersagetest import situationen
 
     idx = pd.date_range("2030-01-01 00:00", periods=24 * 60, freq="min", tz="Europe/Berlin")
     n = len(idx)
     u = np.zeros(n)
     u[600:605] = 0.3
     df = pd.DataFrame({"fenster_offen": False, "lueften_vermutet": False,
-                       "thermostat_aus": False}, index=idx)
+                       "thermostat_aus": False, "fuehler_korr": 17.0, "heizt": False},
+                      index=idx)
+    # rückblickende Markierung darf die Einteilung nicht beeinflussen
+    df.iloc[1150:1210, 1] = True
     df.iloc[900:910, 0] = True
     d = RaumDaten("WZ", idx, u, np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n),
                   np.zeros(n), np.ones(n, bool), np.zeros(n), df)
@@ -64,3 +67,22 @@ def test_situationen() -> None:
     assert list(s["Puls"]) == [False, True, False, False]
     assert list(s["nach Lüften"]) == [False, False, True, False]
     assert list(s["ruhig"]) == [False, False, False, True]
+
+
+def test_situation_kausaler_abfall() -> None:
+    """Ein Temperatursturz zählt erst ab dem Zeitpunkt, an dem er passiert ist."""
+    import pandas as pd
+
+    from heizung_mpc.mehrschritt import situationen
+    from heizung_mpc.schaetzung import RaumDaten
+
+    idx = pd.date_range("2030-01-01 12:00", periods=300, freq="min", tz="Europe/Berlin")
+    n = len(idx)
+    f = np.full(n, 17.0)
+    f[100:] = 16.2  # Sturz um 0,8 K bei Minute 100
+    df = pd.DataFrame({"fenster_offen": False, "lueften_vermutet": False,
+                       "thermostat_aus": False, "fuehler_korr": f, "heizt": False}, index=idx)
+    d = RaumDaten("WZ", idx, np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n),
+                  np.zeros(n), np.ones(n, bool), f, df)
+    s = situationen(d, np.array([95, 105, 200]))
+    assert list(s["nach Lüften"]) == [False, True, False]

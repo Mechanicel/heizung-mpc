@@ -1,10 +1,14 @@
 """Vorhersagetest: neues Modell gegen „bleibt wie jetzt“ und das heutige Blueprint-Modell.
 
-Gleiche Startzeitpunkte (alle 10 min, ganzer Vorhersageweg im Fit), gleiche Ventilbefehle.
+Gleiche Startzeitpunkte (alle 10 min), gleiche Ventilbefehle. Zwei Auswahlen:
+- bekannte Eingänge: ganzer Vorhersageweg im Fit (kein Fenster/Kochen in der nächsten Stunde)
+- realistisch: nur was zum Start bekannt ist (Fenster und Kochen danach zählen mit);
+  ausgelassen werden nur technisch kaputte Zeiten
 Getrennt nach Situation:
 - Puls: das Thermostat heizt zwischen 30 min vor dem Start und dem Ziel
 - morgens: Start zwischen 03:30 und 09:00 (Anlauf der Hausheizung, Morgenprogramm)
-- nach Lüften: Fenster offen, Lüften vermutet oder Thermostat aus in der Stunde vor dem Start
+- nach Lüften: Fenster offen, Thermostat aus oder Abfall ≥ 0,6 K/10 min ohne Heizen in der
+  Stunde vor dem Start (nur Werte bis zum Start)
 - Änderung = Puls oder morgens oder nach Lüften; ruhig = keins davon
 
 Erfolgskriterien (60 min): ≥ 80 % innerhalb ±0,2 K; 95-%-Intervall trifft 90–97 % und ist
@@ -18,34 +22,26 @@ import numpy as np
 import pandas as pd
 
 from . import blueprint as bp
-from .mehrschritt import HORIZONTE, startpunkte, vorhersage
+from .mehrschritt import HORIZONTE, situationen, startpunkte, vorhersage
 from .schaetzung import VAR_STUFE, Modell, RaumDaten
 
 KATEGORIEN = ("alle", "ruhig", "Änderung", "Puls", "morgens", "nach Lüften")
 
 
-def situationen(d: RaumDaten, starts: np.ndarray) -> pd.DataFrame:
-    df = d.df
-    lueft = (df["fenster_offen"].fillna(False).to_numpy(dtype=bool)
-             | df["lueften_vermutet"].to_numpy(dtype=bool)
-             | df["thermostat_aus"].fillna(False).to_numpy(dtype=bool))
-    stunde = (d.index.hour + d.index.minute / 60).to_numpy()
-    puls = np.array([(d.u[max(s - 30, 0): s + 61] > 0).any() for s in starts])
-    nach = np.array([lueft[max(s - 60, 0): s + 1].any() for s in starts])
-    morgens = (stunde[starts] >= 3.5) & (stunde[starts] < 9.0)
-    aend = puls | nach | morgens
-    return pd.DataFrame({"Puls": puls, "morgens": morgens, "nach Lüften": nach,
-                         "Änderung": aend, "ruhig": ~aend, "alle": True})
-
-
-def vergleich(d: RaumDaten, m: Modell, c: list[float], von: pd.Timestamp, bis: pd.Timestamp,
-              satz: str) -> pd.DataFrame:
-    """Eine Zeile je Start mit Ziel, Modell (Mittel, 95-%-Halbbreite), Persistenz, Blueprint."""
-    st = startpunkte(d, von, bis, schritt=10)
+def vergleich(d: RaumDaten, m: Modell, c: dict[str, list[float]], von: pd.Timestamp,
+              bis: pd.Timestamp, satz: str, realistisch: bool = False) -> pd.DataFrame:
+    """Eine Zeile je Start mit Ziel, Modell (Mittel, 95-%-Halbbreite), Persistenz, Blueprint.
+    Die Halbbreite nutzt den Kalibrierfaktor der Situation (ruhig / mit Änderung)."""
+    st = startpunkte(d, von, bis, schritt=10, realistisch=realistisch)
     if len(st) == 0:
         return pd.DataFrame()
     mu, var = vorhersage(m, d, st, True)
-    hw = np.sqrt(var + VAR_STUFE) * np.asarray(c)[None, :]
+    sit = situationen(d, st)
+    if isinstance(c, list):  # ältere Modelle: ein Faktor für alle Situationen
+        c = {"ruhig": c, "Änderung": c}
+    fak = np.where(sit["Änderung"].to_numpy()[:, None], np.asarray(c["Änderung"])[None, :],
+                   np.asarray(c["ruhig"])[None, :])
+    hw = np.sqrt(var + VAR_STUFE) * fak
     v17, vpg = bp.lade_verlust(d.kuerzel)
     df = d.df
     te = bp.te_verlauf(d.fuehler, df["restwaerme"].to_numpy(float),
@@ -53,14 +49,15 @@ def vergleich(d: RaumDaten, m: Modell, c: list[float], von: pd.Timestamp, bis: p
                        v17, vpg)
     bpv = bp.vorhersage(te, df["restwaerme"].to_numpy(float),
                         df["nachheiz_faktor"].to_numpy(float), v17, vpg, st, HORIZONTE)
-    erg = pd.DataFrame({"raum": d.kuerzel, "satz": satz, "start": d.index[st]})
+    erg = pd.DataFrame({"raum": d.kuerzel, "satz": satz, "start": d.index[st],
+                        "auswahl": "realistisch" if realistisch else "bekannte Eingänge"})
     for k, h in enumerate(HORIZONTE):
         erg[f"y{h}"] = d.fuehler[st + h]
         erg[f"m{h}"] = mu[:, k]
         erg[f"hw{h}"] = hw[:, k]
         erg[f"bp{h}"] = bpv[:, k]
     erg["pers"] = d.fuehler[st]
-    return pd.concat([erg, situationen(d, st).reset_index(drop=True)], axis=1)
+    return pd.concat([erg, sit.reset_index(drop=True)], axis=1)
 
 
 def kennzahlen(t: pd.DataFrame, h: int = 60) -> dict[str, float]:

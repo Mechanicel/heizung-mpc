@@ -11,7 +11,6 @@ Messmodell:
 
 from __future__ import annotations
 
-import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,6 +72,7 @@ class RaumDaten:
     fit_ok: np.ndarray
     fuehler: np.ndarray
     df: pd.DataFrame = field(repr=False)
+    richtung: np.ndarray | None = None  # +1 steigende, −1 fallende Meldung, 0 sonst
 
     def maske(self, von: pd.Timestamp, bis: pd.Timestamp) -> np.ndarray:
         return np.asarray((self.index >= von) & (self.index < bis))
@@ -82,33 +82,40 @@ class RaumDaten:
         m = self.maske(von, bis)
         return RaumDaten(self.kuerzel, self.index[m], self.u[m], self.t_aussen[m],
                          self.sonne[m], self.minute_tag[m], self.y[m], self.sigma[m],
-                         self.fit_ok[m], self.fuehler[m], self.df[m])
+                         self.fit_ok[m], self.fuehler[m], self.df[m],
+                         None if self.richtung is None else self.richtung[m])
 
     @property
     def t0(self) -> float:
         return float(self.fuehler[~np.isnan(self.fuehler)][0])
 
 
-def messungen(fuehler: pd.Series, fit_ok: pd.Series) -> tuple[np.ndarray, np.ndarray]:
-    """Messzeitpunkte nach dem Messmodell (siehe Moduldoku)."""
+def messungen(fuehler: pd.Series, fit_ok: pd.Series, mit_richtung: bool = False):
+    """Messzeitpunkte nach dem Messmodell (siehe Moduldoku). Mit `mit_richtung` auch die
+    Richtung jeder echten Meldung (+1 gestiegen, −1 gefallen; 0 für Stufen-Messungen)."""
     f = fuehler.to_numpy(dtype=float)
     ok = fit_ok.to_numpy(dtype=bool)
     y = np.full(len(f), np.nan)
     sig = np.full(len(f), np.nan)
+    richtung = np.zeros(len(f))
     letzte_messung = -(10**9)
     vorher = np.nan
     for i in range(len(f)):
         neu = not np.isnan(f[i]) and (np.isnan(vorher) or f[i] != vorher)
+        rtg = 0.0 if (not neu or np.isnan(vorher)) else float(np.sign(f[i] - vorher))
         if not np.isnan(f[i]):
             vorher = f[i]
         if not ok[i] or np.isnan(f[i]):
             continue
         if neu:
             y[i], sig[i] = f[i], SIGMA_MELDUNG
+            richtung[i] = rtg
             letzte_messung = i
         elif i - letzte_messung >= STUFE_INTERVALL:
             y[i], sig[i] = f[i], SIGMA_STUFE
             letzte_messung = i
+    if mit_richtung:
+        return y, sig, richtung
     return y, sig
 
 
@@ -117,7 +124,7 @@ def lade_raumdaten(kuerzel: str, ordner: Path = AUFBEREITET_ORDNER) -> RaumDaten
     df = df[df.index >= FILTER_START]
     heizt = df["heizt"].fillna(False).astype(bool)
     u = (df["ventil"] / 100).where(heizt, 0.0).fillna(0.0).clip(0, 1)
-    y, sig = messungen(df["fuehler_korr"], df["fit_ok"])
+    y, sig, richtung = messungen(df["fuehler_korr"], df["fit_ok"], mit_richtung=True)
     idx = df.index
     return RaumDaten(
         kuerzel=kuerzel,
@@ -131,6 +138,7 @@ def lade_raumdaten(kuerzel: str, ordner: Path = AUFBEREITET_ORDNER) -> RaumDaten
         fit_ok=df["fit_ok"].to_numpy(dtype=bool),
         fuehler=df["fuehler_korr"].to_numpy(dtype=float),
         df=df,
+        richtung=richtung,
     )
 
 
@@ -150,6 +158,17 @@ class Modell:
     def a_verlauf(self, d: RaumDaten) -> np.ndarray:
         return rm.hausheizung(d.minute_tag, self.werte)
 
+    def a_steig(self, d: RaumDaten, a_arr: np.ndarray) -> np.ndarray:
+        return rm.steigleitung(d.minute_tag, self.werte, a_arr)
+
+    def y(self, d: RaumDaten) -> np.ndarray:
+        """Messwerte; bei geschätztem Versatz liegt die echte Temperatur bei einer
+        steigenden Meldung um den Versatz darunter, bei einer fallenden darüber."""
+        dv = self.werte.get("fuehler_versatz", 0.0)
+        if dv == 0.0 or d.richtung is None:
+            return d.y
+        return d.y - d.richtung * dv
+
     def u(self, d: RaumDaten) -> np.ndarray:
         if "totzeit" in self.struktur.parameter:
             return rm.verzoegert(d.u, self.werte["totzeit"])
@@ -160,8 +179,9 @@ class Modell:
         s = self.struktur
         a_arr = self.a_verlauf(d)
         x0 = np.full(len(s.zustaende), d.t0)
-        erg = rm.kalman_lauf(a0, a1, b, s.luft, self.werte["gamma"], self.u(d), a_arr, d.t_aussen,
-                             d.sonne, d.y, d.sigma, maske, x0, rm.anfangs_kovarianz(s),
+        erg = rm.kalman_lauf(a0, a1, b, s.luft, self.werte["gamma"], self.u(d), a_arr,
+                             self.a_steig(d, a_arr), d.t_aussen, d.sonne, self.y(d), d.sigma,
+                             maske, x0, rm.anfangs_kovarianz(s),
                              rm.rauschen(s, self.werte), speichern)
         return erg, a_arr
 
@@ -217,6 +237,7 @@ def schaetze(
     hesse: bool = True,
     powell: bool = True,
     train: tuple[pd.Timestamp, pd.Timestamp] = TRAIN,
+    zusatz: tuple[str, ...] = (),
     ausgabe=print,
 ) -> FitErgebnis:
     """Maximum-Likelihood-Fit einer Struktur auf den Trainingstagen.
@@ -228,7 +249,7 @@ def schaetze(
     s = rm.STRUKTUREN[struktur]
     fest = fest or {}
     werte = rm.startwerte() | (start or {}) | fest
-    frei = [n for n in s.parameter if n not in fest]
+    frei = [n for n in (*s.parameter, *zusatz) if n not in fest]
     # Filter nur über Training + Vorlauf (Einschwingen) rechnen
     d = d.ausschnitt(train[0] - VORLAUF, train[1])
     maske = d.maske(*train)
@@ -390,95 +411,6 @@ def vorwaertsauswahl(
     return ergebnisse, tests, gewaehlt
 
 
-# ---------------------------------------------------------------- Bewertung
-
-
-@dataclass
-class Bewertung:
-    kuerzel: str
-    struktur: str
-    xs: np.ndarray
-    ps: np.ndarray
-    innov: np.ndarray
-    svar: np.ndarray
-    a_arr: np.ndarray
-    vorhersage: pd.DataFrame
-    freilauf: np.ndarray
-    kennzahlen: dict[str, float]
-    freilauf_heute: np.ndarray  # Spalten: Mittel, 95-%-Halbbreite
-
-
-def bewerte(d: RaumDaten, e: FitErgebnis,
-            train: tuple[pd.Timestamp, pd.Timestamp] = TRAIN) -> Bewertung:
-    s = rm.STRUKTUREN[e.struktur]
-    m = Modell(s, e.werte)
-    (_ll, _n, xs, ps, innov, svar), a_arr = m.lauf(d, np.zeros(len(d.u), bool), True)
-    a0, a1, b = m.kern()
-    gamma = e.werte["gamma"]
-    uu = m.u(d)
-    ps_voll = rm.kalman_kovarianzen(a0, a1, b, s.luft, gamma, uu, a_arr, d.t_aussen, d.sonne,
-                                    d.y, d.sigma, np.full(len(s.zustaende), d.t0),
-                                    rm.anfangs_kovarianz(s), rm.rauschen(s, e.werte))
-    kz: dict[str, float] = {}
-    saetze = (("train", train), ("test", TEST), ("heute", HEUTE))
-    for name, (von, bis) in saetze:
-        mm = d.maske(von, bis) & (d.sigma == SIGMA_MELDUNG) & ~np.isnan(innov)
-        if not mm.any():
-            continue
-        kz[f"{name}_innov_rms"] = float(np.sqrt(np.mean(innov[mm] ** 2)))
-        kz[f"{name}_nis"] = float(np.mean(innov[mm] ** 2 / svar[mm]))
-
-    zeilen = []
-    ok_lauf = pd.Series(d.fit_ok).rolling(HORIZONT + 1).min().shift(-HORIZONT).to_numpy()
-    for name, (von, bis) in saetze:
-        kand = np.flatnonzero(d.maske(von, bis))[::10]
-        starts = np.array([i for i in kand if i + HORIZONT < len(d.u) and ok_lauf[i] == 1
-                           and not np.isnan(d.fuehler[i + HORIZONT])], dtype=np.int64)
-        if len(starts) == 0:
-            continue
-        mittel, var = rm.vorhersagen_mit_varianz(a0, a1, b, s.luft, gamma, uu, a_arr,
-                                                 d.t_aussen, d.sonne, starts, xs, ps_voll,
-                                                 rm.rauschen(s, e.werte), HORIZONT)
-        for st, mu, vv in zip(starts, mittel, var, strict=True):
-            zeilen.append({"satz": name, "start": d.index[st], "ziel": d.index[st + HORIZONT],
-                           "vorhersage": mu, "sd95": Z95 * np.sqrt(vv + VAR_STUFE),
-                           "fuehler": d.fuehler[st + HORIZONT], "persistenz": d.fuehler[st]})
-    vh = pd.DataFrame(zeilen)
-    for name, _ in saetze:
-        t = vh[vh["satz"] == name] if len(vh) else vh
-        if len(t) == 0:
-            continue
-        fm = (t["vorhersage"] - t["fuehler"]).abs()
-        fp = (t["persistenz"] - t["fuehler"]).abs()
-        kz[f"{name}_60_n"] = len(t)
-        kz[f"{name}_60_mae"] = float(fm.mean())
-        kz[f"{name}_60_stufe"] = float((fm <= 0.1 + 1e-9).mean())
-        kz[f"{name}_60_band"] = float((fm <= 0.2 + 1e-9).mean())
-        kz[f"{name}_60_im_95_intervall"] = float((fm <= t["sd95"]).mean())
-        kz[f"{name}_60_intervall_halbbreite"] = float(t["sd95"].mean())
-        kz[f"{name}_60_mae_persistenz"] = float(fp.mean())
-        kz[f"{name}_60_stufe_persistenz"] = float((fp <= 0.1 + 1e-9).mean())
-
-    # freier Lauf über den heutigen Tag ab 00:00 (ohne jede Messung), mit 95-%-Band
-    heute = np.flatnonzero(d.maske(*HEUTE))
-    if len(heute):
-        h0 = int(heute[0])
-        mu, var = rm.freilauf_mit_varianz(a0, a1, b, s.luft, gamma, uu, a_arr, d.t_aussen,
-                                          d.sonne, h0, xs[h0 - 1], ps_voll[h0 - 1],
-                                          rm.rauschen(s, e.werte), len(heute) - 1)
-        frei_heute = np.column_stack([mu, Z95 * np.sqrt(var + VAR_STUFE)])
-        ok = ~np.isnan(d.fuehler[heute]) & d.fit_ok[heute]
-        abw = np.abs(mu - d.fuehler[heute])[ok]
-        kz["heute_frei_mae"] = float(abw.mean())
-        kz["heute_frei_im_95_intervall"] = float((abw <= frei_heute[ok, 1]).mean())
-    else:
-        frei_heute = np.zeros((0, 2))
-    i0 = int(np.flatnonzero(d.maske(*TEST))[0])
-    frei = rm.simuliere(a0, a1, b, gamma, uu, a_arr, d.t_aussen, d.sonne, i0, xs[i0 - 1],
-                        len(d.u) - i0 - 1)
-    return Bewertung(d.kuerzel, e.struktur, xs, ps, innov, svar, a_arr, vh, frei, kz, frei_heute)
-
-
 # ---------------------------------------------------------------- Abgeleitete Größen
 
 
@@ -517,96 +449,3 @@ def abgeleitet(e: FitErgebnis, t_aussen: float) -> dict[str, float]:
         iw = s.zustaende.index("w")
         erg["zeitkonstante_waende_h"] = -1 / a0[iw, iw] / 60
     return erg
-
-
-# ---------------------------------------------------------------- Bericht
-
-
-def _fmt(x) -> str:
-    if x is None or (isinstance(x, float) and np.isnan(x)):
-        return "–"
-    a = abs(x)
-    if a == 0:
-        return "0"
-    if a >= 1000:
-        return f"{x:.0f}"
-    if a >= 10:
-        return f"{x:.1f}"
-    if a >= 0.1:
-        return f"{x:.3f}"
-    return f"{x:.2e}"
-
-
-def bericht_raum(d: RaumDaten, ergebnisse: list[FitErgebnis], tests: list[LrTest],
-                 gewaehlt: str, bewertungen: dict[str, Bewertung]) -> str:
-    z = [f"## {d.kuerzel}", "", (f"**Gewählt: {gewaehlt}** "
-         f"({rm.STRUKTUREN[gewaehlt].text})."), "", "### Vorwärtsauswahl", "",
-         "| Schritt | 2·Δlog L | df | p | Speicher/Pfad aufnehmen? |", "|---|---|---|---|---|"]
-    for t in tests:
-        z.append(f"| {t.klein} → {t.gross} | {t.lr:.1f} | {t.df} | {t.p:.2g} | "
-                 f"{'ja' if t.angenommen else 'nein'} |")
-    z += ["", "### Modelle im Vergleich (Training: log L, AIC, BIC; Test: 60-min-Vorhersage)",
-          "",
-          ("| Modell | Param. | log L | AIC | BIC | Test MAE 60 | Stufe 60 | Band 60 | im 95-%-Intervall"
-          " | NIS Test | heute MAE 60 | heute im 95-%-Intervall |"),
-          "|---|---|---|---|---|---|---|---|---|---|---|---|"]
-    for e in ergebnisse:
-        k = bewertungen[e.struktur].kennzahlen
-        z.append(f"| {e.struktur} | {e.n_param} | {e.ll:.1f} | {e.aic:.1f} | {e.bic:.1f} | "
-                 f"{_fmt(k.get('test_60_mae'))} | {k.get('test_60_stufe', np.nan):.0%} | "
-                 f"{k.get('test_60_band', np.nan):.0%} | "
-                 f"{k.get('test_60_im_95_intervall', np.nan):.0%} | {_fmt(k.get('test_nis'))} | "
-                 f"{_fmt(k.get('heute_60_mae'))} | {k.get('heute_60_im_95_intervall', np.nan):.0%} |")
-    k = bewertungen[ergebnisse[0].struktur].kennzahlen
-    z += ["", (f"Persistenz („bleibt wie jetzt“) auf den Testtagen: MAE "
-          f"{_fmt(k.get('test_60_mae_persistenz'))} K, Stufe "
-          f"{k.get('test_60_stufe_persistenz', np.nan):.0%}."), ""]
-    # Parameter aller Modelle
-    z += ["### Parameter (Wert ± 1σ; „Rand“ = an der Grenze)", "",
-          "| Parameter | Einheit | " + " | ".join(e.struktur for e in ergebnisse) + " |",
-          "|---|---|" + "---|" * len(ergebnisse)]
-    for p in rm.PARAMETER:
-        if not any(p.name in e.frei for e in ergebnisse):
-            continue
-        zellen = []
-        for e in ergebnisse:
-            if p.name not in e.frei:
-                zellen.append("")
-            elif p.name in e.am_rand:
-                zellen.append(f"{_fmt(e.werte[p.name])} (Rand)")
-            elif np.isinf(e.sigma[p.name]):
-                zellen.append(f"{_fmt(e.werte[p.name])} (nicht bestimmbar)")
-            else:
-                zellen.append(f"{_fmt(e.werte[p.name])} ± {_fmt(e.sigma[p.name])}")
-        z.append(f"| {p.name} – {p.text} | {p.einheit} | " + " | ".join(zellen) + " |")
-    z += ["", "### Abgeleitete Größen", "",
-          "| Größe | " + " | ".join(e.struktur for e in ergebnisse) + " |",
-          "|---|" + "---|" * len(ergebnisse)]
-    ta = float(np.nanmean(d.t_aussen[d.maske(*TRAIN)]))
-    abl = {e.struktur: abgeleitet(e, ta) for e in ergebnisse}
-    schluessel = list(dict.fromkeys(k for a in abl.values() for k in a))
-    for k in schluessel:
-        z.append(f"| {k} | " + " | ".join(_fmt(abl[e.struktur].get(k)) for e in ergebnisse)
-                 + " |")
-    # Korrelationen des gewählten Modells
-    e = next(x for x in ergebnisse if x.struktur == gewaehlt)
-    z += ["", f"### Korrelationen der Schätzfehler ({gewaehlt})"
-          + ("" if e.hesse_ok else " – Hesse-Matrix nicht positiv definit!"), ""]
-    if len(e.korrelation):
-        kk = e.korrelation
-        paare = sorted(((a, b2, kk.loc[a, b2]) for i, a in enumerate(kk.index)
-                        for b2 in kk.index[i + 1:] if abs(kk.loc[a, b2]) >= 0.8),
-                       key=lambda t: -abs(t[2]))
-        z.append("Stark korreliert (|r| ≥ 0,8): "
-                 + (", ".join(f"{a}/{b2} {r:+.2f}" for a, b2, r in paare) or "keine"))
-        z += ["", kk.round(2).to_markdown(), ""]
-    return "\n".join(z)
-
-
-def speichere(e: FitErgebnis, b: Bewertung, ordner: Path) -> None:
-    ordner.mkdir(parents=True, exist_ok=True)
-    (ordner / f"{e.kuerzel}_{e.struktur}.json").write_text(json.dumps({
-        "struktur": e.struktur, "werte": e.werte, "sigma": e.sigma, "am_rand": e.am_rand,
-        "frei": e.frei, "ll": e.ll, "n_mess": e.n_mess, "aic": e.aic, "bic": e.bic,
-        "kennzahlen": b.kennzahlen, "hesse_ok": e.hesse_ok,
-    }, indent=2, ensure_ascii=False), encoding="utf-8")

@@ -87,9 +87,11 @@ def _fit(raeume: list[str], tage: int | None, kerne: int | None, neu: bool) -> i
     return 0
 
 
-def _bewerten(raeume: list[str]) -> int:
-    from .fitlauf import bewerten
+def _bewerten(raeume: list[str], kalibrieren: bool) -> int:
+    from .fitlauf import bewerten, neu_kalibrieren
 
+    if kalibrieren:
+        neu_kalibrieren(raeume, ausgabe=lambda s: print(s, flush=True))
     bewerten(raeume, ausgabe=lambda s: print(s, flush=True))
     return 0
 
@@ -121,6 +123,8 @@ def main(argv: list[str] | None = None) -> int:
     p = unter.add_parser("bewerten", help="Vorhersagetest mit den gespeicherten Modellen "
                          "(neue Tage kommen automatisch dazu)")
     p.add_argument("--raum", nargs="+", default=["WZ", "SZ", "KU", "AZ"])
+    p.add_argument("--kalibrieren", action="store_true",
+                   help="Intervalle vorher neu kalibrieren (ohne neu zu schätzen)")
     args = parser.parse_args(argv)
     if args.befehl == "check":
         return _check()
@@ -135,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.befehl == "fit":
         return _fit(args.raum, args.tage, args.kerne, args.neu)
     if args.befehl == "bewerten":
-        return _bewerten(args.raum)
+        return _bewerten(args.raum, args.kalibrieren)
     if args.befehl == "plots":
         from .plots import erstelle_plots
 

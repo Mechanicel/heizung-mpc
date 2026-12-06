@@ -53,8 +53,10 @@ Jeder Schritt endet mit einem Ergebnis, das der Nutzer ansehen kann. Nach jedem 
 ## 6. Schattenbetrieb (nur nach Freigabe des Nutzers)
 - Dienst liest alle 2–5 min den Zustand aus HA, schätzt den Raumzustand, plant Pulse über die nächsten Stunden (zunächst durch Simulieren von Kandidaten-Pulsfolgen, Ziel: Fühler bleibt auf Soll, nie darüber), schreibt nichts nach HA, protokolliert nur.
 - Vergleich mit dem, was der Blueprint tatsächlich tut.
+- Im Schattenbetrieb mitprotokollieren, ob ein geplanter Puls ohne Eingriff überhaupt heizen würde (Fühler ≤ Soll − 0,2 K), damit die Planung realistisch bleibt.
 - Betrieb später in einem LXC auf dem Heimserver des Nutzers.
 
 ## 7. Übernahme Wohnzimmer (nur nach Freigabe des Nutzers)
 - Schreiben nur mit Schalter pro Raum; Wächter: bleibt das Lebenszeichen des Dienstes aus, regelt der Blueprint wieder.
+- **Geplante Pulse müssen zuverlässig heizen:** Der TRVZB heizt nur, wenn der externe Wert ≤ Soll − 0,2 K ist (Schaltschwelle). Ist der Raum am Soll, greift ein geplanter Puls sonst nicht. Der Dienst muss das Thermostat deshalb während des Pulses zum Heizen bringen – wie beim Haltepuls des Blueprints: externer Wert = Raum − 0,3 K für die Dauer des Pulses, danach wieder der echte Raumwert. Ventilöffnung und Pulsdauer setzt der Dienst; nach dem Puls prüfen, dass `hvac_action` wieder `idle` ist.
 - Danach Raum für Raum.
