@@ -57,6 +57,8 @@ def vergleich(d: RaumDaten, m: Modell, c: dict[str, list[float]], von: pd.Timest
         erg[f"hw{h}"] = hw[:, k]
         erg[f"bp{h}"] = bpv[:, k]
     erg["pers"] = d.fuehler[st]
+    erg["soll"] = df["soll"].where(~df["thermostat_aus"].fillna(False)).to_numpy()[st]
+    erg["stunde"] = (d.index.hour + d.index.minute / 60).to_numpy()[st]
     return pd.concat([erg, sit.reset_index(drop=True)], axis=1)
 
 
@@ -110,3 +112,44 @@ def tabelle(alle: pd.DataFrame, saetze: list[str], h: int = 60) -> str:
         elif c in ("Modell MAE", "Intervall ±", "bleibt MAE", "Blueprint MAE"):
             df[c] = df[c].map(lambda v: f"{v:.2f}")
     return df.to_markdown(index=False)
+
+
+TAGESZEITEN = (("Nacht 23–4", 23, 4), ("Morgen 4–9", 4, 9), ("Vormittag 9–12", 9, 12),
+               ("Mittag 12–15", 12, 15), ("Nachmittag 15–18", 15, 18), ("Abend 18–23", 18, 23))
+
+
+def _tageszeit(h: pd.Series) -> pd.Series:
+    erg = pd.Series("", index=h.index)
+    for name, von, bis in TAGESZEITEN:
+        m = (h >= von) & (h < bis) if von < bis else (h >= von) | (h < bis)
+        erg[m] = name
+    return erg
+
+
+def fehlerbild(t: pd.DataFrame, h: int = 60) -> str:
+    """Fehler nach Tageszeit, Soll und Situation je Raum (Training und Testtage getrennt).
+    Abweichung = Fühler − Modell (positiv: Raum wärmer als vorhergesagt)."""
+    t = t.copy()
+    t["abw"] = t[f"y{h}"] - t[f"m{h}"]
+    t["teil"] = np.where(t["satz"] == "Training", "Training", "Test")
+    t["Tageszeit"] = _tageszeit(t["stunde"])
+    t["Soll"] = pd.cut(t["soll"], [0, 17.5, 18.5, 30], labels=["≤17,5", "17,5–18,5", "≥18,5"])
+    t["Situation"] = np.select([t["nach Lüften"], t["Puls"], t["morgens"]],
+                               ["nach Lüften", "Puls", "morgens"], "ruhig")
+
+    def agg(g: pd.DataFrame) -> pd.Series:
+        return pd.Series({"n": len(g), "Abw. Mittel": g["abw"].mean(),
+                          "MAE": g["abw"].abs().mean(),
+                          "±0,2": (g["abw"].abs() <= 0.2 + 1e-9).mean()})
+
+    teile = []
+    for spalte in ("Tageszeit", "Soll", "Situation"):
+        tab = (t.groupby(["raum", "teil", spalte], observed=True)[["abw"]].apply(agg)
+               .reset_index())
+        tab = tab[tab["n"] >= 5]
+        tab["n"] = tab["n"].astype(int)
+        tab["±0,2"] = tab["±0,2"].map(lambda v: f"{v:.0%}")
+        tab["Abw. Mittel"] = tab["Abw. Mittel"].map(lambda v: f"{v:+.2f}")
+        tab["MAE"] = tab["MAE"].map(lambda v: f"{v:.2f}")
+        teile += [f"### nach {spalte}", "", tab.to_markdown(index=False), ""]
+    return "\n".join(teile)

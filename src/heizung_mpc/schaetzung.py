@@ -73,6 +73,7 @@ class RaumDaten:
     fuehler: np.ndarray
     df: pd.DataFrame = field(repr=False)
     richtung: np.ndarray | None = None  # +1 steigende, −1 fallende Meldung, 0 sonst
+    t_nb: np.ndarray | None = None  # mittlere gemessene Temperatur der anderen Räume
 
     def maske(self, von: pd.Timestamp, bis: pd.Timestamp) -> np.ndarray:
         return np.asarray((self.index >= von) & (self.index < bis))
@@ -83,7 +84,13 @@ class RaumDaten:
         return RaumDaten(self.kuerzel, self.index[m], self.u[m], self.t_aussen[m],
                          self.sonne[m], self.minute_tag[m], self.y[m], self.sigma[m],
                          self.fit_ok[m], self.fuehler[m], self.df[m],
-                         None if self.richtung is None else self.richtung[m])
+                         None if self.richtung is None else self.richtung[m],
+                         None if self.t_nb is None else self.t_nb[m])
+
+    def nachbarn(self) -> np.ndarray:
+        if self.t_nb is not None:
+            return self.t_nb
+        return np.nan_to_num(self.fuehler, nan=self.t0)
 
     @property
     def t0(self) -> float:
@@ -119,6 +126,24 @@ def messungen(fuehler: pd.Series, fit_ok: pd.Series, mit_richtung: bool = False)
     return y, sig
 
 
+def nachbar_temperatur(kuerzel: str, index: pd.DatetimeIndex, eigene: pd.Series,
+                       ordner: Path = AUFBEREITET_ORDNER) -> np.ndarray:
+    """Mittel der gemessenen Temperaturen der anderen Räume (fehlende Werte: eigener Raum,
+    dann wirkt der Austausch nicht)."""
+    from .entitaeten import RAEUME
+
+    andere = []
+    for k in RAEUME:
+        if k == kuerzel or not (ordner / f"{k}.parquet").exists():
+            continue
+        andere.append(pd.read_parquet(ordner / f"{k}.parquet", columns=["fuehler_korr"])
+                      ["fuehler_korr"].reindex(index))
+    if not andere:
+        return eigene.ffill().bfill().to_numpy(dtype=float)
+    mittel = pd.concat(andere, axis=1).mean(axis=1)
+    return mittel.fillna(eigene).ffill().bfill().to_numpy(dtype=float)
+
+
 def lade_raumdaten(kuerzel: str, ordner: Path = AUFBEREITET_ORDNER) -> RaumDaten:
     df = pd.read_parquet(ordner / f"{kuerzel}.parquet")
     df = df[df.index >= FILTER_START]
@@ -139,6 +164,7 @@ def lade_raumdaten(kuerzel: str, ordner: Path = AUFBEREITET_ORDNER) -> RaumDaten
         fuehler=df["fuehler_korr"].to_numpy(dtype=float),
         df=df,
         richtung=richtung,
+        t_nb=nachbar_temperatur(kuerzel, idx, df["fuehler_korr"], ordner),
     )
 
 
@@ -180,7 +206,8 @@ class Modell:
         a_arr = self.a_verlauf(d)
         x0 = np.full(len(s.zustaende), d.t0)
         erg = rm.kalman_lauf(a0, a1, b, s.luft, self.werte["gamma"], self.u(d), a_arr,
-                             self.a_steig(d, a_arr), d.t_aussen, d.sonne, self.y(d), d.sigma,
+                             self.a_steig(d, a_arr), d.t_aussen, d.sonne, d.nachbarn(),
+                             self.y(d), d.sigma,
                              maske, x0, rm.anfangs_kovarianz(s),
                              rm.rauschen(s, self.werte), speichern)
         return erg, a_arr
@@ -425,7 +452,7 @@ def abgeleitet(e: FitErgebnis, t_aussen: float) -> dict[str, float]:
     andere = [i for i in range(len(s.zustaende)) if i != ia]
 
     def ableitung_luft(v: float, a: float) -> float:
-        w = np.array([t_aussen, 0.0, a, 1.0, v])
+        w = np.array([t_aussen, 0.0, a, 1.0, v, 17.0])  # Nachbarn bei 17 °C
         amat = a0 + v * a1
         c = b @ w
         x = np.zeros(len(s.zustaende))

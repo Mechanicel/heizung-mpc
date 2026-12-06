@@ -84,12 +84,14 @@ def vorhersage(m: Modell, d: RaumDaten, starts: np.ndarray, mit_varianz: bool):
     nz = len(s.zustaende)
     if mit_varianz:
         ps = rm.kalman_kovarianzen(a0, a1, b, s.luft, m.werte["gamma"], u, a_arr, a_st,
-                                   d.t_aussen, d.sonne, m.y(d), d.sigma, np.full(nz, d.t0),
+                                   d.t_aussen, d.sonne, d.nachbarn(), m.y(d), d.sigma,
+                                   np.full(nz, d.t0),
                                    rm.anfangs_kovarianz(s), q)
     else:
         ps = np.zeros((1, nz, nz))
     return rm.vorhersagen_mehrere(a0, a1, b, s.luft, m.werte["gamma"], u, a_arr, a_st,
-                                  d.t_aussen, d.sonne, starts, xs, ps, q, HORIZONTE, mit_varianz)
+                                  d.t_aussen, d.sonne, d.nachbarn(), starts, xs, ps, q,
+                                  HORIZONTE, mit_varianz)
 
 
 def mehrschritt_fit(d: RaumDaten, struktur: str, werte: dict[str, float], fest: tuple[str, ...],

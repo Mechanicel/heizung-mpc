@@ -1,0 +1,48 @@
+# Datenbank für heizung-mpc. Zugangsdaten nur aus .env (siehe .env.example).
+# Start: docker compose up -d   ·   Stand: docker compose ps   ·   Stopp: docker compose down
+name: heizung-mpc
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB fehlt in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER fehlt in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD fehlt in .env}
+      TZ: ${TZ:-Europe/Berlin}
+      PGTZ: ${TZ:-Europe/Berlin}
+    ports:
+      # nur lokal erreichbar
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # benanntes Docker-Volume (nicht im Projektordner / OneDrive)
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Später auf dem Server: Dienst und Oberfläche als weitere Dienste (Profil "server",
+  # wird lokal nicht gestartet). Ein Dockerfile kommt mit Schritt 6 (Schattenbetrieb).
+  # dienst:
+  #   build: .
+  #   command: heizung-mpc dienst
+  #   profiles: [server]
+  #   env_file: .env
+  #   environment: { POSTGRES_HOST: db }
+  #   depends_on: { db: { condition: service_healthy } }
+  #   restart: unless-stopped
+  # ui:
+  #   build: .
+  #   command: heizung-mpc ui
+  #   profiles: [server]
+  #   env_file: .env
+  #   environment: { POSTGRES_HOST: db, UI_HOST: 0.0.0.0 }
+  #   ports: ["127.0.0.1:${UI_PORT:-8080}:8080"]
+  #   depends_on: { db: { condition: service_healthy } }
+  #   restart: unless-stopped
+
+volumes:
+  pgdata:

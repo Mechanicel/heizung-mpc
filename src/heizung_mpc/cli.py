@@ -96,6 +96,33 @@ def _bewerten(raeume: list[str], kalibrieren: bool) -> int:
     return 0
 
 
+def _db_migrieren() -> int:
+    from .db import migriere
+
+    migriere()
+    print("Datenbank ist auf dem neuesten Schema.")
+    return 0
+
+
+def _db_status() -> int:
+    from sqlalchemy import text
+
+    from .db import engine
+
+    with engine().connect() as c:
+        version = c.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        print(f"Schema-Version: {version}")
+        for t in ("entitaeten", "rohwerte", "minuten", "modelle", "vorhersagen", "bewertungen",
+                  "laeufe"):
+            n = c.execute(text(f"SELECT count(*) FROM {t}")).scalar()
+            print(f"  {t:12s} {n:>10,d} Zeilen".replace(",", "."))
+        for z in c.execute(text("SELECT id, art, start, status, meldung FROM laeufe "
+                                "ORDER BY id DESC LIMIT 5")):
+            print(f"  Lauf {z.id}: {z.art}, {z.start:%d.%m. %H:%M}, {z.status}"
+                  + (f" – {z.meldung}" if z.meldung else ""))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     from .export import ERSTER_TAG
 
@@ -120,6 +147,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--kerne", type=int, default=None,
                    help="Anzahl paralleler Prozesse (Standard: ein Prozess je Raum)")
     p.add_argument("--neu", action="store_true", help="Zwischenergebnisse verwerfen")
+    unter.add_parser("db-migrieren", help="Datenbankschema anlegen/aktualisieren (Alembic)")
+    unter.add_parser("db-status", help="Schema-Version, Zeilen je Tabelle, letzte Läufe")
     p = unter.add_parser("bewerten", help="Vorhersagetest mit den gespeicherten Modellen "
                          "(neue Tage kommen automatisch dazu)")
     p.add_argument("--raum", nargs="+", default=["WZ", "SZ", "KU", "AZ"])
@@ -138,6 +167,14 @@ def main(argv: list[str] | None = None) -> int:
         return _aufbereiten(not args.ohne_plots)
     if args.befehl == "fit":
         return _fit(args.raum, args.tage, args.kerne, args.neu)
+    if args.befehl in ("db-migrieren", "db-status"):
+        from .konfig import KonfigFehler
+
+        try:
+            return _db_migrieren() if args.befehl == "db-migrieren" else _db_status()
+        except KonfigFehler as e:
+            print(f"Fehler: {e}", file=sys.stderr)
+            return 1
     if args.befehl == "bewerten":
         return _bewerten(args.raum, args.kalibrieren)
     if args.befehl == "plots":

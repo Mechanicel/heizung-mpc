@@ -32,3 +32,29 @@ uv run heizung-mpc aufbereiten   # 1-Minuten-Tabellen je Raum + Übersichtsplots
 
 Harte Ausschlüsse (Zeiträume, die nicht in den Modell-Fit dürfen) stehen in
 `privat/config/ausschluesse.toml`; Format siehe `config/ausschluesse.beispiel.toml`.
+
+## Datenbank (PostgreSQL per Docker)
+Zugangsdaten in `.env` eintragen (`POSTGRES_*`, siehe `.env.example`). Die Daten liegen in
+einem benannten Docker-Volume, nicht im Projektordner. Der Port ist nur lokal (127.0.0.1)
+erreichbar.
+
+```powershell
+docker compose up -d              # starten
+docker compose ps                 # Stand (Healthcheck „healthy“)
+uv run heizung-mpc db-migrieren   # Schema anlegen bzw. aktualisieren (Alembic)
+uv run heizung-mpc db-status      # Zeilen je Tabelle, letzte Läufe
+docker compose down               # stoppen (Daten bleiben im Volume)
+```
+
+Sicherung und Wiederherstellung (Werte aus `.env` einsetzen):
+
+```powershell
+docker compose exec db pg_dump -U <POSTGRES_USER> -d <POSTGRES_DB> -Fc -f /tmp/heizung.dump
+docker compose cp db:/tmp/heizung.dump .\heizung.dump
+# Wiederherstellen (überschreibt die Tabellen):
+docker compose cp .\heizung.dump db:/tmp/heizung.dump
+docker compose exec db pg_restore -U <POSTGRES_USER> -d <POSTGRES_DB> --clean --if-exists /tmp/heizung.dump
+```
+
+Tests mit Datenbank starten automatisch ein eigenes Wegwerf-Postgres (testcontainers,
+braucht Docker) – nie gegen die echte Datenbank. Nur Tests ohne DB: `uv run pytest -m "not db"`.

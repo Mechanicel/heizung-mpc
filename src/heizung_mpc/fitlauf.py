@@ -4,6 +4,7 @@ Stufen (jede wird unter privat/data/modell/stufen/ zwischengespeichert):
   A   Vorwärtsauswahl je Raum (L → LH → LHW → LHW+), Hausheizung je Raum
   B   Totzeit Ventil → Heizkörper (LHW → LHWT), LR-Test je Raum
   B2  Fühler-Richtung: Meldung liegt an der Stufengrenze (Versatz), LR-Test je Raum
+  B3  Austausch mit den Nachbarräumen k_nb·(T_Nachbarn − T_a), LR-Test je Raum
   C   Hausheizung gemeinsam (Pausenbeginn/-ende, Abklingen, Anlauf); LR-Test gegen
       „je Raum“ (df = 4·(Räume − 1))
   C2  zusätzlich Steigleitung je Raum mit eigener Verzögerung und eigenem Anlauf bei
@@ -36,6 +37,10 @@ from . import raummodell as rm
 from . import schaetzung as sz
 
 STUFEN = sz.MODELL_ORDNER / "stufen"
+# Nachbarkopplung (Stufe B3) ist in KU/AZ signifikant, verschlechterte am Testtag 06.12. aber
+# die 60-min-Vorhersage mit Änderung (65 % → 62 % innerhalb ±0,2 K). Erweiterungen müssen
+# sich auch an Testtagen bewähren → vorerst nur geprüft, nicht übernommen.
+NACHBARN_UEBERNEHMEN = False
 FINAL = sz.MODELL_ORDNER / "final"
 
 
@@ -254,6 +259,26 @@ def modellbau(raeume: list[str], tage: int | None = None, kerne: int | None = No
             gew[k] = fv
         ausgabe(f"  {k}: Versatz {t['wert']:.3f} K, p = {t['p']:.2g} → "
                 f"{'aufnehmen' if t['angenommen'] else 'nicht nötig'}")
+    # B3: Austausch mit den Nachbarräumen (gemessene Temperatur der anderen Räume)
+    b3 = _lade(basis_dir, "B3", raeume)
+    if b3 is None:
+        ausgabe("Stufe B3: Austausch mit den Nachbarräumen")
+        auftraege = [(k, gew[k].struktur, gew[k].werte | {"k_nb": 0.002}, {}, tage, True,
+                      (*zusatz_von(gew[k]), "k_nb")) for k in raeume]
+        for r in _parallel(_w_schaetze, auftraege, kerne, ausgabe):
+            _speichere(basis_dir, "B3", r["k"], r)
+        b3 = _lade(basis_dir, "B3", raeume)
+    prot["B3"] = {}
+    for k in raeume:
+        fn = sz.FitErgebnis.aus_dict(b3[k]["fit"])
+        t = _lr(gew[k].ll, fn.ll, 1) | {"wert": fn.werte["k_nb"]}
+        t["signifikant"] = t["p"] < sz.SIGNIFIKANZ
+        t["angenommen"] = t["signifikant"] and NACHBARN_UEBERNEHMEN
+        prot["B3"][k] = t
+        if t["angenommen"]:
+            gew[k] = fn
+        ausgabe(f"  {k}: k_nb = {t['wert']:.4f}/min (τ {1 / max(t['wert'], 1e-9) / 60:.1f} h), "
+                f"p = {t['p']:.2g} → {'aufnehmen' if t['angenommen'] else 'nicht übernommen'}")
     ll_einzeln = sum(gew[k].ll for k in raeume)
     n_einzeln = sum(gew[k].n_param for k in raeume)
 
@@ -385,6 +410,11 @@ def _bericht_modellbau(prot: dict, alle: pd.DataFrame) -> list[str]:
     for k, v in prot["B2"].items():
         z.append(f"| B2 Fühler-Versatz {k} | {v['wert']:.3f} K, p = {v['p']:.2g} → "
                  f"{'ja' if v['angenommen'] else 'nein'} |")
+    for k, v in prot.get("B3", {}).items():
+        z.append(f"| B3 Nachbarräume {k} | k_nb = {v['wert']:.4f}/min, p = {v['p']:.2g} → "
+                 + ("übernommen" if v["angenommen"] else
+                    "signifikant, aber nicht übernommen (am Testtag schlechter)"
+                    if v.get("signifikant") else "nein") + " |")
     c = prot["C"]
     z.append(f"| C Hausheizung gemeinsam | p = {c['p']:.2g} gegen je Raum → "
              f"{'gemeinsam reicht' if c['gemeinsam_reicht'] else 'Räume unterscheiden sich'} |")
@@ -465,6 +495,9 @@ def bewerten(raeume: list[str], ausgabe=print) -> Path:
     for k in raeume:
         teile += [f"## {k} – realistisch", "", vt.tabelle(real[real["raum"] == k],
                                                           ["Training", "alle Testtage"]), ""]
+    teile += ["## Fehlerbild (realistisch, 60 min)", "",
+              "Abweichung = Fühler − Modell; positiv = Raum wärmer als vorhergesagt.", "",
+              vt.fehlerbild(real), ""]
     teile += ["## 30 min (alle Räume)", "", vt.tabelle(alle, ["Training", "alle Testtage"], 30)]
     datei = sz.MODELL_ORDNER / "bericht_vorhersage.md"
     datei.write_text("\n".join(teile), encoding="utf-8")

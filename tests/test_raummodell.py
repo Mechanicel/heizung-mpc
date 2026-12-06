@@ -50,7 +50,7 @@ def test_gleichgewicht_ohne_heizen() -> None:
         s, a0, a1, b = _lauf_args(name, w, n)
         x0 = np.full(len(s.zustaende), 20.0)
         traj = rm.simuliere(a0, a1, b, 0.5, np.zeros(n), np.ones(n), np.ones(n), np.full(n, 2.0),
-                            np.zeros(n), 0, x0, n - 2)
+                            np.zeros(n), np.full(n, 17.0), 0, x0, n - 2)
         if name == "LHW":  # Wände nur Speicher: Gleichgewicht trotzdem außen
             assert abs(traj[-1, s.luft] - 2.0) < 0.05
         else:
@@ -64,7 +64,7 @@ def test_l_heizt_mit_p_heiz() -> None:
                            "gamma": 0.5}
     _s, a0, a1, b = _lauf_args("L", w, n)
     traj = rm.simuliere(a0, a1, b, 0.5, np.full(n, 0.25), np.ones(n), np.ones(n), np.full(n, 18.0),
-                        np.zeros(n), 0, np.full(1, 18.0), 1)
+                        np.zeros(n), np.full(n, 17.0), 0, np.full(1, 18.0), 1)
     assert abs((traj[1, 0] - 18.0) - 0.04 * 0.25**0.5) < 1e-6
 
 
@@ -78,15 +78,16 @@ def test_likelihood_besser_bei_wahren_parametern() -> None:
     t_aussen = np.full(n, 1.0)
     sonne = np.zeros(n)
     s, a0, a1, b = _lauf_args("LH", w, n)
-    traj = rm.simuliere(a0, a1, b, w["gamma"], u, a, a, t_aussen, sonne, 0, np.full(2, 18.0),
-                        n - 1)
+    traj = rm.simuliere(a0, a1, b, w["gamma"], u, a, a, t_aussen, sonne, np.full(n, 17.0), 0,
+                        np.full(2, 18.0), n - 1)
     gemeldet = np.round((traj[:, 1] + rng.normal(0, 0.01, n)) / 0.2) * 0.2
     y, sig = messungen(pd.Series(gemeldet), pd.Series(np.ones(n, bool)))
     assert set(np.unique(sig[~np.isnan(sig)])) <= {SIGMA_MELDUNG, SIGMA_STUFE}
 
     def ll(ww):
         a0_, a1_, b_ = rm.matrizen(s, ww)
-        return rm.kalman_lauf(a0_, a1_, b_, s.luft, ww["gamma"], u, a, a, t_aussen, sonne, y, sig,
+        return rm.kalman_lauf(a0_, a1_, b_, s.luft, ww["gamma"], u, a, a, t_aussen, sonne,
+                              np.full(n, 17.0), y, sig,
                               np.ones(n, bool), np.full(2, 18.0), np.eye(2),
                               rm.rauschen(s, ww), False)[0]
 
@@ -114,3 +115,13 @@ def test_messungen_nur_bei_neuen_werten() -> None:
     idx = np.flatnonzero(~np.isnan(y))
     assert list(idx) == [0, 30, 60, 70]
     assert sig[70] == SIGMA_MELDUNG and sig[30] == SIGMA_STUFE
+
+
+def test_nachbarkopplung_zieht_zur_nachbartemperatur() -> None:
+    """Ohne Verlust nach außen, Heizen und Sonne läuft die Luft auf die Nachbartemperatur."""
+    w = rm.startwerte() | {"k_steig": 0.0, "g_sonne": 0.0, "tau_la": 1e5, "k_nb": 0.01}
+    n = 3000
+    _s, a0, a1, b = _lauf_args("L", w, n)
+    traj = rm.simuliere(a0, a1, b, 0.5, np.zeros(n), np.ones(n), np.ones(n), np.full(n, 0.0),
+                        np.zeros(n), np.full(n, 17.0), 0, np.full(1, 20.0), n - 2)
+    assert abs(traj[-1, 0] - 17.0) < 0.1

@@ -5,13 +5,16 @@ description = "Raummodell und MPC für Heizkörperthermostate in Home Assistant"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "alembic>=1.13",
     "httpx>=0.27",
     "matplotlib>=3.11.2",
     "numba>=0.68.1",
     "pandas>=3.1.2",
+    "psycopg[binary]>=3.2",
     "pyarrow>=26.0.1",
     "python-dotenv>=1.0",
     "scipy>=1.18.1",
+    "sqlalchemy>=2.0",
     "tabulate>=0.10.0",
     "tzdata>=2026.6",
 ]
@@ -23,6 +26,7 @@ heizung-mpc = "heizung_mpc.cli:main"
 dev = [
     "pytest>=8",
     "ruff>=0.6",
+    "testcontainers[postgres]>=4.8",
 ]
 
 [build-system]
@@ -34,6 +38,7 @@ packages = ["src/heizung_mpc"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["db: braucht eine Test-Datenbank (testcontainers/Docker oder TEST_DATABASE_URL)"]
 
 [tool.ruff]
 line-length = 100
