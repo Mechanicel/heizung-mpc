@@ -215,3 +215,24 @@ def gepaarter_vergleich(alt: pd.DataFrame, neu: pd.DataFrame, h: int = 60, ziehu
                            "Differenz": m, "90 % von": float(lo), "90 % bis": float(hi),
                            "nicht schlechter": bool(nicht_schlechter), "besser": bool(hi < 0)})
     return pd.DataFrame(zeilen)
+
+
+def bericht(basis: str, varianten: list[str], h: int = 60) -> Path:
+    """Vergleichsbericht der gerechneten Varianten gegen `basis` (Markdown im Walk-Forward-
+    Ordner): Kennzahlen gepoolt und je Testtag, gepaarter Vergleich nach der Regel aus PLAN.md."""
+    from .. import db
+
+    b = lade(basis)
+    z = [f"# Walk-Forward: {', '.join(varianten)} gegen {basis}", "", db.stand_zeile(), "",
+         f"Auswahl: realistisch, Horizont {h} min. Testtage: "
+         + ", ".join(sorted(b["testtag"].unique())) + ".", ""]
+    for name in [basis, *varianten]:
+        t = kennzahlen_tabelle(lade(name), h)
+        z += [f"## {name}: Kennzahlen", "",
+              t.round(3).to_markdown(index=False), ""]
+    for name in varianten:
+        z += [f"## {name} gegen {basis}: gepaarter Vergleich (Differenz der mittleren Abweichung)",
+              "", gepaarter_vergleich(b, lade(name), h).round(4).to_markdown(index=False), ""]
+    datei = ordner() / f"bericht_{_dateiname(basis)}_gegen_{_dateiname('_'.join(varianten))[:60]}.md"
+    datei.write_text(chr(10).join(z), encoding="utf-8")
+    return datei

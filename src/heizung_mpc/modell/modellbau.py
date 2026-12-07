@@ -118,7 +118,7 @@ def _w_mehrschritt(k: str, struktur: str, werte: dict, fest: tuple, tage: int | 
 def _parallel(fn, auftraege: list[tuple], kerne: int, ausgabe) -> list[dict]:
     """Aufträge in `kerne` Prozessen; in jedem Prozess teilen sich die übrigen Kerne die
     unabhängigen Filterläufe (Ableitungen, Hesse-Matrix) per Threads."""
-    n = min(kerne, len(auftraege))
+    n = min(kerne, len(auftraege), int(os.environ.get("HEIZUNG_MAX_PROZESSE", "0")) or 10**6)
     if _VERLUSTE:  # Verluste aus den Nächten (Stufe N) gelten für alle folgenden Stufen
         fn = partial(fn, verluste=_VERLUSTE)
     if n <= 1:

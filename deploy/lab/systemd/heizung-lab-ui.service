@@ -1,0 +1,20 @@
+[Unit]
+Description=Heizungs-MPC Labor: Oberfläche (Versuche, Identifizierbarkeit, Berichte)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=@BENUTZER@
+WorkingDirectory=@LAB@
+EnvironmentFile=@LAB@/.env
+ExecStart=@UV@ run --no-sync --extra ui heizung-mpc ui
+Restart=on-failure
+RestartSec=10
+# hinter Prod zurückstehen
+Nice=10
+CPUWeight=30
+IOWeight=30
+MemoryHigh=700M
+
+[Install]
+WantedBy=multi-user.target

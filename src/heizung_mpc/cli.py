@@ -144,6 +144,34 @@ def _modelle_exportieren(args) -> int:
     return 0
 
 
+def _walkforward(args) -> int:
+    """Rollierendes Testen einer Variante; mit --gegen der gepaarte Vergleich als Bericht."""
+    from .aktive_modelle import lade_rezepte
+    from .bewertung import walkforward as wf
+    from .konfig import nur_dev
+
+    nur_dev("Der Walk-Forward")
+    eng = _engine()
+    if not args.nur_bericht:
+        if args.quelle == "rezept":
+            rezepte = {k: r for k, r in lade_rezepte().items() if k in args.raum}
+        else:
+            rezepte = {k: wf.rezept_aus_modell(eng, k, args.name, (),
+                                               versuch=args.quelle == "versuch")
+                       for k in args.raum}
+        for r in rezepte.values():
+            r.name = args.name
+            r.totbereich = args.totbereich
+            if args.nachtraining_fest is not None:
+                r.nachtraining_fest = tuple(args.nachtraining_fest)
+            elif args.quelle != "rezept":
+                r.nachtraining_fest = ("fuehler_versatz", "k_nw")
+        wf.walkforward(eng, list(rezepte), rezepte, kerne=args.kerne, ausgabe=_ausgabe)
+    if args.gegen:
+        print(f"Bericht: {wf.bericht(args.gegen, [args.name])}")
+    return 0
+
+
 def _diagnose(args) -> int:
     from .bericht_identifizierbarkeit import schreibe_bericht
     from .konfig import nur_dev
@@ -306,6 +334,19 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--variante", default="Basis")
     p.add_argument("--nachtraining-fest", nargs="*", default=["fuehler_versatz", "k_nw"],
                    help="Parameter, die im Nachtraining bei der ML-Schätzung bleiben")
+    p = befehl("walkforward", _walkforward, "rollierendes Testen einer Variante (PLAN.md); "
+               "nur Entwicklung/Labor")
+    p.add_argument("--name", required=True, help="Name der Variante (Dateiname der Ergebnisse)")
+    p.add_argument("--quelle", choices=("rezept", "aktiv", "versuch"), default="rezept",
+                   help="Rezept aus config/aktive_modelle.toml, aktives Modell oder neuester "
+                        "Versuch der Datenbank")
+    p.add_argument("--raum", nargs="+", default=raeume)
+    p.add_argument("--totbereich", choices=("", "b"), default="",
+                   help="b = Totbereich je Kalibrier-Abschnitt mit Prior")
+    p.add_argument("--nachtraining-fest", nargs="*", default=None)
+    p.add_argument("--kerne", type=int, default=None)
+    p.add_argument("--gegen", default=None, help="gepaarter Vergleich gegen diese Variante")
+    p.add_argument("--nur-bericht", action="store_true")
     p = befehl("diagnose", _diagnose, "Diagnose der aktiven Modelle: Residuen, Profil-"
                "Likelihood, Informationsgehalt (kein neues Modell)")
     p.add_argument("--raum", nargs="+", default=raeume)

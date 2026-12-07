@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Rechenläufe im Labor starten und abfragen (auf dem Server, auch per ssh):
+#   heizung-lab run <commit|branch> <heizung-mpc-Befehl …>    z. B. run lab/thema fit --neu
+#   heizung-lab run <commit|branch> py <skript.py> [args]     Python-Skript aus dem Checkout
+#   heizung-lab status [name]      Zustand, Laufzeit, RAM-Spitze des letzten bzw. genannten Laufs
+#   heizung-lab logs [name] [n]    letzte n Zeilen (Standard 60)
+#   heizung-lab liste              die letzten Läufe
+#   heizung-lab daten              Daten jetzt von Prod ins Labor kopieren
+# Ein Lauf ist eine transiente systemd-Unit: Er überlebt das Ende der SSH-Sitzung und läuft
+# mit niedrigerer Priorität als alle Prod-Units. Es läuft immer nur ein Lauf gleichzeitig
+# (der Checkout wird auf genau den genannten Commit gestellt).
+set -euo pipefail
+LAB="${LAB_ORDNER:-$HOME/heizung-lab}"
+UV="$(command -v uv || echo "$HOME/.local/bin/uv")"
+PROTOKOLL="$LAB/privat/data/laeufe.tsv"
+# Grenzen (gemessen am Modellbau mit 4 Räumen, siehe deploy/README.md)
+MAX_PROZESSE="${LAB_MAX_PROZESSE:-4}"
+RAM_HOCH="${LAB_RAM_HOCH:-2000M}"
+RAM_MAX="${LAB_RAM_MAX:-2600M}"
+
+letzter() { tail -n 1 "$PROTOKOLL" 2>/dev/null | cut -f2; }
+laeuft() { systemctl list-units --no-legend --state=running 'heizung-lab-lauf-*' 2>/dev/null | awk '{print $1}' | head -n 1; }
+
+case "${1:-}" in
+  run)
+    [ $# -ge 3 ] || { echo "Aufruf: heizung-lab run <commit|branch> <befehl …>"; exit 2; }
+    aktiv="$(laeuft)"
+    [ -z "$aktiv" ] || { echo "Es läuft schon ein Lauf: $aktiv (heizung-lab status)"; exit 1; }
+    ziel="$2"; shift 2
+    cd "$LAB"
+    git fetch -q origin '+refs/heads/*:refs/remotes/origin/*'
+    commit="$(git rev-parse --verify -q "origin/$ziel^{commit}" || git rev-parse --verify -q "$ziel^{commit}")" \
+      || { echo "Commit oder Branch nicht gefunden: $ziel"; exit 1; }
+    git checkout -q --detach "$commit"
+    "$UV" sync --extra ui --no-dev --quiet
+    "$UV" run --no-sync heizung-mpc db-migrieren >/dev/null
+    if [ "$1" = "py" ]; then shift; befehl=("$UV" run --no-sync python "$@"); else befehl=("$UV" run --no-sync heizung-mpc "$@"); fi
+    name="heizung-lab-lauf-$(date +%m%d-%H%M%S)"
+    mkdir -p "$(dirname "$PROTOKOLL")"
+    printf '%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "$name" "${commit:0:10}" "$*" >> "$PROTOKOLL"
+    sudo systemd-run --quiet --unit="$name" --uid="$(id -u)" --gid="$(id -g)" \
+      --working-directory="$LAB" --property=EnvironmentFile="$LAB/.env" \
+      --setenv=HOME="$HOME" --setenv=HEIZUNG_MAX_PROZESSE="$MAX_PROZESSE" \
+      --property=Nice=19 --property=CPUWeight=10 --property=IOWeight=10 \
+      --property=IOSchedulingClass=idle --property=MemoryHigh="$RAM_HOCH" \
+      --property=MemoryMax="$RAM_MAX" --property=RuntimeMaxSec=24h --remain-after-exit \
+      "${befehl[@]}"
+    echo "gestartet: $name (Commit ${commit:0:10}) – heizung-lab status | logs"
+    ;;
+  status)
+    name="${2:-$(letzter)}"; [ -n "$name" ] || { echo "noch kein Lauf"; exit 0; }
+    grep -P "\t$name\t" "$PROTOKOLL" | awk -F'\t' '{print "Lauf:    " $2 "\nCommit:  " $3 "\nBefehl:  " $4 "\nStart:   " $1}'
+    systemctl show "$name" -p ActiveState -p SubState -p Result -p ExecMainStatus \
+      -p ExecMainExitTimestamp -p MemoryPeak -p CPUUsageNSec 2>/dev/null \
+      | awk -F= '$1=="MemoryPeak"{printf "RAM-Spitze: %.0f MB\n", $2/1048576; next}
+                 $1=="CPUUsageNSec"{printf "CPU-Zeit:   %.0f s\n", $2/1e9; next} {print $1 ": " $2}'
+    ;;
+  logs)
+    name="${2:-$(letzter)}"; n="${3:-60}"
+    sudo journalctl -u "$name" --no-pager -o cat -n "$n"
+    ;;
+  liste)
+    tail -n "${2:-15}" "$PROTOKOLL" 2>/dev/null || echo "noch kein Lauf"
+    ;;
+  daten)
+    exec "${PROD_ORDNER:-$HOME/heizung-mpc}/deploy/lab/daten_kopieren.sh"
+    ;;
+  *)
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+esac

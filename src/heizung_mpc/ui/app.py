@@ -12,6 +12,7 @@ import json
 import math
 import threading
 from datetime import date, timedelta
+from pathlib import Path
 
 import pandas as pd
 from fastapi import Form, Request
@@ -156,9 +157,36 @@ def _seiten() -> tuple[tuple[str, str], ...]:
     konfig = lade_konfig()
     seiten = tuple(s for s in SEITEN
                    if not (konfig.app_mode == "prod" and s[0] == "/identifizierbarkeit"))
+    if konfig.app_mode != "prod":
+        seiten += (("/berichte", "Berichte"),)
     if konfig.deploy_protokoll is not None:
         seiten += (("/deploy", "Deploy"),)
     return seiten
+
+
+def _berichte_seite() -> None:
+    """Berichte aus dem Datenordner (Markdown) in der Oberfläche lesen – nur Entwicklung/Labor."""
+    @ui.page("/berichte")
+    def berichte_seite() -> None:
+        _kopf("/berichte")
+        ordner = lade_konfig().data_dir / "modell"
+        dateien = sorted(ordner.rglob("*.md"), key=lambda p: p.stat().st_mtime,
+                         reverse=True) if ordner.exists() else []
+        with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-3"):
+            if not dateien:
+                ui.label("Noch keine Berichte.")
+                return
+            namen = {str(p): f"{p.relative_to(ordner)}  ·  "
+                             f"{pd.Timestamp(p.stat().st_mtime, unit='s', tz='UTC').tz_convert(TZ):%d.%m. %H:%M}"
+                     for p in dateien}
+            wahl = ui.select(namen, value=str(dateien[0]), label="Bericht").classes("w-full")
+
+            @ui.refreshable
+            def inhalt() -> None:
+                ui.markdown(Path(wahl.value).read_text(encoding="utf-8")).classes("text-sm")
+
+            wahl.on_value_change(lambda _e: inhalt.refresh())
+            inhalt()
 
 
 def _deploy_seite(konfig: Konfig) -> None:
@@ -248,6 +276,10 @@ def _seiten_einrichten(eng: Engine) -> None:
         def karten() -> None:
             daten = abfragen.uebersicht(eng)
             stand = daten["export_stand"]
+            if lade_konfig().app_mode == "prod":
+                for problem in abfragen.taeglicher_lauf(eng):
+                    ui.label(f"Täglicher Lauf: {problem}").classes(
+                        "w-full bg-red-100 text-red-800 font-semibold p-3 rounded")
             ui.label(f"Datenstand: {stand:%d.%m.%Y %H:%M} ({_alter(stand)})"
                      if stand is not None else "Noch keine Daten in der Datenbank."
                      ).classes("text-slate-600")
@@ -796,6 +828,7 @@ def starte(eng: Engine | None = None) -> None:
     _auswertungsseiten_einrichten(eng)
     if konfig.app_mode != "prod":
         _identifizierbarkeit_seite(eng)
+        _berichte_seite()
     if konfig.deploy_protokoll is not None:
         _deploy_seite(konfig)
     print(f"Oberfläche: http://{konfig.ui_host}:{konfig.ui_port} ({konfig.app_mode})",

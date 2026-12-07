@@ -1,5 +1,8 @@
-# PostgreSQL für die Prod-Instanz. Zugangsdaten aus der .env im Projektordner:
-#   docker compose --env-file ../.env -f deploy/docker-compose.yml up -d
+# PostgreSQL für den Server (Prod und Labor im selben Container, getrennte Rollen und
+# Datenbanken). Der Superuser `postgres` gehört keiner Instanz; sein Passwort steht in einer
+# eigenen Datei, die nur root liest:
+#   sudo docker compose --env-file /etc/heizung-mpc/pg.env -f deploy/docker-compose.yml up -d
+# Rollen und Datenbanken der Instanzen legt deploy/db/rolle_anlegen.sh an.
 name: heizung-mpc
 
 services:
@@ -7,9 +10,9 @@ services:
     image: postgres:17
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB fehlt in .env}
-      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER fehlt in .env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD fehlt in .env}
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PG_ADMIN_PASSWORD:?PG_ADMIN_PASSWORD fehlt (pg.env)}
+      POSTGRES_DB: postgres
       TZ: ${TZ:-Europe/Berlin}
       PGTZ: ${TZ:-Europe/Berlin}
     ports:
@@ -17,7 +20,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
       interval: 10s
       timeout: 5s
       retries: 5

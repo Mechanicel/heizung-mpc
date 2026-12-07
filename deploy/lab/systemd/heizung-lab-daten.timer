@@ -1,0 +1,9 @@
+[Unit]
+Description=Heizungs-MPC Labor: tägliche Datenkopie nach dem Prod-Lauf
+
+[Timer]
+OnCalendar=*-*-* 05:15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

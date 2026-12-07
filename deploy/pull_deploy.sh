@@ -74,10 +74,16 @@ case "$STATUS" in
     exit 0 ;;
 esac
 
-einspielen() {  # Commit
+einspielen() {  # Commit, vorheriger Commit
   git checkout --quiet --detach "$1" || return 1
   "$UV" sync --extra ui --no-dev --quiet || return 1
   "$UV" run --no-sync heizung-mpc db-migrieren || return 1
+  # geänderte systemd-Units selbst installieren (Vorlagen in deploy/systemd, deploy/lab/systemd)
+  if ! git diff --quiet "$2" "$1" -- deploy/systemd deploy/lab/systemd deploy/install.sh \
+       deploy/lab/heizung-lab 2>/dev/null; then
+    ./deploy/install.sh >/dev/null || return 1
+    UNITS_INSTALLIERT=1
+  fi
   sudo -n /usr/bin/systemctl restart heizung-ui.service || return 1
   return 0
 }
@@ -94,27 +100,29 @@ rauchtest() {
   return 1
 }
 
-AUSGABE="$(einspielen "$NEU" 2>&1)"; OK=$?
+UNITS_INSTALLIERT=0
+AUSGABE="$(einspielen "$NEU" "$ALT" 2>&1)"; OK=$?
 if [ $OK -eq 0 ] && rauchtest; then
   echo "$NEU" > "$ZUSTAND/letzter_guter"
   HINWEIS="deployt"
-  # geänderte Units werden nicht automatisch installiert (braucht root): Hinweis ins Protokoll
-  if ! git diff --quiet "$ALT" "$NEU" -- deploy/systemd deploy/install.sh 2>/dev/null; then
-    HINWEIS="deployt; Units geändert: ./deploy/install.sh von Hand ausführen"
+  if ! git diff --quiet "$ALT" "$NEU" -- deploy/systemd deploy/lab/systemd deploy/install.sh \
+       deploy/lab/heizung-lab 2>/dev/null; then
+    HINWEIS="deployt, systemd-Units neu installiert"
   fi
   protokolliere "$NEU" "ok" "$HINWEIS"
   echo "deployt: ${NEU:0:10}"
   exit 0
 fi
 
-# zurück auf den letzten funktionierenden Commit
+# zurück auf den letzten funktionierenden Commit. Ob der Rückweg gelungen ist, entscheidet
+# allein der Zustand danach: richtiger Commit ausgecheckt und der Rauchtest besteht.
 GUT="$(cat "$ZUSTAND/letzter_guter" 2>/dev/null || echo "$ALT")"
-RUECK="$(einspielen "$GUT" 2>&1)"; ROK=$?
+RUECK="$(einspielen "$GUT" "$NEU" 2>&1)"
 echo "$NEU" > "$ZUSTAND/abgelehnt"
-if [ $ROK -eq 0 ] && rauchtest; then
-  protokolliere "$NEU" "fehlgeschlagen, zurück auf ${GUT:0:10}" "$AUSGABE"
+if [ "$(git rev-parse HEAD)" = "$GUT" ] && rauchtest; then
+  protokolliere "$NEU" "fehlgeschlagen, zurück auf ${GUT:0:10} (läuft)" "$AUSGABE"
 else
-  protokolliere "$NEU" "fehlgeschlagen, Rückweg auch fehlgeschlagen" "$AUSGABE | $RUECK"
+  protokolliere "$NEU" "fehlgeschlagen, Rückweg unvollständig – Dienst prüfen" "$AUSGABE | $RUECK"
 fi
 echo "Deploy von ${NEU:0:10} fehlgeschlagen: $AUSGABE"
 exit 1

@@ -57,6 +57,38 @@ def letzte_laeufe(eng: Engine, anzahl: int = 8) -> pd.DataFrame:
     return df
 
 
+TAEGLICH = ("export", "aufbereiten", "bewerten", "nachtraining")
+TAEGLICH_MAX_ALTER_H = 26
+
+
+def taeglicher_lauf(eng: Engine, jetzt: pd.Timestamp | None = None) -> list[str]:
+    """Probleme des täglichen Laufs der Prod-Instanz (leer = alles in Ordnung): ein Schritt
+    ist zuletzt fehlgeschlagen oder der letzte erfolgreiche Abruf ist älter als 26 Stunden."""
+    jetzt = jetzt or pd.Timestamp.now(tz=TZ)
+    with eng.connect() as c:
+        zeilen = c.execute(text(
+            "SELECT DISTINCT ON (art) art, status, start, meldung FROM laeufe "
+            "WHERE art = ANY(:a) ORDER BY art, id DESC"), {"a": list(TAEGLICH)}).all()
+        letzter_ok = c.execute(text(
+            "SELECT max(start) FROM laeufe WHERE art = 'export' AND status = 'ok'")).scalar()
+    probleme = []
+    for z in zeilen:
+        start = pd.Timestamp(z.start).tz_convert(TZ)
+        if z.status == "fehler":
+            probleme.append(f"{z.art} am {start:%d.%m. %H:%M} fehlgeschlagen: "
+                            f"{(z.meldung or '')[:160]}")
+        elif z.status != "ok" and jetzt - start > pd.Timedelta(hours=6):
+            probleme.append(f"{z.art} seit {start:%d.%m. %H:%M} nicht abgeschlossen")
+    if letzter_ok is None:
+        probleme.append("noch kein erfolgreicher Abruf aus Home Assistant")
+    else:
+        alter = jetzt - pd.Timestamp(letzter_ok).tz_convert(TZ)
+        if alter > pd.Timedelta(hours=TAEGLICH_MAX_ALTER_H):
+            probleme.append(f"letzter erfolgreicher Abruf vor {alter.total_seconds() / 3600:.0f} "
+                            f"Stunden (erwartet: täglich)")
+    return probleme
+
+
 def letzter_zeitpunkt(eng: Engine) -> pd.Timestamp | None:
     """Letzte Minute mit aufbereiteten Daten (lokal)."""
     with eng.connect() as c:

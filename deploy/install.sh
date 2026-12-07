@@ -7,18 +7,32 @@ set -euo pipefail
 
 PROJEKT="$(cd "$(dirname "$0")/.." && pwd)"
 BENUTZER="$(id -un)"
-UV="$(command -v uv)"
-[ -n "$UV" ] || { echo "uv nicht gefunden"; exit 1; }
+UV="$(command -v uv || echo "$HOME/.local/bin/uv")"
+[ -x "$UV" ] || { echo "uv nicht gefunden"; exit 1; }
 
 for vorlage in "$PROJEKT"/deploy/systemd/*; do
   name="$(basename "$vorlage")"
   sed -e "s#@BENUTZER@#$BENUTZER#g" -e "s#@PROJEKT@#$PROJEKT#g" -e "s#@UV@#$UV#g" "$vorlage" \
     | sudo tee "/etc/systemd/system/$name" >/dev/null
 done
+# Labor-Units, falls das Labor eingerichtet ist (deploy/lab/einrichten.sh)
+LAB="${LAB_ORDNER:-$HOME/heizung-lab}"
+if [ -f "$LAB/.env" ]; then
+  for vorlage in "$PROJEKT"/deploy/lab/systemd/*; do
+    name="$(basename "$vorlage")"
+    sed -e "s#@BENUTZER@#$BENUTZER#g" -e "s#@PROJEKT@#$PROJEKT#g" -e "s#@LAB@#$LAB#g" \
+        -e "s#@UV@#$UV#g" "$vorlage" | sudo tee "/etc/systemd/system/$name" >/dev/null
+  done
+  sudo install -m 755 "$PROJEKT/deploy/lab/heizung-lab" /usr/local/bin/heizung-lab
+fi
 echo "$BENUTZER ALL=(root) NOPASSWD: /usr/bin/systemctl restart heizung-ui.service" \
   | sudo tee /etc/sudoers.d/heizung-deploy >/dev/null
 sudo chmod 440 /etc/sudoers.d/heizung-deploy
 sudo visudo -cf /etc/sudoers.d/heizung-deploy
 sudo systemctl daemon-reload
+# laufende Timer übernehmen geänderte Zeiten erst nach einem Neustart des Timers
+for t in heizung-taeglich.timer heizung-deploy.timer heizung-lab-daten.timer; do
+  systemctl is-enabled --quiet "$t" 2>/dev/null && sudo systemctl restart "$t"
+done
 echo "Units installiert. Aktivieren mit:"
 echo "  sudo systemctl enable --now heizung-ui.service heizung-taeglich.timer heizung-deploy.timer"

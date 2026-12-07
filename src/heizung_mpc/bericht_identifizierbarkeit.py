@@ -11,6 +11,7 @@ import itertools
 import math
 from pathlib import Path
 
+from . import db
 from .db import modelle as dbm
 from .modell import profil as pf
 from .modell.diagnose import auffaellig
@@ -159,6 +160,7 @@ def schreibe_bericht(eng, raeume: list[str], ordner: Path | None = None) -> Path
     diag = {k: d for k in raeume if (d := dbm.lade_diagnose(eng, k, "diagnose"))}
     prof = {k: d for k in raeume if (d := dbm.lade_diagnose(eng, k, "profil"))}
     z = ["# Diagnose der aktiven Modelle: Residuen, Identifizierbarkeit, Informationsgehalt", "",
+         db.stand_zeile(), "",
          ("Kein neues Modell; Grundlage sind die aktiven Endmodelle (Werte der Maximum-Likelihood-"
          "Schätzung) und das Training 28.11.–05.12. Literatur: `docs/literatur.md`."), ""]
     if diag:

@@ -1,0 +1,13 @@
+[Unit]
+Description=Heizungs-MPC Labor: Daten von Prod ins Labor kopieren (nur diese Richtung)
+After=docker.service heizung-taeglich.service
+
+[Service]
+Type=oneshot
+User=@BENUTZER@
+WorkingDirectory=@PROJEKT@
+ExecStart=@PROJEKT@/deploy/lab/daten_kopieren.sh
+TimeoutStartSec=5h
+Nice=15
+CPUWeight=15
+IOWeight=15

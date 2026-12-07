@@ -51,6 +51,16 @@ def code_version() -> str:
         return ""
 
 
+def stand_zeile() -> str:
+    """Kopfzeile für Berichte: Commit des Codes und Zeitpunkt der Erzeugung."""
+    from datetime import datetime
+
+    from ..konfig import TZ
+
+    return (f"Code-Stand: Commit `{code_version() or 'unbekannt'}` · erzeugt am "
+            f"{datetime.now(TZ):%d.%m.%Y %H:%M}")
+
+
 def _schluessel(name: str) -> int:
     """Stabiler 63-bit-Schlüssel für pg_advisory_lock aus einem Namen."""
     return zlib.crc32(("heizung-mpc:" + name).encode())

@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .. import db
 from . import vorhersagetest as vt
 
 
@@ -124,7 +125,7 @@ def bericht_vorhersage(gesamt: pd.DataFrame, raeume: list[str], prot: dict | Non
     real = gesamt[gesamt["auswahl"] == "realistisch"]
     saetze = ["Training", *sorted(s for s in alle["satz"].unique() if s.startswith("Test")),
               "alle Testtage"]
-    teile = ["# Vorhersagetest 60 min", "", vt.__doc__.split("\n\n", 1)[1].strip(), "",
+    teile = ["# Vorhersagetest 60 min", "", db.stand_zeile(), "", vt.__doc__.split("\n\n", 1)[1].strip(), "",
              ("Kriterien-Spalte: ±0,2 ≥ 80 % · Intervall trifft 90–97 % · Intervall ≤ ±0,4 K · "
               "klar besser als beide Vergleiche."), ""]
     if prot:

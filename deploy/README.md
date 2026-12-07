@@ -42,9 +42,15 @@ Alle Rechenjobs laufen mit niedriger Priorität (`Nice`, `CPUWeight`, `IOWeight`
    - `PARQUET_ARCHIV=false` (die Rohdaten liegen in der Datenbank)
    - `DEPLOY_PROTOKOLL` = Pfad des Deploy-Protokolls
    - `chmod 600 .env`
-4. **Datenbank starten:**
+4. **Datenbank starten.** Der Superuser `postgres` gehört keiner Instanz; sein Passwort
+   steht in einer Datei, die nur root liest. Danach Rolle und Datenbank der Instanz anlegen
+   (kein Superuser, Zugriff nur auf die eigene Datenbank):
    ```bash
-   docker compose --env-file .env -f deploy/docker-compose.yml up -d
+   sudo install -d -m 700 /etc/heizung-mpc
+   printf 'PG_ADMIN_PASSWORD=%s\n' "$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')" \
+     | sudo tee /etc/heizung-mpc/pg.env >/dev/null && sudo chmod 600 /etc/heizung-mpc/pg.env
+   sudo docker compose --env-file /etc/heizung-mpc/pg.env -f deploy/docker-compose.yml up -d
+   ./deploy/db/rolle_anlegen.sh .env
    ```
 5. **Programm einrichten:**
    ```bash
@@ -90,9 +96,36 @@ täglichen Rechenlaufs wird nicht deployt.
 
 Das Protokoll (`DEPLOY_PROTOKOLL`) zeigt die Oberfläche unter „Deploy“.
 
-Geänderte systemd-Units (`deploy/systemd/`) werden nicht automatisch installiert, weil das
-Root-Rechte braucht. Das Protokoll weist darauf hin; dann einmal `./deploy/install.sh`
-ausführen.
+Geänderte systemd-Units (`deploy/systemd/`, `deploy/lab/systemd/`) installiert das Deploy
+selbst (`deploy/install.sh`, braucht sudo ohne Passwort für den Benutzer).
+
+## Labor (zweite Instanz für große Läufe)
+
+Modellbau, Walk-Forward, Profil-Likelihood und Versuche laufen im Labor, nicht in Prod:
+eigener Checkout `~/heizung-lab`, eigene `.env` (`APP_MODE=dev`), eigene Datenbank und Rolle
+im selben Postgres. Die Rollen sind getrennt: Das Labor kann nicht auf die Prod-Datenbank
+zugreifen und umgekehrt. Das Labor ruft Home Assistant nicht ab; Rohdaten und bereinigte
+Daten werden täglich um 05:15 (nach dem Prod-Lauf) von Prod ins Labor kopiert – nur in diese
+Richtung.
+
+```bash
+./deploy/lab/einrichten.sh           # einmalig (wiederholbar)
+heizung-lab daten                    # Daten jetzt kopieren
+heizung-lab run lab/thema fit --neu  # Lauf auf einem Commit/Branch starten
+heizung-lab status                   # Zustand, Laufzeit, RAM-Spitze
+heizung-lab logs                     # Ausgabe des Laufs
+```
+
+- Ein Lauf ist eine transiente systemd-Unit (überlebt das Ende der SSH-Sitzung) mit
+  niedrigerer Priorität als alle Prod-Units (`Nice=19`, `CPUWeight=10`, `IOWeight=10`).
+- Es läuft immer nur ein Lauf; der Checkout steht dabei auf genau dem genannten Commit.
+  Jeder Bericht nennt den Commit.
+- Grenzen: höchstens `LAB_MAX_PROZESSE` parallele Prozesse (Standard 4), RAM gedrosselt ab
+  `LAB_RAM_HOCH` und begrenzt auf `LAB_RAM_MAX`.
+- Code-Weg: Entwicklung lokal, Push auf einen Branch `lab/<thema>` (öffentlich, die CI läuft
+  mit), Rechnen im Labor auf diesem Commit. Prod deployt nur von `main`.
+- Berichte liegen unter `~/heizung-lab/privat/data/` und sind in der Lab-Oberfläche unter
+  „Berichte“ lesbar (Port 8081, eigenes Login).
 
 ## Aktive Modelle
 
