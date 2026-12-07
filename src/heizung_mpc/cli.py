@@ -363,7 +363,7 @@ def _parser() -> argparse.ArgumentParser:
     p = befehl("rezept-pruefung", _rezept_pruefung, "neues Rezept aus dem Modellbau prüfen: "
                "Hausheizprofil (Profil-Likelihood, Gegenprobe), Walk-Forward; nur Labor")
     p.add_argument("--schritte", nargs="+", default=["gegenprobe", "walkforward", "profil"],
-                   choices=("gegenprobe", "walkforward", "profil", "bericht"))
+                   choices=("gegenprobe", "walkforward", "profil", "nachwaerme", "bericht"))
     p.add_argument("--nur", nargs="*", default=None, help="nur diese Varianten im Walk-Forward")
     p.add_argument("--kerne", type=int, default=4)
     p = befehl("diagnose", _diagnose, "Diagnose der aktiven Modelle: Residuen, Profil-"

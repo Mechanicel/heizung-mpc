@@ -7,6 +7,7 @@ Schritte (einzeln aufrufbar, Ergebnisse unter <daten>/modell/rezept/):
                Hausheizprofil getauscht), „WZ Wandverlust“ (dazu WZ mit Wandverlust),
                „Lab-Rezept“ (Strukturen und Profil des Modellbaus)
   profil       Profil-Likelihood der vier Zeiten des Hausheizprofils
+  nachwaerme   Nachwärme-Prüffälle aus der privaten Konfiguration (Training ohne den Falltag)
   bericht      Berichte neu schreiben
 
 Es wird nichts aktiviert und `config/aktive_modelle.toml` nicht verändert.
@@ -498,6 +499,15 @@ def lauf(eng, schritte: list[str], kerne: int = 4, ausgabe=print,
         elif s == "profil":
             profil(eng, kerne, ausgabe)
             ausgabe(f"Bericht: {bericht_hausprofil(eng)}")
+        elif s == "nachwaerme":
+            from .bewertung import nachwaerme as nw
+
+            v = varianten(eng)
+            erg = nw.rechne({n: v[n] for n in (nur or [V_BASIS, V_PROFIL, V_LAB])}, kerne,
+                            ausgabe)
+            if erg:
+                (ordner() / "nachwaerme.json").write_text(json.dumps(erg), encoding="utf-8")
+                ausgabe(f"Bericht: {nw.bericht(erg, ordner(), db.stand_zeile())}")
         elif s == "bericht":
             ausgabe(f"Bericht: {bericht_hausprofil(eng)}")
             ausgabe(f"Bericht: {bericht_walkforward()}")
