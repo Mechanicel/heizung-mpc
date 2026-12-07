@@ -36,7 +36,6 @@ from scipy.stats import chi2
 from . import db
 from .bewertung import vorhersagetest as vt
 from .bewertung import walkforward as wf
-from .bewertung.walkforward import BEGINN, Rezept, trainiere_rezept
 from .entitaeten import OHNE_STEIGLEITUNG, RAEUME, RAUMNAMEN
 from .modell import diagnose as dg
 from .modell import map_schaetzung as ms
@@ -44,6 +43,7 @@ from .modell import prior
 from .modell import raummodell as rm
 from .modell.parallel import verteile
 from .modell.raumdaten import TRAIN, lade_raumdaten
+from .modell.rezept import BEGINN, GEMEINSAM, Rezept, trainiere_rezept
 from .modell.schaetzung import SIGNIFIKANZ, Modell, schaetze
 
 V_WAHL = "Strukturwahl"
@@ -119,7 +119,7 @@ def rezept_von(m: dict, werte: dict, profil: dict, skala: float | None, name: st
     start = {n: float(v) for n, v in (werte | fest).items() if isinstance(v, (int, float))}
     start["prior_skala_verlust"] = float(skala or 0.0)
     return Rezept(name, struktur_name(m), zusatz_von(m), start, ("fuehler_versatz", "k_nw"), 0,
-                  prior=True, fest=tuple(n for n in fest if n not in wf.GEMEINSAM),
+                  prior=True, fest=tuple(n for n in fest if n not in GEMEINSAM),
                   grenzen=grenzen)
 
 
@@ -450,13 +450,10 @@ def waehle(eng, kerne: int = 4, ausgabe=print, raeume: list[str] | None = None) 
                           "runden": res[k]["runden"]} for k in raeume}}
     (ordner() / "wahl.json").write_text(json.dumps(erg), encoding="utf-8")
     ausgabe("Gemeinsame Stufen …")
-    vorher = rm.setze_weite_grenzen(True)
-    try:
+    with rm.weite_grenzen():
         erg["gemeinsam"] = gemeinsame_stufen(
             raeume, {k: res[k]["modell"] for k in raeume}, {k: res[k]["fit"] for k in raeume},
             profil, skala, tage, kerne, ausgabe)
-    finally:
-        rm.setze_weite_grenzen(vorher)
     (ordner() / "wahl.json").write_text(json.dumps(erg), encoding="utf-8")
     return erg
 

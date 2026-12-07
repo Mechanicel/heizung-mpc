@@ -109,9 +109,9 @@ def _nachtraining(eng, kerne: int | None, ausgabe) -> dict:
 
 def _nachtraining_auswerten(roh: dict) -> dict:
     """Parameter, Kalibrierung und log L der ML-Werte je Raum (nach der Zeitmessung)."""
-    from .bewertung.walkforward import BEGINN
     from .modell import raummodell as rm
     from .modell.raumdaten import VORLAUF, lade_raumdaten
+    from .modell.rezept import BEGINN
     from .modell.schaetzung import Modell
 
     erg = {}

@@ -22,7 +22,6 @@ import numpy as np
 from . import db
 from .aktive_modelle import lade_rezepte
 from .bewertung import walkforward as wf
-from .bewertung.walkforward import GEMEINSAM, Rezept
 from .entitaeten import RAEUME, RAUMNAMEN
 from .modell import map_schaetzung as ms
 from .modell import prior
@@ -30,6 +29,7 @@ from .modell import raummodell as rm
 from .modell.modellbau import _w_schaetze
 from .modell.parallel import verteile
 from .modell.raumdaten import SIGMA_MELDUNG, SIGMA_STUFE, TRAIN, lade_raumdaten
+from .modell.rezept import GEMEINSAM, Rezept
 from .modell.schaetzung import FitErgebnis
 
 V_MAP, V_MAP13 = "MAP", "MAP n=1,3"
@@ -110,13 +110,10 @@ def lhs(kerne: int = 4, ausgabe=print, n: int = 20) -> dict:
     m = erg[V_MAP]
     raeume = list(m["fits"])
     fest = {k: erg["gem_profil"] | ms.gem_fuer(k, m["gemeinsam"]) for k in raeume}
-    vorher = rm.setze_weite_grenzen(True)
-    try:
+    with rm.weite_grenzen():
         starts = ms.lhs_starts(raeume, erg["strukturen"], {k: m["fits"][k]["werte"] for k in raeume},
                                {k: tuple(v) for k, v in erg["zusatz"].items()}, fest, TRAIN,
                                m["skala"], n=n, kerne=kerne, ausgabe=ausgabe)
-    finally:
-        rm.setze_weite_grenzen(vorher)
     aus = {k: ms.lhs_streuung(starts[k]) | {
         "ziel_map": m["fits"][k]["ll"] + m["log_prior"][k]} for k in raeume}
     (ordner() / "lhs.json").write_text(json.dumps(aus), encoding="utf-8")

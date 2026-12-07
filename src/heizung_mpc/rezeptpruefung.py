@@ -25,13 +25,13 @@ import pandas as pd
 from . import db
 from .aktive_modelle import lade_rezepte
 from .bewertung import walkforward as wf
-from .bewertung.walkforward import BEGINN, GEMEINSAM, Rezept, trainiere_rezept
 from .db import modelle as dbm
 from .entitaeten import RAEUME, RAUMNAMEN
 from .modell import hausprofil as hp
 from .modell import raummodell as rm
 from .modell.parallel import verteile
 from .modell.raumdaten import TRAIN, lade_raumdaten
+from .modell.rezept import BEGINN, GEMEINSAM, Rezept, trainiere_rezept
 from .modell.schaetzung import FitErgebnis, Modell
 
 V_BASIS, V_PROFIL, V_WAND, V_LAB = "Basis", "Profil neu", "WZ Wandverlust", "Lab-Rezept"

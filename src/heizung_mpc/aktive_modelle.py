@@ -18,12 +18,12 @@ from pathlib import Path
 import pandas as pd
 
 from . import db
-from .bewertung.walkforward import BEGINN, GEMEINSAM, Rezept, trainiere_rezept
 from .db import modelle as dbm
 from .entitaeten import RAEUME
 from .konfig import REPO_KONFIG, TZ
 from .modell.modellbau import kalibrier_text
 from .modell.raumdaten import lade_raumdaten, zwischenspeicher
+from .modell.rezept import BEGINN, GEMEINSAM, Rezept, trainiere_rezept
 
 DATEI = REPO_KONFIG / "aktive_modelle.toml"
 

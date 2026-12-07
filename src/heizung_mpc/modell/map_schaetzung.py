@@ -110,10 +110,7 @@ def map_alle(raeume: list[str], strukturen: dict[str, str], start: dict[str, dic
     Verlust-Priors; ohne Angabe wird er aus den Räumen nachgeführt.
     Rückgabe: Fits je Raum (mit Unsicherheiten), gemeinsame Werte, Maßstab, log Prior und
     Priors je Raum. `grenzen`: einzelne weite Grenzen ersetzen (z. B. Rauschgrenzen)."""
-    vorher = rm.setze_weite_grenzen(True)
-    eigene = rm.eigene_grenzen(grenzen)
-    eigene.__enter__()
-    try:
+    with rm.weite_grenzen(grenzen):
         geb = prior.gebaeude()
         gemeinsam = gemeinsam_standard(raeume) if gemeinsam is None else gemeinsam
         gemeinsam = {n: r for n, r in gemeinsam.items() if r}
@@ -158,9 +155,6 @@ def map_alle(raeume: list[str], strukturen: dict[str, str], start: dict[str, dic
                 "log_prior_gemeinsam": -prior.strafe_gemeinsam(gem),
                 "ziel": (sum(res[k]["fit"]["ll"] + res[k]["log_prior"] for k in raeume)
                          - prior.strafe_gemeinsam(gem))}
-    finally:
-        eigene.__exit__()
-        rm.setze_weite_grenzen(vorher)
 
 
 # ---------------------------------------------------------------- mehrere Startpunkte

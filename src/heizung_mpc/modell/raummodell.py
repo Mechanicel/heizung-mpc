@@ -28,6 +28,8 @@ interpoliert (Fehler < 1e-7, glatt in den Parametern).
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import numpy as np
@@ -190,6 +192,18 @@ class eigene_grenzen:
 
     def __exit__(self, *args) -> None:
         GRENZEN_WEIT.update(self.alt)
+
+
+@contextmanager
+def weite_grenzen(eigene: dict | None = None) -> Iterator[None]:
+    """Für die Dauer des Blocks mit den weiten Grenzen rechnen, auf Wunsch mit einzelnen
+    eigenen (Name → [lo, hi]). Danach gilt wieder der Zustand von vorher."""
+    vorher = setze_weite_grenzen(True)
+    try:
+        with eigene_grenzen(eigene):
+            yield
+    finally:
+        setze_weite_grenzen(vorher)
 
 
 def grenzen(name: str) -> tuple[float, float]:

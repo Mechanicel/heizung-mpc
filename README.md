@@ -84,11 +84,14 @@ src/heizung_mpc/
                       numba-Kern (beliebig viele Zustände, nichtlinearer Heizkörper)
     kern.py           dieselbe Rechnung mit fester Zustandszahl (1–3): der schnelle Kern
                       für das lineare Modell, Bit für Bit gleich (tests/test_kern.py)
-    parallel.py       Threads und Rechenprozesse; `rechenpool` behält die Prozesse
-                      über die Stufen eines Laufs
+    parallel.py       Threads und Rechenprozesse; `verteile` rechnet Aufträge in
+                      mehreren Prozessen, `rechenpool` behält die Prozesse über die
+                      Stufen eines Laufs
     raumdaten.py      Eingänge/Messungen eines Raums, Trainings- und Testzeiträume
     schaetzung.py     Modell, Maximum-Likelihood-Fit, LR-Test, Vorwärtsauswahl
     mehrschritt.py    Endabstimmung auf die 30/60-min-Vorhersage, Kalibrierung der Intervalle
+    rezept.py         Rezept eines Raummodells (Struktur, Startwerte, was fest bleibt) und
+                      sein Training; gemeinsam für Nachtraining, Walk-Forward und Labor
     modellbau.py      Stufen A–E für alle Räume (parallel), Endmodelle
     nacht.py          Verluste aus den Nächten (Versuch, standardmäßig aus)
     diagnose.py       Residuen mit simulierter Referenz, Informationsgehalt
@@ -102,7 +105,7 @@ src/heizung_mpc/
   bewertung/        Vorhersagetest
     vorhersagetest.py Modell gegen „bleibt wie jetzt“ und Blueprint, Kennzahlen
     bewerten.py       Test aller Räume → Datenbank, Bericht, Plots
-    walkforward.py    rollierendes Testen, Rezepte, gepaarter Vergleich (Regel in PLAN.md)
+    walkforward.py    rollierendes Testen, gepaarter Vergleich (Regel in PLAN.md)
     nachwaerme.py     Nachwärme-Prüffälle (Vorhersage ab Pulsbeginn und Pulsende)
     bericht.py        Markdown-Bericht zu Modellbau und Vorhersagetest
   ui/               Oberfläche (NiceGUI + Plotly, optionales Extra „ui“)

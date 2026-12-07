@@ -4,8 +4,8 @@ import pytest
 
 from heizung_mpc import aktive_modelle as am
 from heizung_mpc import konfig
-from heizung_mpc.bewertung.walkforward import Rezept
 from heizung_mpc.modell import raummodell as rm
+from heizung_mpc.modell.rezept import Rezept
 
 
 def test_rezepte_schreiben_und_lesen(tmp_path) -> None:

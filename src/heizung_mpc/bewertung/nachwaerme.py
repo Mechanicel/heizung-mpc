@@ -29,8 +29,8 @@ from ..modell import raummodell as rm
 from ..modell.mehrschritt import faktoren
 from ..modell.parallel import verteile
 from ..modell.raumdaten import VAR_STUFE, RaumDaten, lade_raumdaten
+from ..modell.rezept import BEGINN, Rezept, trainiere_rezept
 from ..modell.schaetzung import Modell
-from .walkforward import BEGINN, Rezept, trainiere_rezept
 
 FENSTER_MIN = 180  # so lange nach dem Pulsende wird verglichen (oder bis zum nächsten Heizen)
 SCHRITT = 5
