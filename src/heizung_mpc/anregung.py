@@ -167,7 +167,8 @@ def wahre_werte(k: str) -> dict[str, float]:
     abgeleiteten Größen; der Totbereich ist dort 0, wenn er nicht zum Modell gehört."""
     fin = dbm.lade_final(db.engine(), k)
     w = modell_aus_final(fin, ml=True).werte
-    return {"u0": 0.0} | {n: float(v) for n, v in w.items() if isinstance(v, (int, float))}         | abgeleitet(fin["struktur"], w)
+    zahlen = {n: float(v) for n, v in w.items() if isinstance(v, (int, float))}
+    return {"u0": 0.0} | zahlen | abgeleitet(fin["struktur"], w)
 
 
 def bericht() -> Path:
