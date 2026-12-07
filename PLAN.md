@@ -48,6 +48,14 @@ Jeder Schritt endet mit einem Ergebnis, das der Nutzer ansehen kann. Nach jedem 
 - **Ergebnis:** Vergleichstabelle und klare Empfehlung: MPC lohnt sich oder nicht. Der Nutzer entscheidet.
 - **Stand 06.12.:** Vorhersagetest für 30 und 60 min umgesetzt (`bewertung/`), zwei Auswahlen („bekannte Eingänge“, „realistisch“), getrennt nach Situation (ruhig, Puls, morgens, nach Lüften); jeder Tag nach dem Training kommt automatisch als Testtag dazu (`heizung-mpc bewerten`). Ergebnisse in `vorhersagen`/`bewertungen` und im Bericht unter `privat/data/modell/`.
 
+### Rollierendes Testen (Walk-Forward) und Aktivierungsregel – festgelegt am 08.12., vor dem Rechnen
+Annahmekriterium für jede Modelländerung. Die Regel wird nicht nach dem Rechnen angepasst.
+- **Ablauf:** Für jeden Testtag d ab 04.12. wird mit allen bereinigten Tagen vor d trainiert (Beginn 28.11.) und auf d bewertet. Die Strukturauswahl (Stufen A bis D) bleibt die des jeweiligen Modells; je Testtag neu geschätzt werden die Parameter (ML und Nachtraining) und die Kalibrierung der Intervalle. Die Ausschlüsse (Ventil undicht, Kalibrier-Fenster, Kochen, Lüften) gelten auch an den Testtagen.
+- **Kennzahlen** je Testtag und gepoolt, Auswahl „realistisch“, Horizont 60 min, getrennt nach „ruhig“ und „mit Änderung“: Quote ±0,2 K, Quote ±1 Stufe (Vorhersage auf das 0,2-K-Raster gerundet höchstens eine Stufe daneben), mittlere Abweichung, Intervall-Treffer und -Breite, Vorsprung vor „bleibt wie jetzt“. Zu jeder Zahl stehen die Auswahl und die Zahl der Startpunkte.
+- **Trainingslänge:** Je Testtag wird die Zahl der Trainingstage angegeben. Testtage mit weniger als 7 Trainingstagen sind als „kurzes Training“ gekennzeichnet (Arroyo et al. 2020: 5 Tage reichten dort nicht, eine Woche schon); sie zählen im gepoolten Ergebnis mit, werden aber zusätzlich getrennt ausgewiesen.
+- **Aktivierungsregel:** Gepaarter Vergleich alt gegen neu auf denselben Startpunkten aller Testtage. Kennzahl ist die Differenz der mittleren Abweichung (neu − alt) in „mit Änderung“ und in „ruhig“, je Raum. Unsicherheit per Block-Bootstrap über Halbtage (2000 Ziehungen, 90-%-Intervall). Ein neues Modell gilt als „nicht schlechter“, wenn in beiden Situationen (a) die mittlere Differenz ≤ 0 ist oder das 90-%-Intervall die 0 einschließt und (b) die obere Grenze des 90-%-Intervalls höchstens +0,02 K beträgt. Es gilt als „besser“, wenn zusätzlich in „mit Änderung“ das ganze 90-%-Intervall unter 0 liegt.
+- **Aktiviert wird nur nach dem OK des Nutzers**, auch wenn die Regel erfüllt ist. Die frühere Regel (ein Testtag, feste Schwellen) entfällt.
+
 ## 5. Oberfläche
 - Vorschlag: NiceGUI (läuft auf FastAPI, Live-Kurven möglich, dieselbe App kann später als Dienst laufen). Alternativen kurz abwägen und dem Nutzer vorschlagen.
 - Ansichten: Daten je Raum und Tag, Modellparameter, Vorhersage-Test, Vergleich mit dem heutigen Modell; später Live-Zustand und geplante Pulse.
