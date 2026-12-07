@@ -46,6 +46,11 @@ class Modell:
     def kern(self):
         return rm.matrizen(self.struktur, self.werte)
 
+    @property
+    def hk_exp(self) -> float:
+        """Exponent der Wärmeabgabe des Heizkörpers (1 = linear; fester Wert, nicht geschätzt)."""
+        return float(self.werte.get("hk_exp", 1.0))
+
     def a_verlauf(self, d: RaumDaten) -> np.ndarray:
         return rm.hausheizung(d.minute_tag, self.werte)
 
@@ -75,7 +80,7 @@ class Modell:
         erg = rm.kalman_lauf(a0, a1, b, s.luft, self.werte["gamma"], self.u(d), a_arr,
                              self.a_steig(d, a_arr), d.t_aussen, d.sonne, d.nachbarn(),
                              self.y(d), d.sigma, maske, x0, rm.anfangs_kovarianz(s),
-                             rm.rauschen(s, self.werte), speichern)
+                             rm.rauschen(s, self.werte), speichern, self.hk_exp)
         return erg, a_arr
 
     def log_likelihood(self, d: RaumDaten, maske: np.ndarray) -> float:
@@ -125,7 +130,8 @@ class Modell:
             return rm.vorhersagen_mehrere(a0, a1, b, s.luft, self.werte["gamma"], u, a_arr,
                                           a_st, d.t_aussen, d.sonne, nb, starts[sel], xs, ps,
                                           q, horizonte, mit_varianz,
-                                          v_eigen[sel] if len(v_eigen) else v_eigen)
+                                          v_eigen[sel] if len(v_eigen) else v_eigen,
+                                          self.hk_exp)
 
         n = parallel.THREADS
         if n <= 1 or len(starts) < 2 * n:

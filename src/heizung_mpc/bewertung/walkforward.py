@@ -47,6 +47,14 @@ class Rezept:
     # Totbereich je Kalibrier-Abschnitt: "" = wie im Rezept (ein Wert je Raum oder keiner),
     # "b" = Raumwert + Abweichung je Abschnitt mit Normal-Prior (Teil-Pooling)
     totbereich: str = ""
+    # Schätzung mit Priors und weiten Grenzen (MAP, siehe modell/prior.py); der gemeinsame
+    # Maßstab des Verlust-Priors steht als `prior_skala_verlust` in den Startwerten
+    prior: bool = False
+    # weitere gemeinsame Größen, die wie das Hausheizprofil fest aus den Startwerten kommen
+    # (z. B. gemeinsamer Sonnenfaktor, gemeinsame Steigleitung)
+    fest: tuple[str, ...] = ()
+    # Nachtraining auf die Mehrschritt-Vorhersage: Horizonte in Minuten; leer = keines
+    nachtraining: tuple[int, ...] = (30, 60)
 
 
 def rezept_aus_modell(eng, raum: str, name: str, nachtraining_fest: tuple[str, ...],
@@ -78,7 +86,9 @@ def trainiere_rezept(d, r: Rezept, train: tuple[pd.Timestamp, pd.Timestamp]
     """Parameter eines Rezepts auf `train` schätzen: Maximum-Likelihood (gemeinsame Parameter
     der Hausheizung fest), dann Nachtraining auf die 30/60-min-Vorhersage, dann Kalibrierung
     der Intervalle. Rückgabe: (Endwerte, ML-Werte, Kalibrierfaktoren)."""
-    gem = {n: r.start[n] for n in GEMEINSAM if n in r.start}
+    if r.prior:
+        return _trainiere_map(d, r, train)
+    gem = {n: r.start[n] for n in (*GEMEINSAM, *r.fest) if n in r.start}
     still = lambda s: None
     start, zusatz, fest_nach, strafe = dict(r.start), tuple(r.zusatz), r.nachtraining_fest, None
     if r.totbereich and d.abschnitt is not None:
@@ -91,10 +101,41 @@ def trainiere_rezept(d, r: Rezept, train: tuple[pd.Timestamp, pd.Timestamp]
         strafe = rm.prior_totbereich
     fit = schaetze(d, r.struktur, start=start, fest=gem, hesse=False, powell=False,
                    train=train, zusatz=zusatz, ausgabe=still, strafe=strafe)
-    werte, _ = mehrschritt_fit(d, r.struktur, fit.werte, (*gem, *fest_nach), train,
-                               zusatz, ausgabe=still)
+    werte = fit.werte
+    if r.nachtraining:
+        werte, _ = mehrschritt_fit(d, r.struktur, fit.werte, (*gem, *fest_nach), train,
+                                   zusatz, ausgabe=still, horizonte=np.array(r.nachtraining))
     c = kalibriere(Modell(rm.STRUKTUREN[r.struktur], werte), d, train)
     return werte, fit.werte, c
+
+
+def _trainiere_map(d, r: Rezept, train: tuple[pd.Timestamp, pd.Timestamp]
+                   ) -> tuple[dict[str, float], dict[str, float], dict]:
+    """Wie `trainiere_rezept`, aber mit Priors und weiten Grenzen (MAP). Die Priors gelten
+    auch im Nachtraining (dort als Zusatz zur Fehlerquadratsumme)."""
+    from ..modell import prior
+
+    rm.setze_weite_grenzen(True)
+    try:
+        geb = prior.gebaeude().get(d.kuerzel)
+        fest = {n: r.start[n] for n in (*GEMEINSAM, *r.fest) if n in r.start}
+        fest |= prior.raum_fest_aus_gebaeude(geb)
+        zusatz = tuple(r.zusatz)
+        st = prior.strafe(r.struktur, [p for p in prior.priors_raum(
+            r.struktur, geb, r.start.get("prior_skala_verlust"), zusatz)
+            if p.groesse not in fest])
+        still = lambda s: None
+        fit = schaetze(d, r.struktur, start=dict(r.start) | fest, fest=fest, hesse=False,
+                       powell=False, train=train, zusatz=zusatz, ausgabe=still, strafe=st)
+        werte = fit.werte
+        if r.nachtraining:
+            werte, _ = mehrschritt_fit(d, r.struktur, fit.werte, (*fest, *r.nachtraining_fest),
+                                       train, zusatz, ausgabe=still,
+                                       horizonte=np.array(r.nachtraining), strafe=st)
+        c = kalibriere(Modell(rm.STRUKTUREN[r.struktur], werte), d, train)
+        return werte, fit.werte, c
+    finally:
+        rm.setze_weite_grenzen(False)
 
 
 def _w_tag(k: str, rezept: dict, tag_iso: str, verluste: dict | None = None) -> dict:

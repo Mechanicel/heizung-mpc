@@ -75,26 +75,40 @@ def situationen(d: RaumDaten, starts: np.ndarray) -> pd.DataFrame:
 
 def mehrschritt_fit(d: RaumDaten, struktur: str, werte: dict[str, float], fest: tuple[str, ...],
                     train: Zeitraum, zusatz: tuple[str, ...] = (),
-                    ausgabe=print) -> tuple[dict[str, float], dict[str, float]]:
+                    ausgabe=print, horizonte: np.ndarray | None = None,
+                    strafe=None) -> tuple[dict[str, float], dict[str, float]]:
+    """Parameter auf die Mehrschritt-Vorhersage nachstellen (Summe der quadrierten Fehler
+    über `horizonte`, Standard 30/60 min). Mit `strafe` (−log Prior) wird
+    SSE + 2·s²·strafe minimiert; s² = mittlerer quadrierter Fehler am Start. Das entspricht
+    einer Normalverteilung der Fehler mit fester Streuung plus Prior (MAP)."""
+    horizonte = HORIZONTE if horizonte is None else np.asarray(horizonte)
+    hmax = int(horizonte.max())
     s = rm.STRUKTUREN[struktur]
     festwerte = raum_fest(d.kuerzel)  # z. B. keine Steigleitung in SZ und KU
     werte = werte | festwerte
     fest = (*fest, *festwerte)
     dd = d.ausschnitt(train[0] - VORLAUF, train[1])
-    st = startpunkte(dd, *train, schritt=15)
-    ziel = np.column_stack([dd.fuehler[st + h] for h in HORIZONTE])
+    st = startpunkte(dd, *train, schritt=15, hmax=hmax)
+    ziel = np.column_stack([dd.fuehler[st + h] for h in horizonte])
     par = Parametrisierung(werte, [n for n in (*s.parameter, *zusatz) if n not in fest])
+    gewicht = [0.0]  # 2·s² für den Prior, nach der ersten Auswertung gesetzt
+
+    def sse(z: np.ndarray) -> float:
+        mu, _ = Modell(s, par.werte_aus(z)).vorhersage(dd, st, False, horizonte)
+        return float(np.nansum((mu - ziel) ** 2))
 
     def verlust(z: np.ndarray) -> float:
-        mu, _ = Modell(s, par.werte_aus(z)).vorhersage(dd, st, False)
-        v = float(np.nansum((mu - ziel) ** 2))
+        v = sse(z)
+        if strafe is not None:
+            v += gewicht[0] * strafe(par.werte_aus(z))
         return v if np.isfinite(v) else 1e12
 
     z = par.z0()
     grenzen = par.grenzen
     t0 = time.perf_counter()
-    f0 = verlust(z)
-    f = f0
+    f0 = sse(z)
+    gewicht[0] = 2.0 * f0 / max(int(np.isfinite(ziel).sum()), 1)
+    f = verlust(z)
     def verlust_und_gradient(zz: np.ndarray) -> tuple[float, np.ndarray]:
         v0 = verlust(zz)
         return v0, vorwaerts_gradient(verlust, zz, v0, grenzen)
@@ -110,9 +124,11 @@ def mehrschritt_fit(d: RaumDaten, struktur: str, werte: dict[str, float], fest: 
                 z, f = z_neu, f_neu
             break
         z, f = z_neu, f_neu
-    info = {"rms_vorher": float(np.sqrt(f0 / (2 * len(st)))),
-            "rms_nachher": float(np.sqrt(f / (2 * len(st)))), "starts": len(st)}
-    ausgabe(f"  {d.kuerzel} {struktur}: RMS der 30/60-min-Vorhersage im Training "
+    nz = max(int(np.isfinite(ziel).sum()), 1)
+    info = {"rms_vorher": float(np.sqrt(f0 / nz)), "rms_nachher": float(np.sqrt(sse(z) / nz)),
+            "starts": len(st)}
+    ausgabe(f"  {d.kuerzel} {struktur}: RMS der {'/'.join(str(int(h)) for h in horizonte)}"
+            "-min-Vorhersage im Training "
             f"{info['rms_vorher']:.3f} → {info['rms_nachher']:.3f} K ({len(st)} Starts, "
             f"{time.perf_counter() - t0:.0f} s)")
     return par.werte_aus(z), info

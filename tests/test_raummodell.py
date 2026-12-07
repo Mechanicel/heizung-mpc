@@ -200,3 +200,37 @@ def test_vorhersage_mit_angenommener_ventil_zukunft() -> None:
     # Start 49 (letzte Pulsminute): „zu“ = tatsächlich bis Minute 100, „halten“ heizt weiter
     np.testing.assert_allclose(zu[1, 0], echt[1, 0], rtol=0, atol=1e-10)
     assert halten[1, 0] > echt[1, 0] + 0.05
+
+
+def test_heizkoerper_exponent_aendert_nur_die_nachwaerme() -> None:
+    """n = 1 rechnet wie bisher; mit n = 1,3 kühlt ein heißer Heizkörper schneller, ein lauer
+    langsamer ab. Im Gleichgewicht ohne Heizen ändert sich nichts."""
+    from heizung_mpc.modell.raumdaten import RaumDaten
+    from heizung_mpc.modell.schaetzung import Modell
+
+    idx = pd.date_range("2030-01-01 10:00", periods=500, freq="min", tz="Europe/Berlin")
+    n = len(idx)
+    u = np.zeros(n)
+    u[100:130] = 0.8
+    y = np.full(n, np.nan)
+    y[:100:20] = 18.0
+    d = RaumDaten("WZ", idx, u, np.full(n, 2.0), np.zeros(n),
+                  (idx.hour * 60 + idx.minute).to_numpy(float), y, np.full(n, 0.07),
+                  np.ones(n, bool), np.full(n, 18.0), pd.DataFrame(index=idx), np.zeros(n),
+                  np.full(n, 18.0))
+    w = rm.startwerte() | {"tau_hk": 30.0, "r_h": 0.1}
+    s = rm.STRUKTUREN["LHW"]
+    h = np.arange(10, 381, 10)
+    lin, _ = Modell(s, w).vorhersage(d, np.array([95]), False, h)
+    eins, _ = Modell(s, w | {"hk_exp": 1.0}).vorhersage(d, np.array([95]), False, h)
+    nl, _ = Modell(s, w | {"hk_exp": 1.3}).vorhersage(d, np.array([95]), False, h)
+    np.testing.assert_array_equal(lin, eins)
+    assert np.abs(nl - lin).max() > 0.02  # die Nachwärme verläuft anders
+    assert np.isfinite(nl).all()
+    # vor dem Puls (Start 20, Heizkörper kalt): praktisch gleich
+    lin0, _ = Modell(s, w).vorhersage(d, np.array([20]), False, np.array([30, 60]))
+    nl0, _ = Modell(s, w | {"hk_exp": 1.3}).vorhersage(d, np.array([20]), False, np.array([30, 60]))
+    np.testing.assert_allclose(nl0, lin0, atol=0.02)
+    # Likelihood bleibt endlich und unterscheidet sich
+    maske = np.ones(n, bool)
+    assert np.isfinite(Modell(s, w | {"hk_exp": 1.3}).log_likelihood(d, maske))

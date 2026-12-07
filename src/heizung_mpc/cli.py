@@ -185,6 +185,17 @@ def _rezept_pruefung(args) -> int:
     return 0
 
 
+def _map_pruefung(args) -> int:
+    """Schritt 1 des Literatur-Plans: MAP mit Gebäude-Priors; nur Labor."""
+    from . import mappruefung
+    from .konfig import nur_dev
+
+    nur_dev("Die MAP-Prüfung")
+    mappruefung.lauf(_engine(), args.schritte, profil=args.profil, kerne=args.kerne,
+                     ausgabe=_ausgabe)
+    return 0
+
+
 def _diagnose(args) -> int:
     from .bericht_identifizierbarkeit import schreibe_bericht
     from .konfig import nur_dev
@@ -365,6 +376,13 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--schritte", nargs="+", default=["gegenprobe", "walkforward", "profil"],
                    choices=("gegenprobe", "walkforward", "profil", "nachwaerme", "bericht"))
     p.add_argument("--nur", nargs="*", default=None, help="nur diese Varianten im Walk-Forward")
+    p.add_argument("--kerne", type=int, default=4)
+    p = befehl("map-pruefung", _map_pruefung, "MAP mit Gebäude-Priors statt harter Grenzen, "
+               "mehrere Startpunkte, Walk-Forward; nur Labor")
+    p.add_argument("--schritte", nargs="+", default=["map", "lhs", "walkforward"],
+                   choices=("map", "lhs", "walkforward", "bericht"))
+    p.add_argument("--profil", choices=("basis", "neu"), default="neu",
+                   help="Hausheizprofil: aus dem Rezept im Repo oder aus dem letzten Modellbau")
     p.add_argument("--kerne", type=int, default=4)
     p = befehl("diagnose", _diagnose, "Diagnose der aktiven Modelle: Residuen, Profil-"
                "Likelihood, Informationsgehalt (kein neues Modell)")

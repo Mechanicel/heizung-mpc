@@ -99,6 +99,8 @@ PARAMETER: tuple[Param, ...] = (
     # Wärme aus den Nachbarwohnungen über die Hausheizung (∝ a(t), alle Räume, gemeinsam
     # geschätzt); getrennt von der Steigleitung k_steig (nur WZ und AZ)
     Param("k_nw", 0.0, 0.03, False, 0.002, "K/min", "Nachbarwohnungen über die Hausheizung"),
+    # konstante Zusatzwärme (Geräte, Personen im Mittel, Nachbarn unabhängig von der Pause)
+    Param("k_fest", 0.0, 0.0085, False, 0.0, "K/min", "konstante Zusatzwärme (bis 0,5 K/h)"),
     # Prozessrauschen (Standardabweichung je Minute)
     Param("q_h", 1e-3, 2.0, True, 0.05, "K/√min", "Rauschen Heizkörper"),
     Param("q_a", 1e-3, 0.3, True, 0.01, "K/√min", "Rauschen Luft"),
@@ -151,24 +153,53 @@ STRUKTUREN: dict[str, Struktur] = {
 # der χ²-Test ist dort nur näherungsweise gültig. Gleiches gilt für Parameter am Rand.
 
 
+# Weite Grenzen für die Schätzung mit Priors (MAP): nur was physikalisch unmöglich ist, bleibt
+# ausgeschlossen. Was dort an eine Grenze läuft, ist eine Warnung, kein Ergebnis.
+GRENZEN_WEIT: dict[str, tuple[float, float]] = {
+    "p_heiz": (1e-4, 5.0), "tau_lade": (0.2, 240.0), "tau_hk": (1.0, 1000.0),
+    "r_h": (1e-3, 200.0), "tau_la": (10.0, 1e6), "tau_lw": (0.3, 1e4), "r_w": (0.1, 1e4),
+    "tau_wa": (60.0, 1e7), "g_sonne": (0.0, 0.3), "k_steig": (0.0, 0.2), "gamma": (0.05, 3.0),
+    "totzeit": (0.0, 30.0), "u0": (0.0, 0.6), "fuehler_versatz": (0.0, 0.2),
+    "k_nb": (0.0, 0.3), "k_nw": (0.0, 0.2), "k_fest": (0.0, 0.05),
+    "q_h": (1e-4, 10.0), "q_a": (1e-4, 1.0), "q_w": (1e-6, 1.0),
+}
+_weit = False
+
+
+def setze_weite_grenzen(an: bool) -> None:
+    """Grenzen der Optimierung umschalten (je Prozess; Rechenprozesse setzen es selbst)."""
+    global _weit
+    _weit = an
+
+
+def grenzen(name: str) -> tuple[float, float]:
+    p = PARAMETER[NAMEN.index(name)]
+    if _weit and name in GRENZEN_WEIT:
+        return GRENZEN_WEIT[name]
+    return p.lo, p.hi
+
+
 def z_aus_wert(name: str, wert: float) -> float:
     """Natürlicher Wert → normierter Optimierungswert in [0, 1]."""
     p = PARAMETER[NAMEN.index(name)]
+    lo, hi = grenzen(name)
     if p.log:
-        return (np.log(wert) - np.log(p.lo)) / (np.log(p.hi) - np.log(p.lo))
-    return (wert - p.lo) / (p.hi - p.lo)
+        return (np.log(wert) - np.log(lo)) / (np.log(hi) - np.log(lo))
+    return (wert - lo) / (hi - lo)
 
 
 def wert_aus_z(name: str, z: float) -> float:
     p = PARAMETER[NAMEN.index(name)]
+    lo, hi = grenzen(name)
     if p.log:
-        return float(np.exp(np.log(p.lo) + z * (np.log(p.hi) - np.log(p.lo))))
-    return float(p.lo + z * (p.hi - p.lo))
+        return float(np.exp(np.log(lo) + z * (np.log(hi) - np.log(lo))))
+    return float(lo + z * (hi - lo))
 
 
 def ableitung_wert_nach_z(name: str, wert: float) -> float:
     p = PARAMETER[NAMEN.index(name)]
-    return wert * (np.log(p.hi) - np.log(p.lo)) if p.log else p.hi - p.lo
+    lo, hi = grenzen(name)
+    return wert * (np.log(hi) - np.log(lo)) if p.log else hi - lo
 
 
 # nur vorhanden, wenn ausdrücklich geschätzt
@@ -180,6 +211,7 @@ def startwerte() -> dict[str, float]:
     w["fuehler_versatz"] = 0.0  # neutral, solange nicht geschätzt
     w["k_nb"] = 0.0
     w["k_nw"] = 0.0
+    w["k_fest"] = 0.0
     w["u0"] = 0.0
     return w
 
@@ -194,8 +226,11 @@ def matrizen(s: Struktur, w: dict[str, float]) -> tuple[np.ndarray, np.ndarray, 
     k_la = 1.0 / w["tau_la"] if "tau_la" in s.parameter else 0.0
     a0[ia, ia] -= k_la
     b[ia, 0] += k_la
-    b[ia, 1] = w["g_sonne"]
+    # Sonne: Faktor × relative Fensterfläche des Raums (f_fenster, fest aus den Gebäudedaten;
+    # ohne Angabe 1). So kann ein gemeinsamer Sonnenfaktor für alle Räume geschätzt werden.
+    b[ia, 1] = w["g_sonne"] * w.get("f_fenster", 1.0)
     b[ia, 2] = w["k_steig"] + w.get("k_nw", 0.0)  # beide ∝ a(t), siehe Param k_nw
+    b[ia, 3] = w.get("k_fest", 0.0)  # konstante Zusatzwärme (Eingang 3 ist konstant 1)
     k_nb = w.get("k_nb", 0.0)  # Austausch mit den Nachbarräumen (Türen, Innenwände)
     a0[ia, ia] -= k_nb
     b[ia, 5] = k_nb
@@ -376,6 +411,44 @@ def _fg_in(a0, a1, v, cache, f, g):
             g[r, c] = (1.0 - w) * g_cache[i0, r, c] + w * g_cache[i0 + 1, r, c]
 
 
+# Nichtlineare Wärmeabgabe des Heizkörpers (Knudsen et al. 2024): Q ∝ ΔT^n mit ΔT = T_h − T_a.
+# Die Kopplung Heizkörper ↔ Luft wird je Minute mit m = (ΔT/DT_REF)^(n−1) skaliert (ΔT am
+# Minutenbeginn, nach unten auf DT_MIN begrenzt). Bei ΔT = DT_REF gilt die lineare Kopplung
+# (τ_hk, r_h). n = 1 (Standard) ist das lineare Modell und rechnet wie bisher über die
+# Stützstellen. Die Kovarianz wird mit derselben Matrix fortgeschrieben (nicht mit der
+# vollen Ableitung): eine Näherung wie beim erweiterten Kalman-Filter, nur gröber.
+DT_REF = 30.0
+DT_MIN = 2.0
+M_STUFEN = 200.0  # m wird auf 1/200 gerundet; nur bei Änderung wird neu diskretisiert
+
+
+@njit(cache=True, nogil=True)
+def _kopplung(x, ia, hk_exp):
+    """Gerundeter Skalierungsfaktor m der Kopplung Heizkörper (Zustand 0) ↔ Luft."""
+    dt = max(abs(x[0] - x[ia]), DT_MIN)
+    return np.round((dt / DT_REF) ** (hk_exp - 1.0) * M_STUFEN) / M_STUFEN
+
+
+@njit(cache=True, nogil=True)
+def _fg_nl(a0, a1, v, m, ia, a_eff, f, g):
+    """F, G für A₀ + v·A₁ mit um m skalierter Kopplung Heizkörper ↔ Luft (ohne Stützstellen)."""
+    nz = a0.shape[0]
+    for r in range(nz):
+        for c in range(nz):
+            a_eff[r, c] = a0[r, c] + v * a1[r, c]
+    k_hl = a0[0, ia]  # Heizkörper kühlt zur Luft ab
+    k_lh = a0[ia, 0]  # Luft wird vom Heizkörper erwärmt
+    a_eff[0, 0] -= (m - 1.0) * k_hl
+    a_eff[0, ia] += (m - 1.0) * k_hl
+    a_eff[ia, 0] += (m - 1.0) * k_lh
+    a_eff[ia, ia] -= (m - 1.0) * k_lh
+    fi, gi = diskretisiere(a_eff)
+    for r in range(nz):
+        for c in range(nz):
+            f[r, c] = fi[r, c]
+            g[r, c] = gi[r, c]
+
+
 @njit(cache=True, nogil=True)
 def _eingang(b, t_aussen, sonne, a, v, t_nb):
     return mv(b, np.array([t_aussen, sonne, a, 1.0, v, t_nb]))
@@ -383,7 +456,7 @@ def _eingang(b, t_aussen, sonne, a, v, t_nb):
 
 @njit(cache=True, nogil=True)
 def kalman_lauf(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, y, sigma, ll_maske,
-                x0, p0, qdiag, speichern):
+                x0, p0, qdiag, speichern, hk_exp=1.0):
     """Kalman-Filter über alle Minuten. Index i = Zeitpunkt t_i (Minutenbeginn).
 
     Vorhersage von t_{i-1} nach t_i mit den Eingängen der Minute i-1, dann Messupdate
@@ -420,11 +493,20 @@ def kalman_lauf(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, y, 
     t2 = np.empty((nz, nz))
     ikh = np.empty((nz, nz))
     v_alt = np.nan
+    nl = hk_exp != 1.0 and ia > 0  # nichtlinearer Heizkörper (nur mit Zustand „h“)
+    m_alt = np.nan
+    a_eff = np.empty((nz, nz))
     ll = 0.0
     n_mess = 0
     for i in range(n):
         if i > 0:
-            if v[i - 1] != v_alt:
+            if nl:
+                m_k = _kopplung(x, ia, hk_exp)
+                if v[i - 1] != v_alt or m_k != m_alt:
+                    _fg_nl(a0, a1, v[i - 1], m_k, ia, a_eff, f, g)
+                    v_alt = v[i - 1]
+                    m_alt = m_k
+            elif v[i - 1] != v_alt:
                 _fg_in(a0, a1, v[i - 1], cache, f, g)
                 v_alt = v[i - 1]
             ein[0] = t_aussen[i - 1]
@@ -470,7 +552,7 @@ def simuliere(a0, a1, b, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, start, x0
 
 @njit(cache=True, nogil=True)
 def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, starts, xs,
-                        ps, qdiag, horizonte, mit_varianz, v_eigen):
+                        ps, qdiag, horizonte, mit_varianz, v_eigen, hk_exp=1.0):
     """Vorhersage der Luft für mehrere Horizonte (aufsteigend) ab jedem Start, freier Lauf
     ab dem gefilterten Zustand xs[start]. Mit Varianz (P ← F P Fᵀ + Q, ab ps[start]), wenn
     gewünscht. Die Nachbartemperatur bleibt auf ihrem Wert beim Start (Zukunft unbekannt).
@@ -496,6 +578,9 @@ def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t
     p = np.zeros((nz, nz))
     v_alt = np.nan
     eigen = v_eigen.shape[0] > 0
+    nl = hk_exp != 1.0 and ia > 0
+    m_alt = np.nan
+    a_eff = np.empty((nz, nz))
     for j in range(starts.shape[0]):
         s0 = starts[j]
         for r in range(nz):
@@ -508,7 +593,13 @@ def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t
             if i >= n - 1:
                 break
             vi = v_eigen[j, k - 1] if eigen else v[i]
-            if vi != v_alt:
+            if nl:
+                m_k = _kopplung(x, ia, hk_exp)
+                if vi != v_alt or m_k != m_alt:
+                    _fg_nl(a0, a1, vi, m_k, ia, a_eff, f, g)
+                    v_alt = vi
+                    m_alt = m_k
+            elif vi != v_alt:
                 _fg_in(a0, a1, vi, cache, f, g)
                 v_alt = vi
             ein[0] = t_aussen[i]
@@ -528,7 +619,7 @@ def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t
 
 @njit(cache=True, nogil=True)
 def simuliere_rauschen(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, x0, qdiag,
-                       rausch):
+                       rausch, hk_exp=1.0):
     """Luft-Temperatur eines Laufs, in dem das Modell exakt stimmt: freier Lauf mit den
     gegebenen Eingängen plus Prozessrauschen (`rausch`: Standardnormal, Form (n, Zustände)).
     Für die Referenz der Residuendiagnose."""
@@ -547,9 +638,14 @@ def simuliere_rauschen(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_
     p = np.zeros((nz, nz))
     x = x0.copy()
     luft = np.empty(n)
+    nl = hk_exp != 1.0 and ia > 0
+    a_eff = np.empty((nz, nz))
     for i in range(n):
         luft[i] = x[ia]
-        _fg_in(a0, a1, v[i], cache, f, g)
+        if nl:
+            _fg_nl(a0, a1, v[i], _kopplung(x, ia, hk_exp), ia, a_eff, f, g)
+        else:
+            _fg_in(a0, a1, v[i], cache, f, g)
         ein[0] = t_aussen[i]
         ein[1] = sonne[i]
         ein[2] = a_st[i]
