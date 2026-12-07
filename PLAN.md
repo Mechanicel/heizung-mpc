@@ -57,6 +57,19 @@ Annahmekriterium für jede Modelländerung. Die Regel wird nicht nach dem Rechne
 - **Aktiviert wird nur nach dem OK des Nutzers**, auch wenn die Regel erfüllt ist. Die frühere Regel (ein Testtag, feste Schwellen) entfällt.
 - **Stand 07.12.:** Erster Walk-Forward (04.–06.12.): keine Variante ist in allen Räumen „nicht schlechter“, nichts wird aktiviert. Entschieden wird **je Raum** (nicht „alle vier oder keiner“), nach etwa einer Woche Betrieb der Prod-Instanz, die jeden Tag bewertet. Erster Kandidat: Küche mit Totbereich (a) (ein Wert je Raum). Variante (c) (Totbereich aus dem Leerweg) ist gestrichen. Das Profil der Hausheizung bleibt fest im Rezept (`config/aktive_modelle.toml`) und wird über Commits aktualisiert.
 
+### Zielkennzahl – festgelegt am 07.12., vor dem Rechnen
+**Regelziel des Nutzers:** Ab der Uhrzeit, zu der in Home Assistant ein höheres Soll gilt, wird geheizt (kein Vorheizen). Der Raum soll so schnell wie möglich aufs Soll kommen, nicht darüber hinausschießen und dort bleiben, ohne zu pendeln. „Am Soll“ heißt: Die Fühlermeldung ist genau das Soll. Jede Meldung darüber ist Überschwingen, jede darunter „zu kalt“.
+
+Entschieden wird in zwei Stufen, je Raum:
+- **Stufe 1, Vorhersagegüte** (Bedingung für den Schattenbetrieb): Quote ±1 Stufe nach 60 min bei bekannten Ventilbefehlen, Auswahl „realistisch“, getrennt nach „ruhig“ und „mit Änderung“. Starts, bei denen bis zum Zielzeitpunkt gelüftet oder gekocht wird, zählen nicht (das kann kein Modell vorhersehen); ihr Anteil steht als eigene Zahl daneben. **Schwelle: 97 % in „mit Änderung“.** „Ruhig“ wird daneben ausgewiesen. Zusätzlich wird der Fehler der vorhergesagten Spitze nach dem Ende einer Heizphase ausgewiesen: Schnell aufheizen ohne Überschwingen heißt, das Ventil so zu schließen, dass die Nachwärme den Raum genau aufs Soll trägt.
+- **Stufe 2, Regelergebnis** („lohnt sich“), im Vergleich zum heutigen Regler:
+  - Anheizzeit: vom Soll-Sprung nach oben bis zur ersten Fühlermeldung am Soll.
+  - Überschwingen: höchste Meldung über dem Soll nach dem Aufheizen und Zeitanteil über dem Soll, soweit er auf das eigene Heizen zurückgeht (Sonne und Kochen getrennt).
+  - Halten und Pendeln: Zeitanteil am Soll nach dem ersten Erreichen; Wechsel zwischen „zu kalt“ und „Überschwingen“ je Stunde.
+  - Ventilbewegungen je Tag.
+  - „Soll zur Uhrzeit erreicht“ ist keine eigene Kennzahl; ein spätes Erreichen zeigt sich in der Anheizzeit und im Zeitanteil am Soll.
+- **Reihenfolge:** Zuerst die Kennzahlen der Stufe 2 für den heutigen Regler aus dem Verlauf (Vergleichsbasis, beschreibend). Danach, vor jeder neuen Modellrechnung, werden die Regel für „lohnt sich“ und die Zahl der Testtage festgelegt (ein Urteil über wenige Prozentpunkte braucht grob 7 bis 20 Testtage je Raum).
+
 ### Literatur-Plan (Schritte 0 bis 4) – Regeln festgelegt am 07.12., vor dem Rechnen
 Alles wird im Labor gerechnet (`heizung-lab run …`), Berichte liegen dort unter „Berichte“. Quellen: `docs/literatur.md`. Aktiviert wird nichts ohne das OK des Nutzers.
 - **Schritt 0, Diagnose der aktiven Modelle** (`heizung-mpc diagnose`): Residuen je Phase (Ventil offen, Nachwärme, Ventil zu, Sonne, Nacht, Pause und Anlauf der Hausheizung, nach Kochen) gegen die Referenz aus Simulationen des Modells; Profil-Likelihood je Raum, auch für den Totbereich und die abgeleiteten Größen, 2D-Profil Verlust × Steigleitung; Informationsgehalt.
