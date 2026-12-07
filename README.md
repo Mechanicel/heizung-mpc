@@ -56,11 +56,19 @@ src/heizung_mpc/
   jsonwerte.py      Zahlen sicher nach JSON (NaN/inf) und zurück
   plots.py          Tagesplots und Testtag-Plots
   abfragen.py       Abfragen für die Oberfläche (ohne UI-Abhängigkeit)
+  aktive_modelle.py Rezepte aus config/aktive_modelle.toml, tägliches Nachtraining
+  modelltabelle.py  Vergleichstabelle der Parameter aller Räume
+  bericht_identifizierbarkeit.py  Bericht zu Residuen, Profil-Likelihood, Informationsgehalt
+  rezeptpruefung.py    Labor: neues Rezept prüfen (Hausheizprofil, Walk-Forward-Varianten)
+  mappruefung.py       Labor: MAP mit Gebäude-Priors, mehrere Startpunkte
+  strukturpruefung.py  Labor: Strukturauswahl nach Regel, Vergleich der Schätzkriterien
+  anregung.py          Labor: Simulation eines Anregungsexperiments
   daten/            Daten holen und aufbereiten
     ha.py             Nur-Lese-Client für die HA-REST-API
     export.py         Verlauf inkrementell nach `rohwerte`
     archiv.py         optionales Parquet-Archiv (schreiben, importieren, prüfen)
     aufbereitung.py   Minutenraster mit Markierungen (Lüften, Kochen, Ausschlüsse, fit_ok)
+    ventil.py         Ventilzustände: Kalibrierungen, Leck-Regel
     sonne.py          Sonnenhöhe
     bericht.py        Plausibilitätsbericht über die Rohdaten
   db/               PostgreSQL
@@ -74,10 +82,20 @@ src/heizung_mpc/
     schaetzung.py     Modell, Maximum-Likelihood-Fit, LR-Test, Vorwärtsauswahl
     mehrschritt.py    Endabstimmung auf die 30/60-min-Vorhersage, Kalibrierung der Intervalle
     modellbau.py      Stufen A–E für alle Räume (parallel), Endmodelle
+    nacht.py          Verluste aus den Nächten (Versuch, standardmäßig aus)
+    diagnose.py       Residuen mit simulierter Referenz, Informationsgehalt
+    profil.py         Profil-Likelihood je Raum (Identifizierbarkeit)
+    diagnoselauf.py   Diagnose der aktiven Modelle → Datenbank
+    hausprofil.py     Prüfung des gemeinsamen Hausheizprofils (Profil-Likelihood, Gegenprobe
+                      aus den Fühlermeldungen)
+    prior.py          Vorwissen aus den Gebäudedaten für die MAP-Schätzung
+    map_schaetzung.py MAP-Schätzung aller Räume mit gemeinsamen Größen, Latin-Hypercube-Starts
     blueprint.py      Nachbildung des heutigen Modells als Vergleich
   bewertung/        Vorhersagetest
     vorhersagetest.py Modell gegen „bleibt wie jetzt“ und Blueprint, Kennzahlen
     bewerten.py       Test aller Räume → Datenbank, Bericht, Plots
+    walkforward.py    rollierendes Testen, Rezepte, gepaarter Vergleich (Regel in PLAN.md)
+    nachwaerme.py     Nachwärme-Prüffälle (Vorhersage ab Pulsbeginn und Pulsende)
     bericht.py        Markdown-Bericht zu Modellbau und Vorhersagetest
   ui/               Oberfläche (NiceGUI + Plotly, optionales Extra „ui“)
     app.py            Seiten, Anmeldung, „Daten aktualisieren“
