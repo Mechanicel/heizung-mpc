@@ -124,7 +124,8 @@ def bereich_95(werte: list[float], delta: list[float]) -> dict:
     if lo is not None and hi is not None:
         klasse = "identifizierbar"
     elif lo is not None or hi is not None:
-        klasse = "praktisch nicht identifizierbar (einseitig offen)"
+        klasse = ("nur einseitig begrenzt: nach unten" if lo is not None
+                  else "nur einseitig begrenzt: nach oben")
     else:
         klasse = "nicht identifizierbar (flach)"
     return {"von": lo, "bis": hi, "klasse": klasse, "bestwert": float(werte[i0])}
