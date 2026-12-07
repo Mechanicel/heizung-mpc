@@ -162,6 +162,16 @@ def _breite(p: dict) -> tuple[float | None, float | None, float | None]:
     return lo, hi, (hi / lo if lo > 0 else hi - lo)
 
 
+def wahre_werte(k: str) -> dict[str, float]:
+    """Werte des Modells, mit dem simuliert wurde (aktives Modell, ML-Werte), samt der
+    abgeleiteten Größen; der Totbereich ist dort 0, wenn er nicht zum Modell gehört."""
+    from .modelltabelle import abgeleitet
+
+    fin = dbm.lade_final(db.engine(), k)
+    w = modell_aus_final(fin, ml=True).werte
+    return {"u0": 0.0} | {n: float(v) for n, v in w.items() if isinstance(v, (int, float))}         | abgeleitet(fin["struktur"], w)
+
+
 def bericht() -> Path:
     from .bericht_identifizierbarkeit import EINHEIT_FAKTOR, PARAM_NAMEN
 
@@ -174,7 +184,9 @@ def bericht() -> Path:
           "Räume um 30 min versetzt). Auf beiden dieselbe Profil-Likelihood wie in Schritt 0. "
           "Die Simulation setzt voraus, dass das Modell stimmt: Sie zeigt, wie viel Information "
           "die Daten enthielten, nicht, ob die Struktur richtig ist. Thermostat und Ventil "
-          "sind vereinfacht nachgebildet."), ""]
+          "sind vereinfacht nachgebildet. Je Szenario gibt es nur einen simulierten Verlauf: "
+          "Unterschiede der Bereiche unter etwa Faktor 1,5 sind Zufall. „Faktor“ über 1 = der "
+          "Bereich wird mit dem Experiment schmaler, unter 1 = breiter."), ""]
 
     def f(name: str, x: float | None) -> str:
         return "offen" if x is None else f"{x * EINHEIT_FAKTOR.get(name, 1.0):.3g}".replace(".", ",")
@@ -190,9 +202,10 @@ def bericht() -> Path:
             z.append(f"| {name} | {i['ventil_offen'] * 100:.0f} % | {i['meldungen']} | "
                      f"{i['raum_min']:.1f}–{i['raum_max']:.1f} °C | {i['raum_streuung']:.2f} K | "
                      f"{i['soll_wechsel']} |")
-        z += ["", ("| Größe | wahrer Wert | 95-%-Bereich Normalbetrieb | Einteilung | "
-              "95-%-Bereich Experiment | Einteilung | Bereich schrumpft um Faktor |"),
-              "|---|---|---|---|---|---|---|"]
+        wahr = wahre_werte(k)
+        z += ["", ("| Größe | wahrer Wert (Modell der Simulation) | Normalbetrieb: Schätzung | "
+              "95-%-Bereich | Einteilung | Experiment: Schätzung | 95-%-Bereich | Einteilung | "
+              "Bereich schrumpft um Faktor |"), "|---|---|---|---|---|---|---|---|---|"]
         for gruppe in ("parameter", "abgeleitet"):
             for name, pn in no["profil"][gruppe].items():
                 pe = ex["profil"][gruppe].get(name)
@@ -210,8 +223,9 @@ def bericht() -> Path:
                     faktor = "–"
                 kurz = lambda p: ("ja" if p["klasse"] == "identifizierbar" else
                                   "einseitig" if "einseitig" in p["klasse"] else "flach")
-                z.append(f"| {PARAM_NAMEN.get(name, name).split(' (')[0]} | {f(name, pn['ml'])} | "
-                         f"{f(name, lo_n)} … {f(name, hi_n)} | {kurz(pn)} | "
+                z.append(f"| {PARAM_NAMEN.get(name, name).split(' (')[0]} | "
+                         f"{f(name, wahr.get(name))} | {f(name, pn['ml'])} | "
+                         f"{f(name, lo_n)} … {f(name, hi_n)} | {kurz(pn)} | {f(name, pe['ml'])} | "
                          f"{f(name, lo_e)} … {f(name, hi_e)} | {kurz(pe)} | {faktor} |")
                 zusammen.append((k, name, kurz(pn), kurz(pe), faktor))
         for name, sz in (("Normalbetrieb", no), ("Experiment", ex)):
