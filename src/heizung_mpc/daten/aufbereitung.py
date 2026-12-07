@@ -46,6 +46,13 @@ class Regeln:
     erholung_anstieg: float = 0.2  # K
     erholung_min: int = 30
     kochen_feuchte_spanne: float = 5.0  # wie Feuchte-Filter im Blueprint (KU)
+    kochen_fenster_min: int = 90  # Fenster für Spanne/Hub und „Fenster wird danach geöffnet“
+    kochen_anstieg_30: float = 3.0  # Feuchte steigt um so viele Punkte in 30 min
+    kochen_nachlauf_min: int = 30  # so lange danach gilt noch „Kochen“
+    # Neukalibrierung des Thermostats: Das Ventil fährt ganz auf, ohne dass die gemeldete
+    # Öffnung das zeigt → von kurz davor bis 2 h danach nicht in den Fit
+    kalibrier_vorlauf_min: int = 10
+    kalibrier_fenster_min: int = 120
     # Startwert für die Nachtpause der Hausheizung; das echte Ende (03:35–04:40)
     # und den Anlauf schätzt das Modell selbst.
     hausheizung_pause_von: int = 23
@@ -54,6 +61,40 @@ class Regeln:
     # Fühler gilt als ausgefallen, wenn das Lebenszeichen (last_seen) länger fehlt.
     # Normal sind bis ~60 min; Router-Ausfall 01.12. ~5,5 h.
     lebenszeichen_max_min: float = 90.0
+
+
+def kochen_erkennen(feuchte: pd.Series, fuehler: pd.Series, ventil: pd.Series,
+                    heizt: pd.Series, fenster: pd.Series, ha_spanne: pd.Series,
+                    regeln: Regeln) -> tuple[pd.Series, pd.Series]:
+    """Kochen in der Küche je Minute und die selbst gerechnete Feuchte-Spanne (90 min).
+
+    Kochen, wenn eines zutrifft:
+    - Feuchte-Spanne des HA-Sensors über der Schwelle (wie im Blueprint), falls vorhanden
+    - Feuchte liegt mehr als die Schwelle über ihrem Tiefstwert der letzten 90 min
+      (nur der Anstieg zählt – der Abfall beim Lüften ist kein Kochen)
+    - Feuchte steigt um ≥ 3 Punkte in 30 min (beides nicht in der Stunde nach dem Lüften,
+      dort erholt sich die Feuchte von selbst)
+    - der Raum wird ohne Heizen deutlich wärmer (≥ 0,8 K in 30 min) und das Fenster wird innerhalb von 90 min geöffnet
+      (Ofen: wenig Feuchte, danach Lüften)
+    Die Markierung hält 30 min nach."""
+    n = regeln.kochen_fenster_min
+    f = feuchte.ffill(limit=30)
+    spanne = f.rolling(n, min_periods=2).max() - f.rolling(n, min_periods=2).min()
+    hub = f - f.rolling(n, min_periods=2).min()
+    anstieg = f - f.shift(30)
+    ohne_heizen = ((ventil.fillna(0.0).rolling(30, min_periods=1).max() == 0)
+                   & (heizt.fillna(False).astype(float).rolling(30, min_periods=1).max() == 0))
+    waermer = fuehler >= fuehler.shift(30) + 0.8 - 1e-9  # deutlich: ≥ 0,8 K in 30 min
+    offen = fenster.fillna(False).astype(float)
+    fenster_bald = offen[::-1].rolling(n, min_periods=1).max()[::-1] > 0  # in den nächsten n min
+    # in der Stunde nach dem Lüften erholt sich die Feuchte von selbst – kein Kochen
+    erholung = offen.rolling(60, min_periods=1).max() > 0
+    k = ((ha_spanne > regeln.kochen_feuchte_spanne).fillna(False)
+         | ((hub > regeln.kochen_feuchte_spanne).fillna(False) & ~erholung)
+         | ((anstieg >= regeln.kochen_anstieg_30).fillna(False) & ~erholung)
+         | (ohne_heizen & waermer & fenster_bald & (offen == 0)).fillna(False))
+    k = k.astype(float).rolling(regeln.kochen_nachlauf_min, min_periods=1).max() > 0
+    return k.astype(bool), spanne
 
 
 @dataclass(frozen=True)
@@ -314,10 +355,14 @@ def bereite_raum_auf(
         - df["verlust_korrektur"] * (df["fuehler"] - regeln.verlust_referenz)
     ).round(3)
 
-    # Kochen (KU)
+    # Kochen (KU). Der HA-Sensor für die Feuchte-Spanne existiert erst seit Anfang Dezember;
+    # davor (und zur Sicherheit immer) wird aus der gemessenen Feuchte selbst gerechnet.
     if kuerzel == "KU":
-        df["feuchte_spanne"] = mess("sensor.kuche_feuchte_spanne_90_min")
-        df["kochen"] = (df["feuchte_spanne"] > regeln.kochen_feuchte_spanne).to_numpy()
+        ha_spanne = mess("sensor.kuche_feuchte_spanne_90_min")
+        df["kochen"], eigen = kochen_erkennen(
+            df["feuchte"], df["fuehler_korr"], df["ventil"], df["heizt"], df["fenster_offen"],
+            ha_spanne, regeln)
+        df["feuchte_spanne"] = ha_spanne.fillna(eigen)
     else:
         df["kochen"] = False
 
@@ -331,6 +376,22 @@ def bereite_raum_auf(
         df.loc[m, "ausschluss"] = True
         alt = df.loc[m, "ausschluss_grund"]
         df.loc[m, "ausschluss_grund"] = alt.where(alt.isna(), alt + "; " + a.grund).fillna(a.grund)
+
+    # Kalibrier-Fenster des Ventils (Schließ-Spannung, Leerweg oder Schließweg ändern sich)
+    kal_werte = pd.concat([einst(f"sensor.thermostat_{r}_{g}") for g in
+                           ("valve_closing_limit_voltage", "idle_steps", "closing_steps")],
+                          axis=1)
+    kal_werte = kal_werte.where(kal_werte > 0).ffill()
+    wechsel = ((kal_werte != kal_werte.shift()) & kal_werte.shift().notna()
+               & kal_werte.notna()).any(axis=1).astype(float)
+    kal_fenster = ((wechsel.rolling(regeln.kalibrier_fenster_min, min_periods=1).max() > 0)
+                   | (wechsel[::-1].rolling(regeln.kalibrier_vorlauf_min, min_periods=1).max()[::-1]
+                      > 0)).to_numpy()
+    grund_kal = "Kalibrier-Fenster des Ventils (bis 2 h nach der Neukalibrierung)"
+    alt = df.loc[kal_fenster, "ausschluss_grund"]
+    df.loc[kal_fenster, "ausschluss_grund"] = alt.where(alt.isna(),
+                                                        alt + "; " + grund_kal).fillna(grund_kal)
+    df.loc[kal_fenster, "ausschluss"] = True
 
     # Was darf in den Fit?
     df["fit_ok"] = (
