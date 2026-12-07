@@ -26,7 +26,7 @@ from ..konfig import TZ
 from ..modell import raummodell as rm
 from ..modell.mehrschritt import kalibriere, mehrschritt_fit
 from ..modell.modellbau import _parallel
-from ..modell.raumdaten import LEERWEG_BEZUG, lade_raumdaten
+from ..modell.raumdaten import lade_raumdaten
 from ..modell.schaetzung import Modell, schaetze
 from . import vorhersagetest as vt
 
@@ -45,8 +45,7 @@ class Rezept:
     nachtraining_fest: tuple[str, ...]
     modell_id: int
     # Totbereich je Kalibrier-Abschnitt: "" = wie im Rezept (ein Wert je Raum oder keiner),
-    # "b" = Raumwert + Abweichung je Abschnitt mit Normal-Prior (Teil-Pooling),
-    # "c" = wie b, zusätzlich Abhängigkeit vom Leerweg des Thermostats
+    # "b" = Raumwert + Abweichung je Abschnitt mit Normal-Prior (Teil-Pooling)
     totbereich: str = ""
 
 
@@ -86,8 +85,6 @@ def trainiere_rezept(d, r: Rezept, train: tuple[pd.Timestamp, pd.Timestamp]
         # Abschnitte, in denen das Ventil im Training offen war, bekommen eine Abweichung
         offen = d.maske(*train) & (d.u > 0) & d.fit_ok
         neu = [f"u0_d{j}" for j in np.unique(d.abschnitt[offen]) if j < rm.MAX_ABSCHNITTE]
-        if r.totbereich == "c":
-            neu.append("u0_leer")
         start |= {n: 0.0 for n in neu} | {"u0": max(start.get("u0", 0.0), 0.05)}
         zusatz = tuple(dict.fromkeys((*zusatz, "u0", *neu)))
         fest_nach = (*fest_nach, *neu)  # im Nachtraining fest (dort gibt es keinen Prior)
@@ -113,7 +110,7 @@ def _w_tag(k: str, rezept: dict, tag_iso: str, verluste: dict | None = None) -> 
     wide["testtag"] = tag_iso[:10]
     wide["trainingstage"] = (tag - BEGINN).days
     wide["variante"] = r.name
-    u0 = rm.totbereich_verlauf(werte, d.abschnitt, d.leerweg, LEERWEG_BEZUG)
+    u0 = rm.totbereich_verlauf(werte, d.abschnitt)
     je_abschnitt = ""
     if np.ndim(u0):
         m_tr, m_te = d.maske(*train), d.maske(tag, tag + pd.Timedelta(days=1))

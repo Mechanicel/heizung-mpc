@@ -9,8 +9,9 @@ Prüft die versionierten Dateien und die Commit-Nachrichten:
   DATENSCHUTZ_MUSTER_DATEI nennt (Standard: privat/config/datenschutz_muster.txt).
   Die Muster selbst stehen nie im Repo.
 
-Rückgabe 0 = sauber, 1 = Treffer (werden mit Datei und Zeile gezeigt, nicht der private Begriff
-aus den Zusatzmustern).
+Rückgabe 0 = sauber, 1 = Treffer. Ausgegeben werden nur Datei und Zeilennummer (bzw. der
+Commit) und die Art des Treffers – nie der gefundene Text und nie ein Muster. Die Logs der CI
+sind bei einem öffentlichen Repo für alle sichtbar.
 """
 
 from __future__ import annotations
@@ -65,9 +66,8 @@ def main() -> int:
             for name, m in ALLGEMEIN.items():
                 if m.search(zeile):
                     treffer.append(f"{d}:{nr}: {name}")
-            for i, m in enumerate(zusatz, 1):
-                if m.search(zeile):
-                    treffer.append(f"{d}:{nr}: privates Muster Nr. {i}")
+            if any(m.search(zeile) for m in zusatz):
+                treffer.append(f"{d}:{nr}: privater Begriff")
     nachrichten = _git("log", "--format=%H%x09%B%x00").split("\x00")
     for eintrag in nachrichten:
         if "\t" not in eintrag:
@@ -76,16 +76,15 @@ def main() -> int:
         for name, m in ALLGEMEIN.items():
             if m.search(text):
                 treffer.append(f"Commit {commit[:10]}: {name} in der Nachricht")
-        for i, m in enumerate(zusatz, 1):
-            if m.search(text):
-                treffer.append(f"Commit {commit[:10]}: privates Muster Nr. {i} in der Nachricht")
+        if any(m.search(text) for m in zusatz):
+            treffer.append(f"Commit {commit[:10]}: privater Begriff in der Nachricht")
     if treffer:
         print("Datenschutz-Check: TREFFER")
         for t in treffer:
             print("  " + t)
         return 1
     print(f"Datenschutz-Check: sauber ({len(dateien)} Dateien, {len(nachrichten) - 1} Commits, "
-          f"{len(zusatz)} Zusatzmuster)")
+          f"{'mit' if zusatz else 'ohne'} private Begriffe)")
     return 0
 
 

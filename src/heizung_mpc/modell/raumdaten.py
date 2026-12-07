@@ -199,9 +199,6 @@ def lade_raumdaten(kuerzel: str, eng=None) -> RaumDaten:
     )
 
 
-LEERWEG_BEZUG = 170.0  # Schritte; fester Bezugswert, damit der Raumwert des Totbereichs stabil ist
-
-
 def _kalibrier_abschnitte(kuerzel: str, idx: pd.DatetimeIndex, eng) -> dict:
     """Abschnittsnummer und Leerweg je Minute aus den Kalibrierungen des Thermostats."""
     from ..db import engine, rohwerte
