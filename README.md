@@ -63,6 +63,8 @@ src/heizung_mpc/
   mappruefung.py       Labor: MAP mit Gebäude-Priors, mehrere Startpunkte
   strukturpruefung.py  Labor: Strukturauswahl nach Regel, Vergleich der Schätzkriterien
   anregung.py          Labor: Simulation eines Anregungsexperiments
+  messung.py           Labor: Referenzläufe (Laufzeit, CPU, RAM) auf eingefrorenem Datenstand,
+                       Vergleich zweier Messungen (Regressionstest)
   daten/            Daten holen und aufbereiten
     ha.py             Nur-Lese-Client für die HA-REST-API
     export.py         Verlauf inkrementell nach `rohwerte`
@@ -75,9 +77,15 @@ src/heizung_mpc/
     __init__.py       Engine, Datenlauf (Sperre + Protokoll), COPY, Migrationen
     rohwerte.py       Entitäten-Katalog, Rohwerte, Export-Stand, Minutenraster
     modelle.py        Modell-Zwischenstände, Endmodelle, Vorhersagen, Bewertungen
+    datenstand.py     eingefrorener Datenstand als Parquet (für Messläufe)
   modell/           Raummodell
     kalman.py         Bausteine des Kalman-Filters (numba)
-    raummodell.py     Strukturen (L, LH, LHW …), Parameter, Hausheizung, numba-Kern
+    raummodell.py     Strukturen (L, LH, LHW …), Parameter, Hausheizung, allgemeiner
+                      numba-Kern (beliebig viele Zustände, nichtlinearer Heizkörper)
+    kern.py           dieselbe Rechnung mit fester Zustandszahl (1–3): der schnelle Kern
+                      für das lineare Modell, Bit für Bit gleich (tests/test_kern.py)
+    parallel.py       Threads und Rechenprozesse; `rechenpool` behält die Prozesse
+                      über die Stufen eines Laufs
     raumdaten.py      Eingänge/Messungen eines Raums, Trainings- und Testzeiträume
     schaetzung.py     Modell, Maximum-Likelihood-Fit, LR-Test, Vorwärtsauswahl
     mehrschritt.py    Endabstimmung auf die 30/60-min-Vorhersage, Kalibrierung der Intervalle

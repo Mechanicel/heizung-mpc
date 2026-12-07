@@ -218,44 +218,149 @@ def lauf(eng, was: str, name: str, kerne: int | None = None, punkte: int = 20,
 
 # ---------------------------------------------------------------- Vergleich
 
+GRENZE_PARAMETER = 1e-3  # 0,1 % relativ
+GRENZE_LL = 1e-3  # log L „praktisch gleich“: höchstens 0,001
+
+
+def _zahl(x: object) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
 
 def _rel(a: float, b: float) -> float:
-    """Relative Abweichung; bei Werten nahe null absolut (Bezug 1e-9)."""
-    if a is None or b is None:
-        return 0.0 if a == b else float("inf")
-    a, b = float(a), float(b)
+    """Relative Abweichung, bezogen auf den größeren Betrag (bei Werten nahe null: 1e-9)."""
     if a == b:
         return 0.0
     return abs(a - b) / max(abs(a), abs(b), 1e-9)
 
 
 def _param_vergleich(paare: dict[str, tuple[dict, dict]]) -> list[dict]:
-    """Je Schlüssel (z. B. Raum) und Parameter: Werte und relative Abweichung."""
+    """Je Schlüssel (z. B. Raum) und Parameter: Werte und relative Abweichung. Fehlt ein Wert
+    auf einer Seite (auch NaN, in JSON `null`) oder ist er keine Zahl und verschieden, gilt
+    die Abweichung als unendlich; fehlt er auf beiden Seiten, als null."""
     zeilen = []
     for schluessel, (a, b) in paare.items():
         for n in sorted(set(a) | set(b)):
             va, vb = a.get(n), b.get(n)
-            if not isinstance(va, (int, float)) or not isinstance(vb, (int, float)):
-                if va != vb:
-                    zeilen.append({"wo": schluessel, "parameter": n, "a": va, "b": vb,
-                                   "rel": float("inf")})
-                continue
-            zeilen.append({"wo": schluessel, "parameter": n, "a": va, "b": vb,
-                           "rel": _rel(va, vb)})
+            if _zahl(va) and _zahl(vb):
+                rel = _rel(float(va), float(vb))
+            else:
+                rel = 0.0 if va == vb else float("inf")
+            zeilen.append({"wo": schluessel, "parameter": n, "a": va, "b": vb, "rel": rel})
     return zeilen
+
+
+def _paare(was: str, ea: dict, eb: dict) -> tuple[dict, list, list]:
+    """Aus zwei Ergebnissen desselben Laufs: Parameter-Paare, log-L-Paare und abweichende
+    Walk-Forward-Kennzahlen (auf 3 Nachkommastellen gerundet verschieden oder nur auf einer
+    Seite vorhanden)."""
+    paare: dict[str, tuple[dict, dict]] = {}
+    ll: list[tuple[str, float | None, float | None]] = []
+    kenn: list[dict] = []
+    if was == "nachtraining":
+        for k in sorted(set(ea) | set(eb)):
+            xa, xb = ea.get(k, {}), eb.get(k, {})
+            paare[f"{k} Endwerte"] = (xa.get("werte", {}), xb.get("werte", {}))
+            paare[f"{k} ML-Werte"] = (xa.get("werte_ml", {}), xb.get("werte_ml", {}))
+            ll.append((k, xa.get("ll_ml"), xb.get("ll_ml")))
+            for kl in sorted(set(xa.get("c", {})) | set(xb.get("c", {}))):
+                paare[f"{k} Kalibrierung {kl}"] = (
+                    dict(enumerate(xa.get("c", {}).get(kl, []))),
+                    dict(enumerate(xb.get("c", {}).get(kl, []))))
+    elif was == "walkforward":
+        ohne = ("raum", "testtag")
+        wa = {f"{w['raum']} {w['testtag']}": w for w in ea["werte"]}
+        wb = {f"{w['raum']} {w['testtag']}": w for w in eb["werte"]}
+        for schl in sorted(set(wa) | set(wb)):
+            paare[schl] = ({n: v for n, v in wa.get(schl, {}).items() if n not in ohne},
+                           {n: v for n, v in wb.get(schl, {}).items() if n not in ohne})
+        paare["Zahl der Starts"] = ({"starts": ea["starts"]}, {"starts": eb["starts"]})
+        for h in sorted(set(ea["kennzahlen"]) | set(eb["kennzahlen"])):
+            schl = lambda z: (z["Raum"], z["Situation"], z["Testtag"], z["Trainingstage"])
+            za = {schl(z): z for z in ea["kennzahlen"].get(h, [])}
+            zb = {schl(z): z for z in eb["kennzahlen"].get(h, [])}
+            for s in sorted(set(za) | set(zb)):
+                xa, xb = za.get(s, {}), zb.get(s, {})
+                for n in sorted(set(xa) | set(xb)):
+                    va, vb = xa.get(n), xb.get(n)
+                    if _zahl(va) and _zahl(vb):
+                        gleich = round(float(va), 3) == round(float(vb), 3)
+                        diff = abs(float(va) - float(vb))
+                    else:
+                        gleich, diff = va == vb, float("inf")
+                    if not gleich:
+                        kenn.append({"h": h, "raum": s[0], "situation": s[1], "testtag": s[2],
+                                     "kennzahl": n, "a": va, "b": vb, "diff": diff})
+    elif was == "modellbau":
+        for k in sorted(set(ea["final"]) | set(eb["final"])):
+            xa, xb = ea["final"].get(k, {}), eb["final"].get(k, {})
+            paare[f"{k} Endwerte"] = (xa.get("werte", {}), xb.get("werte", {}))
+            paare[f"{k} ML-Werte"] = (xa.get("werte_ml", {}), xb.get("werte_ml", {}))
+            paare[f"{k} Struktur"] = ({"struktur": xa.get("struktur"),
+                                       "zusatz": ",".join(xa.get("zusatz", []))},
+                                      {"struktur": xb.get("struktur"),
+                                       "zusatz": ",".join(xb.get("zusatz", []))})
+        paare["gemeinsam"] = (ea["gemeinsam"], eb["gemeinsam"])
+        for st in ("C", "C2", "D", "C3", "C4"):
+            if st in ea or st in eb:
+                ll.append((f"Stufe {st}", ea.get(st, {}).get("ll"), eb.get(st, {}).get("ll")))
+        for k in sorted(set(ea["A"]) | set(eb["A"])):
+            ta_, tb_ = ea["A"].get(k, {}).get("tests", []), eb["A"].get(k, {}).get("tests", [])
+            for j in range(max(len(ta_), len(tb_))):
+                ta, tb = (ta_[j] if j < len(ta_) else {}), (tb_[j] if j < len(tb_) else {})
+                ll.append((f"{k} A {ta.get('klein')}→{ta.get('gross')} (2ΔlogL)", ta.get("lr"),
+                           tb.get("lr")))
+    elif was == "profil":
+        pa, pb = ea["parameter"]["p_ende"], eb["parameter"]["p_ende"]
+        paare["Raster"] = (dict(enumerate(pa["gitter"])), dict(enumerate(pb["gitter"])))
+        for i in range(max(len(pa["ll"]), len(pb["ll"]))):
+            g = pa["gitter"][i] if i < len(pa["gitter"]) else float("nan")
+            ll.append((f"p_ende = {g:.4f}", pa["ll"][i] if i < len(pa["ll"]) else None,
+                       pb["ll"][i] if i < len(pb["ll"]) else None))
+            paare[f"Punkt {i} ({g:.3f})"] = (pa["gem"][i] if i < len(pa["gem"]) else {},
+                                             pb["gem"][i] if i < len(pb["gem"]) else {})
+        ll.append(("Referenz", ea["ll_ref"], eb["ll_ref"]))
+    return paare, ll, kenn
+
+
+def vergleich_daten(a: dict, b: dict) -> dict:
+    """Zwei Messungen desselben Laufs gegenüberstellen. `befund` ist leer, wenn alle Grenzen
+    eingehalten sind (Parameter ≤ 0,1 % relativ, log L ≤ 0,001, Walk-Forward-Kennzahlen auf
+    3 Nachkommastellen gleich, gleicher Datenstand)."""
+    if a["lauf"] != b["lauf"]:
+        raise ValueError("Verschiedene Läufe")
+    paare, ll, kenn = _paare(a["lauf"], a["ergebnis"], b["ergebnis"])
+    pv = _param_vergleich(paare)
+    grob = sorted((p for p in pv if p["rel"] > GRENZE_PARAMETER), key=lambda p: -p["rel"])
+    ll_z = [{"wo": w, "a": x, "b": y,
+             "diff": abs(x - y) if _zahl(x) and _zahl(y) else (0.0 if x == y else float("inf"))}
+            for w, x, y in ll]
+    ll_grob = [z for z in ll_z if z["diff"] > GRENZE_LL]
+    befund = []
+    if a["pruefsumme"] != b["pruefsumme"]:
+        befund.append("verschiedener Datenstand")
+    if grob:
+        befund.append(f"{len(grob)} Parameter über 0,1 %")
+    if ll_grob:
+        befund.append(f"{len(ll_grob)} log-L-Werte über {GRENZE_LL:g}")
+    if kenn:
+        befund.append(f"{len(kenn)} Walk-Forward-Kennzahlen in der 3. Nachkommastelle")
+    return {"lauf": a["lauf"], "parameter": pv, "grob": grob, "ll": ll_z, "ll_grob": ll_grob,
+            "kennzahlen": kenn, "befund": befund,
+            "bitgleich": sum(p["rel"] == 0.0 for p in pv), "max_rel": max(
+                (p["rel"] for p in pv), default=0.0),
+            "max_ll": max((z["diff"] for z in ll_z), default=0.0)}
 
 
 def vergleich(datei_a: Path, datei_b: Path) -> str:
     """Bericht (Markdown): Laufzeiten und Ergebnisse zweier Messungen desselben Laufs."""
     a = json.loads(Path(datei_a).read_text(encoding="utf-8"))
     b = json.loads(Path(datei_b).read_text(encoding="utf-8"))
-    if a["lauf"] != b["lauf"]:
-        raise ValueError("Verschiedene Läufe")
-    was = a["lauf"]
+    v = vergleich_daten(a, b)
+    was = v["lauf"]
     z = [f"# Vergleich {was}: {a['commit']} gegen {b['commit']}", "",
-         f"Datenstand: {a['datenstand']} ({a['pruefsumme'][:12]}) gegen {b['datenstand']} "
-         f"({b['pruefsumme'][:12]})" + ("" if a["pruefsumme"] == b["pruefsumme"]
-                                         else " – **verschieden!**"), "",
+         f"**Befund: {'; '.join(v['befund']) if v['befund'] else 'keine Abweichung'}**", "",
+         (f"Datenstand: {a['datenstand']} ({a['pruefsumme'][:12]}) gegen {b['datenstand']} "
+          f"({b['pruefsumme'][:12]})"), "",
          "| | A | B | B/A |", "|---|---|---|---|"]
     for titel, wa, wb in (("Wanduhr (s)", a["wand_s"], b["wand_s"]),
                           ("CPU (s)", a["cpu"]["summe_s"], b["cpu"]["summe_s"]),
@@ -264,75 +369,26 @@ def vergleich(datei_a: Path, datei_b: Path) -> str:
         q = f"{wb / wa:.2f}" if wa and wb else "–"
         z.append(f"| {titel} | {wa if wa is None else round(wa, 1)} | "
                  f"{wb if wb is None else round(wb, 1)} | {q} |")
-    ea, eb = a["ergebnis"], b["ergebnis"]
-    paare: dict[str, tuple[dict, dict]] = {}
-    ll: list[tuple[str, float, float]] = []
-    kenn: list[dict] = []
-    if was == "nachtraining":
-        for k in ea:
-            paare[f"{k} Endwerte"] = (ea[k]["werte"], eb[k]["werte"])
-            paare[f"{k} ML-Werte"] = (ea[k]["werte_ml"], eb[k]["werte_ml"])
-            ll.append((k, ea[k]["ll_ml"], eb[k]["ll_ml"]))
-            for kl in ea[k]["c"]:
-                paare[f"{k} Kalibrierung {kl}"] = (dict(enumerate(ea[k]["c"][kl])),
-                                                   dict(enumerate(eb[k]["c"][kl])))
-    elif was == "walkforward":
-        wb_ = {(w["raum"], w["testtag"]): w for w in eb["werte"]}
-        for w in ea["werte"]:
-            schl = (w["raum"], w["testtag"])
-            paare[f"{schl[0]} {schl[1]}"] = (
-                {n: v for n, v in w.items() if n not in ("raum", "testtag")},
-                {n: v for n, v in wb_[schl].items() if n not in ("raum", "testtag")})
-        for h in ("60", "120"):
-            for za, zb in zip(ea["kennzahlen"][h], eb["kennzahlen"][h], strict=True):
-                for n, va in za.items():
-                    vb = zb[n]
-                    if isinstance(va, float) and isinstance(vb, float):
-                        if round(va, 3) != round(vb, 3):
-                            kenn.append({"h": h, "raum": za["Raum"], "situation": za["Situation"],
-                                         "testtag": za["Testtag"], "kennzahl": n, "a": va,
-                                         "b": vb})
-                    elif va != vb:
-                        kenn.append({"h": h, "raum": za["Raum"], "situation": za["Situation"],
-                                     "testtag": za["Testtag"], "kennzahl": n, "a": va, "b": vb})
-    elif was == "modellbau":
-        for k in ea["final"]:
-            paare[f"{k} Endwerte"] = (ea["final"][k]["werte"], eb["final"][k]["werte"])
-            paare[f"{k} ML-Werte"] = (ea["final"][k]["werte_ml"], eb["final"][k]["werte_ml"])
-        paare["gemeinsam"] = (ea["gemeinsam"], eb["gemeinsam"])
-        for st in ("C", "C2", "D", "C3"):
-            if st in ea and "ll" in ea[st]:
-                ll.append((f"Stufe {st}", ea[st]["ll"], eb[st]["ll"]))
-        for k in ea["A"]:
-            for ta, tb in zip(ea["A"][k]["tests"], eb["A"][k]["tests"], strict=True):
-                ll.append((f"{k} A {ta['klein']}→{ta['gross']} (2ΔlogL)", ta["lr"], tb["lr"]))
-    elif was == "profil":
-        pa, pb = ea["parameter"]["p_ende"], eb["parameter"]["p_ende"]
-        for g, la, lb in zip(pa["gitter"], pa["ll"], pb["ll"], strict=True):
-            ll.append((f"p_ende = {g:.4f}", la, lb))
-        for i, (ga, gb) in enumerate(zip(pa["gem"], pb["gem"], strict=True)):
-            paare[f"Punkt {i} ({pa['gitter'][i]:.3f})"] = (ga, gb)
-        ll.append(("Referenz", ea["ll_ref"], eb["ll_ref"]))
-    pv = _param_vergleich(paare)
-    grob = [p for p in pv if p["rel"] > 1e-3]
+    pv, grob = v["parameter"], v["grob"]
     z += ["", f"## Parameter ({len(pv)} Werte)", "",
-          (f"Größte relative Abweichung: {max((p['rel'] for p in pv), default=0.0):.2e}; "
-           f"über 0,1 %: {len(grob)}"), ""]
+          (f"Größte relative Abweichung: {v['max_rel']:.2e}; über 0,1 %: {len(grob)}; "
+           f"bitgleich: {v['bitgleich']} von {len(pv)}"), ""]
     if grob:
         z += ["| wo | Parameter | A | B | relativ |", "|---|---|---|---|---|"]
         z += [f"| {p['wo']} | {p['parameter']} | {p['a']} | {p['b']} | {p['rel']:.2e} |"
-              for p in sorted(grob, key=lambda p: -p["rel"])[:40]]
-    if ll:
-        d = [abs(x - y) for _, x, y in ll if x is not None and y is not None]
-        z += ["", "## log L", "", f"Größte Differenz: {max(d, default=0.0):.4f}", "",
-              "| wo | A | B | B − A |", "|---|---|---|---|"]
-        z += [f"| {w} | {x:.3f} | {y:.3f} | {y - x:+.4f} |" for w, x, y in ll]
+              for p in grob[:40]]
+    if v["ll"]:
+        fmt = lambda x: f"{x:.3f}" if _zahl(x) else "fehlt"
+        z += ["", "## log L", "", f"Größte Differenz: {v['max_ll']:.4g}", "",
+              "| wo | A | B | Betrag der Differenz |", "|---|---|---|---|"]
+        z += [f"| {e['wo']} | {fmt(e['a'])} | {fmt(e['b'])} | {e['diff']:.4g} |" for e in v["ll"]]
     if was == "walkforward":
+        kenn = v["kennzahlen"]
         z += ["", "## Walk-Forward-Kennzahlen (auf 3 Nachkommastellen)", "",
               f"Abweichende Werte: {len(kenn)}", ""]
         if kenn:
-            z += ["| h | Raum | Situation | Testtag | Kennzahl | A | B |",
-                  "|---|---|---|---|---|---|---|"]
+            z += ["| h | Raum | Situation | Testtag | Kennzahl | A | B | Betrag der Differenz |",
+                  "|---|---|---|---|---|---|---|---|"]
             z += [f"| {k['h']} | {k['raum']} | {k['situation']} | {k['testtag']} | "
-                  f"{k['kennzahl']} | {k['a']} | {k['b']} |" for k in kenn[:60]]
+                  f"{k['kennzahl']} | {k['a']} | {k['b']} | {k['diff']:.2e} |" for k in kenn[:60]]
     return "\n".join(z) + "\n"

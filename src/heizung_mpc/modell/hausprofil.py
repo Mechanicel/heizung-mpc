@@ -18,6 +18,7 @@ import itertools
 import numpy as np
 import pandas as pd
 
+from . import parallel
 from .modellbau import _fit_gemeinsam, _parallel, _w_schaetze, zusatz_von
 from .raumdaten import RaumDaten, lade_raumdaten, training
 from .schaetzung import FitErgebnis
@@ -80,37 +81,38 @@ def profil_gemeinsam(raeume: list[str], fits: dict[str, FitErgebnis], gem: dict[
     """Profile der gemeinsamen Parameter `namen`; dazu einzelne Punkte, an denen mehrere
     Werte zugleich festgehalten werden (`zusatzpunkte`, z. B. das bisherige Profil).
     `punkte`: Zahl der Rasterpunkte je Parameter (Standard: festes Raster, siehe `gitter`)."""
-    daten = {k: lade_raumdaten(k) for k in raeume}
-    ll_ref, f_ref, g_ref = _punkt(daten, fits, gem, {}, tage, kerne)
-    ausgabe(f"  Referenz Σ log L = {ll_ref:.2f}: "
-            + ", ".join(f"{n} = {v:.4g}" for n, v in g_ref.items()))
-    erg: dict = {"ll_ref": ll_ref, "gem_ref": g_ref, "parameter": {}, "punkte": {}}
-    for name in namen:
-        pts = gitter(name, g_ref[name], punkte)
-        ml = g_ref[name]
-        lls = {ml: ll_ref}
-        gems = {ml: g_ref}
-        for seite in ([p for p in pts if p > ml], [p for p in reversed(pts) if p < ml]):
-            f_akt, g_akt = f_ref, g_ref  # je Seite vom Optimum aus nach außen, warm gestartet
-            for v in seite:
-                ll, f_akt, g_akt = _punkt(daten, f_akt, g_akt, {name: v}, tage, kerne)
-                lls[v], gems[v] = ll, g_akt
-                ausgabe(f"  {name} = {v:.4g}: Σ log L = {ll:.2f} (Δ = {2 * (ll_ref - ll):.2f})")
-        erg["parameter"][name] = {"gitter": pts, "ll": [lls[p] for p in pts], "ml": ml,
-                                  "gem": [gems[p] for p in pts]}
-    for titel, fest in zusatzpunkte.items():
-        ll, _f, g = _punkt(daten, f_ref, g_ref, fest, tage, kerne)
-        erg["punkte"][titel] = {"fest": fest, "ll": ll, "gem": g}
-        ausgabe(f"  {titel}: Σ log L = {ll:.2f} (Δ = {2 * (ll_ref - ll):.2f})")
-    # Liegt ein Rasterpunkt über der Referenz, war die Referenz kein Optimum: Bezug = Bestwert
-    ll_best = max([ll_ref, *(x for p in erg["parameter"].values() for x in p["ll"])])
-    erg["ll_best"] = ll_best
-    for p in erg["parameter"].values():
-        p["delta"] = [max(0.0, 2 * (ll_best - x)) for x in p["ll"]]
-        p["bereich"] = bereich_95(p["gitter"], p["delta"])
-    for p in erg["punkte"].values():
-        p["delta"] = max(0.0, 2 * (ll_best - p["ll"]))
-    return erg
+    with parallel.rechenpool():  # Rechenprozesse und Raumdaten über alle Punkte behalten
+        daten = {k: lade_raumdaten(k) for k in raeume}
+        ll_ref, f_ref, g_ref = _punkt(daten, fits, gem, {}, tage, kerne)
+        ausgabe(f"  Referenz Σ log L = {ll_ref:.2f}: "
+                + ", ".join(f"{n} = {v:.4g}" for n, v in g_ref.items()))
+        erg: dict = {"ll_ref": ll_ref, "gem_ref": g_ref, "parameter": {}, "punkte": {}}
+        for name in namen:
+            pts = gitter(name, g_ref[name], punkte)
+            ml = g_ref[name]
+            lls = {ml: ll_ref}
+            gems = {ml: g_ref}
+            for seite in ([p for p in pts if p > ml], [p for p in reversed(pts) if p < ml]):
+                f_akt, g_akt = f_ref, g_ref  # je Seite vom Optimum aus nach außen, warm gestartet
+                for v in seite:
+                    ll, f_akt, g_akt = _punkt(daten, f_akt, g_akt, {name: v}, tage, kerne)
+                    lls[v], gems[v] = ll, g_akt
+                    ausgabe(f"  {name} = {v:.4g}: Σ log L = {ll:.2f} (Δ = {2 * (ll_ref - ll):.2f})")
+            erg["parameter"][name] = {"gitter": pts, "ll": [lls[p] for p in pts], "ml": ml,
+                                      "gem": [gems[p] for p in pts]}
+        for titel, fest in zusatzpunkte.items():
+            ll, _f, g = _punkt(daten, f_ref, g_ref, fest, tage, kerne)
+            erg["punkte"][titel] = {"fest": fest, "ll": ll, "gem": g}
+            ausgabe(f"  {titel}: Σ log L = {ll:.2f} (Δ = {2 * (ll_ref - ll):.2f})")
+        # Liegt ein Rasterpunkt über der Referenz, war die Referenz kein Optimum: Bezug = Bestwert
+        ll_best = max([ll_ref, *(x for p in erg["parameter"].values() for x in p["ll"])])
+        erg["ll_best"] = ll_best
+        for p in erg["parameter"].values():
+            p["delta"] = [max(0.0, 2 * (ll_best - x)) for x in p["ll"]]
+            p["bereich"] = bereich_95(p["gitter"], p["delta"])
+        for p in erg["punkte"].values():
+            p["delta"] = max(0.0, 2 * (ll_best - p["ll"]))
+        return erg
 
 
 def bereich_95(werte: list[float], delta: list[float]) -> dict:

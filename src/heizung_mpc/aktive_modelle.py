@@ -23,7 +23,7 @@ from .db import modelle as dbm
 from .entitaeten import RAEUME
 from .konfig import REPO_KONFIG, TZ
 from .modell.modellbau import kalibrier_text
-from .modell.raumdaten import lade_raumdaten
+from .modell.raumdaten import lade_raumdaten, zwischenspeicher
 
 DATEI = REPO_KONFIG / "aktive_modelle.toml"
 
@@ -79,7 +79,9 @@ def nachtrainieren(eng, raeume: list[str] | None = None, ausgabe=print,
     raeume = [k for k in (raeume or list(RAEUME)) if k in rezepte]
     train = (BEGINN, ende or trainingsende())
     ids = {}
-    with db.lauf(eng, "nachtraining", {"raeume": raeume, "bis": str(train[1])}) as lauf:
+    # geladene Minuten behalten: jeder Raum braucht auch die Fühler der anderen Räume
+    with db.lauf(eng, "nachtraining", {"raeume": raeume, "bis": str(train[1])}) as lauf, \
+            zwischenspeicher():
         for k in raeume:
             r = rezepte[k]
             d = lade_raumdaten(k, eng=eng)

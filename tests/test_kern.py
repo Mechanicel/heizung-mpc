@@ -1,0 +1,226 @@
+"""Der feste Kern (`modell/kern.py`) rechnet Bit für Bit wie die allgemeinen Kerne in
+`raummodell.py`, und die Wiederverwendung von Zwischenergebnissen ändert keine Zahl."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from heizung_mpc.modell import kern
+from heizung_mpc.modell import raummodell as rm
+from heizung_mpc.modell.raumdaten import RaumDaten
+from heizung_mpc.modell.schaetzung import HORIZONTE_TEST, Modell
+
+N = 900
+STRUKTUR_JE_NZ = {1: "L", 2: "LHT", 3: "LHWT"}
+
+
+def _eingaenge(seed: int) -> dict:
+    """Ein Verlauf mit Heizphasen, gebrochenen Ventilwerten, Messlücken und Rampen in a(t)."""
+    rng = np.random.default_rng(seed)
+    minute_tag = (np.arange(N) + 3 * 60.0) % 1440
+    u = np.zeros(N)
+    for start in range(40, N - 80, 130):
+        u[start:start + int(rng.integers(8, 45))] = float(rng.choice([0.15, 0.3, 0.55, 1.0]))
+    y = np.full(N, np.nan)
+    wo = rng.random(N) < 0.08
+    y[wo] = np.round((18.5 + rng.normal(0, 0.4, N))[wo] * 5) / 5
+    y[0] = 18.4
+    sigma = np.where(rng.random(N) < 0.5, 0.07, 0.12)
+    maske = np.ones(N, bool)
+    maske[:60] = False
+    return {"minute_tag": minute_tag, "u": u, "y": y, "sigma": sigma, "maske": maske,
+            "t_aussen": 3.0 + np.cumsum(rng.normal(0, 0.02, N)),
+            "sonne": np.clip(np.sin(np.arange(N) / 200.0), 0, None) * 0.6,
+            "t_nb": 18.0 + np.cumsum(rng.normal(0, 0.01, N))}
+
+
+def _werte(seed: int, **zusatz: float) -> dict[str, float]:
+    """Startwerte, zufällig verschoben (wie Zwischenschritte einer Optimierung)."""
+    rng = np.random.default_rng(100 + seed)
+    w = rm.startwerte() | {"p_ende": 4.3, "tau_an": 45.0}
+    for n in ("tau_lade", "tau_hk", "r_h", "tau_la", "tau_lw", "r_w", "gamma", "q_h", "q_a",
+              "q_w", "g_sonne", "k_steig", "totzeit", "p_heiz"):
+        z = float(np.clip(rm.z_aus_wert(n, w[n]) + rng.normal(0, 0.08), 0.02, 0.98))
+        w[n] = rm.wert_aus_z(n, z)
+    return w | zusatz
+
+
+def _allgemein(nz: int, w: dict, e: dict, k_nb: float = 0.0):
+    """Filterlauf mit dem allgemeinen Kern; dazu alles, was der feste Kern als Eingang braucht."""
+    s = rm.STRUKTUREN[STRUKTUR_JE_NZ[nz]]
+    w = w | {"k_nb": k_nb}
+    a0, a1, b = rm.matrizen(s, w)
+    a_arr = rm.hausheizung(e["minute_tag"], w)
+    u = rm.verzoegert(e["u"], w["totzeit"]) if "totzeit" in s.parameter else e["u"]
+    x0, p0, q = np.full(nz, 18.4), rm.anfangs_kovarianz(s), rm.rauschen(s, w)
+    erg = rm.kalman_lauf(a0, a1, b, s.luft, w["gamma"], u, a_arr, a_arr, e["t_aussen"],
+                         e["sonne"], e["t_nb"], e["y"], e["sigma"], e["maske"], x0, p0, q, True)
+    return s, w, (a0, a1, b), a_arr, u, (x0, p0, q), erg
+
+
+def _fest(nz: int, s, w, mat, a_arr, u, start, e, cache=None):
+    a0, a1, b = mat
+    x0, p0, q = start
+    cache = rm._neuer_cache(nz) if cache is None else cache
+    xs, ps = np.full((N, nz), np.nan), np.full((N, nz, nz), np.nan)
+    innov, svar = np.full(N, np.nan), np.full(N, np.nan)
+    fk, dk = np.empty((N, nz, nz)), np.empty((N, nz))
+    filterlauf, _ = kern.kerne(nz)
+    ll, n_mess = filterlauf(a0, a1, b, s.luft, rm.stellgroesse(w["gamma"], u, a_arr), a_arr,
+                            e["t_aussen"], e["sonne"], e["t_nb"], e["y"], e["sigma"], e["maske"],
+                            x0, p0, q, cache[0], cache[1], cache[2], True, xs, ps, True, innov,
+                            svar, True, fk, dk)
+    return (ll, n_mess, xs, ps, innov, svar), fk, dk
+
+
+def _gleich(a, b) -> None:
+    for x, y in zip(a, b, strict=True):
+        if isinstance(x, np.ndarray):
+            np.testing.assert_array_equal(x, y)  # NaN an derselben Stelle gilt als gleich
+        else:
+            assert x == y
+
+
+@pytest.mark.parametrize("nz", [1, 2, 3])
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_filterlauf_bitgleich_zum_allgemeinen_kern(nz: int, seed: int) -> None:
+    e = _eingaenge(seed)
+    s, w, mat, a_arr, u, start, soll = _allgemein(nz, _werte(seed), e)
+    ist, _fk, _dk = _fest(nz, s, w, mat, a_arr, u, start, e)
+    assert soll[1] > 20 and np.isfinite(soll[0])
+    _gleich(soll, ist)
+
+
+@pytest.mark.parametrize("nz", [1, 2, 3])
+def test_filterlauf_mit_nachbarkopplung_bitgleich(nz: int) -> None:
+    e = _eingaenge(5)
+    s, w, mat, a_arr, u, start, soll = _allgemein(nz, _werte(5), e, k_nb=0.004)
+    ist, _fk, _dk = _fest(nz, s, w, mat, a_arr, u, start, e)
+    _gleich(soll, ist)
+
+
+@pytest.mark.parametrize("nz", [1, 2, 3])
+def test_stuetzstellen_aus_frueherem_lauf_aendern_nichts(nz: int) -> None:
+    """Derselbe Cache, erst mit anderer Ventilkennlinie gefüllt (andere Stützstellen), dann
+    für den eigentlichen Lauf weiterverwendet: gleiche Zahlen wie mit frischem Cache."""
+    e = _eingaenge(3)
+    s, w, mat, a_arr, u, start, soll = _allgemein(nz, _werte(3), e)
+    cache = rm._neuer_cache(nz)
+    _fest(nz, s, w | {"gamma": 0.9 * w["gamma"]}, mat, a_arr, u, start, e, cache)
+    gefuellt = int(cache[2].sum())
+    ist, _fk, _dk = _fest(nz, s, w, mat, a_arr, u, start, e, cache)
+    assert gefuellt > 0 and int(cache[2].sum()) >= gefuellt
+    _gleich(soll, ist)
+
+
+@pytest.mark.parametrize("nz", [1, 2, 3])
+@pytest.mark.parametrize("mit_varianz", [False, True])
+def test_vorhersagen_bitgleich_zum_allgemeinen_kern(nz: int, mit_varianz: bool) -> None:
+    e = _eingaenge(7)
+    s, w, mat, a_arr, u, start, soll = _allgemein(nz, _werte(7), e)
+    a0, a1, b = mat
+    _ll, _n, xs, ps, _i, _s = soll
+    starts = np.arange(30, N, 13, dtype=np.int64)  # die letzten reichen über das Datenende
+    horizonte = np.array([30, 60, 120], dtype=np.int64)
+    mu, var = rm.vorhersagen_mehrere(a0, a1, b, s.luft, w["gamma"], u, a_arr, a_arr,
+                                     e["t_aussen"], e["sonne"], e["t_nb"], starts, xs, ps,
+                                     start[2], horizonte, mit_varianz, np.empty((0, 0)))
+    ist, fk, dk = _fest(nz, s, w, mat, a_arr, u, start, e)
+    _, vorhersagen = kern.kerne(nz)
+    mu2, var2 = vorhersagen(fk, dk, s.luft, starts, ist[2], ist[3], start[2], horizonte,
+                            mit_varianz)
+    assert np.isnan(mu[-1]).any() and np.isfinite(mu[0]).all()
+    np.testing.assert_array_equal(mu, mu2)
+    np.testing.assert_array_equal(var, var2)
+
+
+def test_kein_fester_kern_fuer_vier_zustaende() -> None:
+    with pytest.raises(ValueError):
+        kern.kerne(4)
+
+
+# ---------------------------------------------------------------- über `Modell`
+
+
+def _raumdaten(seed: int = 11) -> RaumDaten:
+    e = _eingaenge(seed)
+    idx = pd.date_range("2030-01-01 03:00", periods=N, freq="min", tz="Europe/Berlin")
+    fuehler = pd.Series(e["y"]).ffill().to_numpy()
+    richtung = np.sign(np.nan_to_num(np.diff(fuehler, prepend=fuehler[0]))) * ~np.isnan(e["y"])
+    abschnitt = (np.arange(N) >= N // 2).astype(np.int64)
+    return RaumDaten("WZ", idx, e["u"], e["t_aussen"], e["sonne"], e["minute_tag"], e["y"],
+                     e["sigma"], np.ones(N, bool), fuehler, pd.DataFrame(index=idx), richtung,
+                     e["t_nb"], abschnitt)
+
+
+FAELLE = {
+    "L": ("L", {}),
+    "LHT": ("LHT", {}),
+    "LHW": ("LHW", {}),
+    "LHWT": ("LHWT", {}),
+    "LHWT+": ("LHWT+", {"tau_wa": 4000.0}),
+    "Versatz": ("LHWT", {"fuehler_versatz": 0.06}),
+    "Totbereich": ("LHWT", {"u0": 0.12}),
+    "Totbereich je Abschnitt": ("LHWT", {"u0": 0.1, "u0_d0": 0.03, "u0_d1": -0.04}),
+    "Steigleitung": ("LHWT", {"tau_steig": 40.0, "steig_verz": 12.0}),
+    "Nachbarn": ("LHWT", {"k_nb": 0.004}),
+    "Exponent": ("LHWT", {"hk_exp": 1.3}),
+}
+
+
+def _alles(m: Modell, d: RaumDaten) -> list:
+    maske = d.maske(d.index[60], d.index[-1])
+    starts = np.arange(40, N - 10, 17, dtype=np.int64)
+    (ll, n_mess, xs, ps, innov, svar), a_arr = m.lauf(d, maske, True)
+    erg = [ll, n_mess, xs, ps, innov, svar, a_arr, m.log_likelihood(d, maske),
+           *m.lauf(d, maske, False)[0][:2]]
+    for mit_varianz in (False, True):
+        erg += m.vorhersage(d, starts, mit_varianz, HORIZONTE_TEST)
+    for zukunft in ("halten", "zu"):
+        erg += m.vorhersage(d, starts, True, HORIZONTE_TEST, zukunft=zukunft)
+    return erg
+
+
+@pytest.mark.parametrize("fall", list(FAELLE))
+def test_modell_schneller_weg_wie_allgemeiner_weg(fall: str, monkeypatch) -> None:
+    """Filter, log L und Vorhersagen über `Modell`: der feste Kern (mit wiederverwendeten
+    Zwischenergebnissen) gegen den allgemeinen Kern auf einem unberührten Datensatz."""
+    struktur, zusatz = FAELLE[fall]
+    w = _werte(11, **zusatz)
+    s = rm.STRUKTUREN[struktur]
+    d = _raumdaten()
+    # der Speicher von d ist schon von anderen Modellen benutzt (andere Matrizen, andere Totzeit)
+    for anders in ({"tau_la": w["tau_la"] * 1.3}, {"totzeit": 5.5}, {"gamma": 0.8}):
+        _alles(Modell(s, w | anders), d)
+    ist = _alles(Modell(s, w), d)
+    monkeypatch.setattr(kern, "MAX_ZUSTAENDE", 0)  # nur noch die allgemeinen Kerne
+    soll = _alles(Modell(s, w), _raumdaten())
+    _gleich(soll, ist)
+
+
+def test_gleiche_zahlen_ohne_geliehenen_speicher() -> None:
+    """Ist der Arbeitsspeicher vergeben (anderer Rechenfaden), wird mit frischen Feldern
+    gerechnet; das Ergebnis ist dasselbe."""
+    d = _raumdaten()
+    m = Modell(rm.STRUKTUREN["LHWT"], _werte(11))
+    soll = _alles(m, d)
+    assert d.speicher.leihen()
+    try:
+        ist = _alles(m, d)
+    finally:
+        d.speicher.zurueck()
+    _gleich(soll, ist)
+
+
+def test_kopie_der_daten_beginnt_mit_leerem_speicher() -> None:
+    import dataclasses
+
+    d = _raumdaten()
+    m = Modell(rm.STRUKTUREN["LHWT"], _werte(11))
+    m.log_likelihood(d, np.ones(N, bool))
+    kopie = dataclasses.replace(d, fuehler=d.fuehler + 1.0)
+    assert kopie.speicher is not d.speicher
+    assert kopie.t0 == d.t0 + 1.0
+    assert d.ausschnitt(d.index[10], d.index[100]).speicher is not d.speicher

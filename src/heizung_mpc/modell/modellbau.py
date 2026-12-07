@@ -21,11 +21,10 @@ gemeinsamen Parametern – bis sich die Summe um weniger als 0,5 verbessert.
 
 from __future__ import annotations
 
-import multiprocessing
 import os
 import time
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from functools import partial
 
@@ -38,7 +37,7 @@ from ..entitaeten import OHNE_STEIGLEITUNG
 from . import nacht, parallel
 from . import raummodell as rm
 from .mehrschritt import kalibriere, mehrschritt_fit
-from .parallel import abbilden, setze_threads
+from .parallel import setze_threads
 from .raumdaten import VORLAUF, RaumDaten, lade_raumdaten, training
 from .schaetzung import (
     FTOL,
@@ -127,10 +126,7 @@ def _parallel(fn, auftraege: list[tuple], kerne: int, ausgabe) -> list[dict]:
         erg = [fn(*a) for a in auftraege]
     else:
         threads = int(os.environ.get("HEIZUNG_THREADS", "0")) or max(1, parallel.kerne() // n)
-        # „spawn“ wie unter Windows: Mit „fork“ (Standard unter Linux) erben die Prozesse die
-        # offene Datenbankverbindung des Elternprozesses und stören sich gegenseitig.
-        with ProcessPoolExecutor(max_workers=n, initializer=setze_threads, initargs=(threads,),
-                                 mp_context=multiprocessing.get_context("spawn")) as pool:
+        with parallel.prozesse(n, threads) as pool:
             erg = list(pool.map(fn, *zip(*auftraege, strict=True)))
     for r in erg:
         for z in r.get("protokoll", []):
@@ -208,26 +204,34 @@ def _fit_gemeinsam(daten: dict[str, RaumDaten], fits: dict[str, FitErgebnis],
     masken = {k: a.maske(*train) for k, a in ausschnitte.items()}
     par = Parametrisierung(gem, list(namen))
 
-    def nll(z: np.ndarray) -> float:
-        g = par.werte_aus(z)
+    raeume = list(ausschnitte)
 
-        def eines(k: str) -> float:
-            m = Modell(rm.STRUKTUREN[fits[k].struktur], fits[k].werte | g)
-            return m.log_likelihood(ausschnitte[k], masken[k])
+    def schaetze_mit(karte: Callable) -> np.ndarray:
+        def nll(z: np.ndarray) -> float:
+            g = par.werte_aus(z)
 
-        # die Räume sind unabhängig: parallel rechnen, in fester Reihenfolge aufsummieren
-        tot = 0.0
-        for ll in abbilden(eines, list(ausschnitte), threads=len(ausschnitte)):
-            tot -= ll
-        return tot if np.isfinite(tot) else 1e12
+            def eines(k: str) -> float:
+                m = Modell(rm.STRUKTUREN[fits[k].struktur], fits[k].werte | g)
+                return m.log_likelihood(ausschnitte[k], masken[k])
 
-    z = par.z0()
-    z = minimize(nll, z, method="Powell", bounds=par.grenzen,
-                 options={"maxfev": 4000, "xtol": 1e-4, "ftol": FTOL}).x
-    res = minimize(nll, z, method="L-BFGS-B", bounds=par.grenzen,
-                   options={"maxiter": 500, "eps": 1e-6, "ftol": FTOL})
-    z = res.x if res.fun <= nll(z) else z
-    return par.werte_aus(z)
+            # die Räume sind unabhängig: parallel rechnen, in fester Reihenfolge aufsummieren
+            tot = 0.0
+            for ll in karte(eines, raeume):
+                tot -= ll
+            return tot if np.isfinite(tot) else 1e12
+
+        z = par.z0()
+        z = minimize(nll, z, method="Powell", bounds=par.grenzen,
+                     options={"maxfev": 4000, "xtol": 1e-4, "ftol": FTOL}).x
+        res = minimize(nll, z, method="L-BFGS-B", bounds=par.grenzen,
+                       options={"maxiter": 500, "eps": 1e-6, "ftol": FTOL})
+        return res.x if res.fun <= nll(z) else z
+
+    if len(raeume) <= 1:
+        return par.werte_aus(schaetze_mit(lambda f, punkte: [f(p) for p in punkte]))
+    # ein Thread je Raum, für alle Auswertungen dieser Schätzung dieselben Threads
+    with ThreadPoolExecutor(max_workers=len(raeume)) as threads:
+        return par.werte_aus(schaetze_mit(threads.map))
 
 
 def gemeinsam_schaetzen(raeume: list[str], fits: dict[str, FitErgebnis],
@@ -330,7 +334,8 @@ def modellbau(eng, raeume: list[str], tage: int | None = None, kerne: int | None
     with db.lauf(eng, "modellbau", {"raeume": raeume, "tage": tage, "neu": neu,
                                          "ab": ab}) as lauf:
         sp = Speicher(eng, lauf, training(tage), neu, ab)
-        prot = _modellbau(sp, lauf, raeume, tage, kerne, ausgabe, versuch)
+        with parallel.rechenpool():  # Rechenprozesse und Raumdaten über alle Stufen behalten
+            prot = _modellbau(sp, lauf, raeume, tage, kerne, ausgabe, versuch)
         lauf.melde(f"fertig nach {prot['laufzeit_s']:.0f} s")
     return prot
 

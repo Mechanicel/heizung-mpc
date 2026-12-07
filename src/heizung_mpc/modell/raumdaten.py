@@ -9,6 +9,9 @@ Messmodell:
 
 from __future__ import annotations
 
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -48,6 +51,45 @@ def testtage(index: pd.DatetimeIndex, ab: pd.Timestamp | None = None) -> list[Ze
     return tage
 
 
+class Arbeitsspeicher:
+    """Zwischenergebnisse und Arbeitsfelder für wiederholte Filterläufe über dieselben Daten
+    (eine Schätzung wertet das Modell tausendfach auf demselben `RaumDaten` aus). Gehört zu
+    genau einem `RaumDaten`. Was hier liegt, ändert kein Ergebnis: Es spart nur, dasselbe
+    noch einmal zu rechnen oder Felder neu anzulegen (siehe `schaetzung.Modell`).
+
+    - `zuletzt`: je Name der zuletzt gerechnete Wert samt seinem Schlüssel (z. B. a(t) zu den
+      Parametern der Hausheizung). Die Werte sind Felder, die niemand verändern darf.
+    - `fg`, `felder`: Stützstellen der Diskretisierung und Arbeitsfelder des Filters. In sie
+      wird geschrieben; `leihen()` gibt sie deshalb höchstens einem Rechenfaden gleichzeitig.
+      Wer sie nicht bekommt, rechnet mit frischen Feldern."""
+
+    def __init__(self) -> None:
+        self._sperre = threading.Lock()
+        self._zuletzt: dict[str, tuple] = {}
+        self.fg_schluessel: bytes | None = None  # A₀, A₁, zu denen `fg` gehört
+        self.fg: tuple | None = None  # Stützstellen für F, G (raummodell._neuer_cache)
+        self.felder: dict = {}
+
+    def zuletzt(self, name: str, schluessel: object, rechne: Callable[[], object]) -> object:
+        """Wert zu `schluessel`; gerechnet wird nur, wenn der Schlüssel ein anderer ist als
+        beim vorigen Aufruf mit diesem Namen."""
+        eintrag = self._zuletzt.get(name)
+        if eintrag is not None and eintrag[0] == schluessel:
+            return eintrag[1]
+        wert = rechne()
+        self._zuletzt[name] = (schluessel, wert)
+        return wert
+
+    def leihen(self) -> bool:
+        return self._sperre.acquire(blocking=False)
+
+    def zurueck(self) -> None:
+        self._sperre.release()
+
+    def __reduce__(self):  # beim Übertragen in einen anderen Prozess leer neu anlegen
+        return (Arbeitsspeicher, ())
+
+
 @dataclass
 class RaumDaten:
     kuerzel: str
@@ -67,6 +109,9 @@ class RaumDaten:
     # Datenbestand) und Leerweg des Thermostats je Minute – für den Totbereich je Abschnitt
     abschnitt: np.ndarray | None = None
     leerweg: np.ndarray | None = None
+    # nicht Teil des Konstruktors: jede Kopie (ausschnitt, dataclasses.replace) beginnt leer
+    speicher: Arbeitsspeicher = field(default_factory=Arbeitsspeicher, init=False, repr=False,
+                                      compare=False)
 
     def maske(self, von: pd.Timestamp, bis: pd.Timestamp) -> np.ndarray:
         return np.asarray((self.index >= von) & (self.index < bis))
@@ -115,7 +160,9 @@ class RaumDaten:
 
     @property
     def t0(self) -> float:
-        return float(self.fuehler[~np.isnan(self.fuehler)][0])
+        """Erster Fühlerwert (Startwert des Filters)."""
+        return self.speicher.zuletzt(
+            "t0", None, lambda: float(self.fuehler[~np.isnan(self.fuehler)][0]))
 
 
 def messungen(fuehler: pd.Series, fit_ok: pd.Series, mit_richtung: bool = False):
@@ -147,7 +194,49 @@ def messungen(fuehler: pd.Series, fit_ok: pd.Series, mit_richtung: bool = False)
     return y, sig
 
 
+# Geladene Daten je Prozess, solange eingeschaltet (sonst None): Ein Lauf lädt dieselben Räume
+# viele Male (jeder Raum braucht auch die Fühler der anderen; der Modellbau lädt je Stufe
+# neu). Eingeschaltet wird nur für die Dauer eines Laufs (`zwischenspeicher`) bzw. in
+# Rechenprozessen, die nur für einen Lauf leben (`zwischenspeicher_ein`): In dieser Zeit
+# ändern sich die Daten nicht. Die gespeicherten `RaumDaten` werden mehrfach herausgegeben
+# und dürfen nicht verändert werden (das gilt ohnehin).
+_ZWISCHEN: dict | None = None
+
+
+def zwischenspeicher_ein() -> None:
+    """Geladene Daten in diesem Prozess behalten (für Rechenprozesse eines Laufs)."""
+    global _ZWISCHEN
+    if _ZWISCHEN is None:
+        _ZWISCHEN = {}
+
+
+@contextmanager
+def zwischenspeicher() -> Iterator[None]:
+    """Für die Dauer des Blocks geladene Daten behalten (verschachtelt erlaubt)."""
+    global _ZWISCHEN
+    if _ZWISCHEN is not None:
+        yield
+        return
+    _ZWISCHEN = {}
+    try:
+        yield
+    finally:
+        _ZWISCHEN = None
+
+
+def _aus_zwischenspeicher(schluessel: tuple, lade: Callable[[], object]) -> object:
+    if _ZWISCHEN is None:
+        return lade()
+    if schluessel not in _ZWISCHEN:
+        _ZWISCHEN[schluessel] = lade()
+    return _ZWISCHEN[schluessel]
+
+
 def _minuten(kuerzel: str, eng) -> pd.DataFrame | None:
+    return _aus_zwischenspeicher(("minuten", kuerzel), lambda: _lade_minuten(kuerzel, eng))
+
+
+def _lade_minuten(kuerzel: str, eng) -> pd.DataFrame | None:
     from ..db import datenstand, engine, rohwerte
 
     if (o := datenstand.ordner()) is not None:  # eingefrorener Datenstand (Messläufe)
@@ -176,6 +265,10 @@ def nachbar_temperatur(kuerzel: str, index: pd.DatetimeIndex, eigene: pd.Series,
 
 def lade_raumdaten(kuerzel: str, eng=None) -> RaumDaten:
     """Raumdaten für das Modell aus der Datenbank (Tabelle `minuten`)."""
+    return _aus_zwischenspeicher(("raum", kuerzel), lambda: _lade_raumdaten(kuerzel, eng))
+
+
+def _lade_raumdaten(kuerzel: str, eng) -> RaumDaten:
     df = _minuten(kuerzel, eng)
     if df is None:
         raise RuntimeError(f"Keine aufbereiteten Daten für {kuerzel} – erst `aufbereiten`.")
