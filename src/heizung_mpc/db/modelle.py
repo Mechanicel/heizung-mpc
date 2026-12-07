@@ -181,3 +181,14 @@ def lade_diagnose(eng: Engine, raum: str, stufe: str) -> dict | None:
                            "ORDER BY erstellt DESC, id DESC LIMIT 1"),
                       {"r": raum, "s": stufe}).first()
     return None if z is None else {**z.zusatz, "erstellt": z.erstellt}
+
+
+def lade_modell(eng: Engine, modell_id: int) -> dict:
+    """Ein bestimmtes Endmodell (aktiv oder nicht) in der Form von `lade_final`."""
+    with eng.connect() as c:
+        z = c.execute(text(
+            "SELECT id, struktur, werte, kalibrierung, zusatz, train_von, train_bis, erstellt "
+            "FROM modelle WHERE id = :i AND stufe = 'final'"), {"i": modell_id}).one()
+    return {"id": z.id, "struktur": z.struktur, "werte": z.werte, "c": z.kalibrierung,
+            "zusatz": z.zusatz, "train": (pd.Timestamp(z.train_von), pd.Timestamp(z.train_bis)),
+            "erstellt": z.erstellt}
