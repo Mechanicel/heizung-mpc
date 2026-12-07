@@ -214,9 +214,9 @@ def bewertung(eng: Engine, auswahl: str = "realistisch", horizont: int = 60) -> 
                 vr[vr["zeitraum"] == zr]
             for sit in SITUATIONEN:
                 t = vz[vz[sit]]
-                if len(t):
-                    zeilen.append({"raum": raum, "zeitraum": zr, "situation": sit,
-                                   **kennzahlen(t, horizont)})
+                k = kennzahlen(t, horizont) if len(t) else {"n": 0}
+                if k["n"]:  # 0: Horizont reicht für alle Starts über das Datenende
+                    zeilen.append({"raum": raum, "zeitraum": zr, "situation": sit, **k})
     return pd.DataFrame(zeilen)
 
 

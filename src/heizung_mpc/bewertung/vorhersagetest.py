@@ -173,6 +173,8 @@ def bewertungen_berechnen(wide: pd.DataFrame, modell_id: int, lauf_id: int) -> p
                 continue
             for h in HORIZONTE:
                 k = kennzahlen(t, int(h))
+                if k["n"] == 0:  # Horizont reicht für alle Starts über das Datenende
+                    continue
                 zeilen.append({
                     "lauf_id": lauf_id, "modell_id": modell_id, "raum": wide["raum"].iloc[0],
                     "zeitraum": zeitraum, "situation": sit, "auswahl": auswahl,
