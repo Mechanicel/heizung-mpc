@@ -115,7 +115,10 @@ def _w_gegenprobe(k: str, rezepte: dict[str, dict], verluste: dict | None = None
         werte, _ml, _c = trainiere_rezept(d, r, (BEGINN, TRAIN[1]))
         modelle[name] = Modell(rm.STRUKTUREN[r.struktur], werte)
         erg.setdefault("modell_rate", {})[name] = hp.modell_rate(d, modelle[name]).to_dict("list")
-        erg["a"][name] = [float(x) for x in rm.hausheizung(np.arange(0.0, 1440.0, 5.0), werte)]
+        # a(t) wird minutenweise fortgeschrieben: zwei Tage am Stück rechnen (der erste zum
+        # Einschwingen), vom zweiten jede fünfte Minute zeigen
+        a_t = rm.hausheizung(np.tile(np.arange(1440.0), 2), werte)
+        erg["a"][name] = [float(x) for x in a_t[1440::5]]
     erg["kurven"] = {f: hp.mittlere_kurven(d, modelle, *FENSTER[f]) for f in FENSTER}
     return erg
 
