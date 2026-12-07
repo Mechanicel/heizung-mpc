@@ -13,44 +13,14 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import Engine, text
 
-from ..entitaeten import RAEUME
-from ..konfig import TZ
+from ..db.rohwerte import kalibrierungen  # noqa: F401  (hier weiter verfügbar)
 
-GROESSEN = {"valve_closing_limit_voltage": "spannung_mv", "idle_steps": "leerweg",
-            "closing_steps": "schliessweg"}
 ZU_MINUTEN = 60  # Ventil und Fenster so lange zu
 UEBER_SOLL = 0.6  # K über dem Soll
 ANSTIEG_FENSTER = 30  # min: „steigend“ = wärmer als vor so vielen Minuten
 FEUCHTE_SPANNE_MAX = 5.0  # Küche: darüber wird gekocht
 SPANNUNG_GRENZE = 2500.0  # mV, Vermutung: darunter schließt das Ventil nicht sicher
-
-
-def kalibrierungen(eng: Engine, raum: str) -> pd.DataFrame:
-    """Kalibrierungen eines Thermostats: je Zeile der Zeitpunkt und die Werte danach.
-    Aussetzer (unavailable, 0 während des Kalibrierens) zählen nicht; Änderungen innerhalb
-    von 10 Minuten gehören zu einer Kalibrierung."""
-    r = RAEUME[raum]
-    teile = []
-    for groesse, name in GROESSEN.items():
-        with eng.connect() as c:
-            d = pd.read_sql(text("SELECT ts, wert_num FROM rohwerte WHERE entity_id = :e "
-                                 "AND wert_num > 0 ORDER BY ts"), c,
-                            params={"e": f"sensor.thermostat_{r}_{groesse}"})
-        s = pd.Series(d["wert_num"].to_numpy(float),
-                      index=pd.DatetimeIndex(pd.to_datetime(d["ts"], utc=True)).tz_convert(TZ),
-                      name=name)
-        teile.append(s[~s.index.duplicated(keep="last")])
-    alle = pd.concat(teile, axis=1).sort_index().ffill().dropna()
-    wechsel = alle[(alle != alle.shift()).any(axis=1)]
-    if len(wechsel) == 0:
-        return wechsel
-    # Änderungen kurz hintereinander zusammenfassen: letzter Stand der Gruppe zählt
-    gruppe = (wechsel.index.to_series().diff() > pd.Timedelta(minutes=10)).cumsum()
-    erg = wechsel.groupby(gruppe.to_numpy()).tail(1).copy()
-    erg["spannung_vorher"] = erg["spannung_mv"].shift()
-    return erg
 
 
 def spannung_verlauf(kal: pd.DataFrame, index: pd.DatetimeIndex) -> np.ndarray:

@@ -26,7 +26,7 @@ from ..konfig import TZ
 from ..modell import raummodell as rm
 from ..modell.mehrschritt import kalibriere, mehrschritt_fit
 from ..modell.modellbau import _parallel
-from ..modell.raumdaten import lade_raumdaten
+from ..modell.raumdaten import LEERWEG_BEZUG, lade_raumdaten
 from ..modell.schaetzung import Modell, schaetze
 from . import vorhersagetest as vt
 
@@ -44,6 +44,10 @@ class Rezept:
     start: dict[str, float]
     nachtraining_fest: tuple[str, ...]
     modell_id: int
+    # Totbereich je Kalibrier-Abschnitt: "" = wie im Rezept (ein Wert je Raum oder keiner),
+    # "b" = Raumwert + Abweichung je Abschnitt mit Normal-Prior (Teil-Pooling),
+    # "c" = wie b, zusätzlich Abhängigkeit vom Leerweg des Thermostats
+    totbereich: str = ""
 
 
 def rezept_aus_modell(eng, raum: str, name: str, nachtraining_fest: tuple[str, ...],
@@ -78,10 +82,21 @@ def _w_tag(k: str, rezept: dict, tag_iso: str, verluste: dict | None = None) -> 
     d = lade_raumdaten(k)
     gem = {n: r.start[n] for n in GEMEINSAM if n in r.start}
     still = lambda s: None
-    fit = schaetze(d, r.struktur, start=r.start, fest=gem, hesse=False, powell=False,
-                   train=train, zusatz=tuple(r.zusatz), ausgabe=still)
-    werte, _ = mehrschritt_fit(d, r.struktur, fit.werte, (*gem, *r.nachtraining_fest), train,
-                               tuple(r.zusatz), ausgabe=still)
+    start, zusatz, fest_nach, strafe = dict(r.start), tuple(r.zusatz), r.nachtraining_fest, None
+    if r.totbereich and d.abschnitt is not None:
+        # Abschnitte, in denen das Ventil im Training offen war, bekommen eine Abweichung
+        offen = d.maske(*train) & (d.u > 0) & d.fit_ok
+        neu = [f"u0_d{j}" for j in np.unique(d.abschnitt[offen]) if j < rm.MAX_ABSCHNITTE]
+        if r.totbereich == "c":
+            neu.append("u0_leer")
+        start |= {n: 0.0 for n in neu} | {"u0": max(start.get("u0", 0.0), 0.05)}
+        zusatz = tuple(dict.fromkeys((*zusatz, "u0", *neu)))
+        fest_nach = (*fest_nach, *neu)  # im Nachtraining fest (dort gibt es keinen Prior)
+        strafe = rm.prior_totbereich
+    fit = schaetze(d, r.struktur, start=start, fest=gem, hesse=False, powell=False,
+                   train=train, zusatz=zusatz, ausgabe=still, strafe=strafe)
+    werte, _ = mehrschritt_fit(d, r.struktur, fit.werte, (*gem, *fest_nach), train,
+                               zusatz, ausgabe=still)
     m = Modell(rm.STRUKTUREN[r.struktur], werte)
     c = kalibriere(m, d, train)
     wide = vt.vergleich(d, m, c, tag, tag + pd.Timedelta(days=1), f"Test {tag:%d.%m.}",
@@ -89,9 +104,16 @@ def _w_tag(k: str, rezept: dict, tag_iso: str, verluste: dict | None = None) -> 
     wide["testtag"] = tag_iso[:10]
     wide["trainingstage"] = (tag - BEGINN).days
     wide["variante"] = r.name
+    u0 = rm.totbereich_verlauf(werte, d.abschnitt, d.leerweg, LEERWEG_BEZUG)
+    je_abschnitt = ""
+    if np.ndim(u0):
+        m_tr, m_te = d.maske(*train), d.maske(tag, tag + pd.Timedelta(days=1))
+        je_abschnitt = (" | je Abschnitt im Training: " + ", ".join(
+            f"{u0[m_tr & (d.abschnitt == j)][0] * 100:.0f}" for j in np.unique(d.abschnitt[m_tr]))
+            + f"; am Testtag {np.mean(u0[m_te]) * 100:.0f} %")
     return {"k": k, "tag": tag_iso, "wide": wide, "werte": werte,
             "protokoll": [(f"  {k} {tag:%d.%m.}: {len(wide)} Starts, "
-                          f"u0 = {werte.get('u0', 0.0) * 100:.0f} %")]}
+                          f"u0 = {werte.get('u0', 0.0) * 100:.0f} %{je_abschnitt}")]}
 
 
 def ordner() -> Path:

@@ -22,7 +22,7 @@ from ..jsonwerte import zahl
 from . import parallel
 from . import raummodell as rm
 from .parallel import abbilden, vorwaerts_gradient
-from .raumdaten import TRAIN, VORLAUF, RaumDaten, Zeitraum
+from .raumdaten import LEERWEG_BEZUG, TRAIN, VORLAUF, RaumDaten, Zeitraum
 
 FTOL = 1e-7  # relative Abbruchschwelle; Unterschiede < 0,01 in log L sind bedeutungslos
 SIGNIFIKANZ = 0.05
@@ -58,7 +58,8 @@ class Modell:
         return d.y - d.richtung * dv
 
     def u(self, d: RaumDaten) -> np.ndarray:
-        u = rm.totbereich(d.u, self.werte.get("u0", 0.0))
+        u = rm.totbereich(d.u, rm.totbereich_verlauf(self.werte, d.abschnitt, d.leerweg,
+                                                     LEERWEG_BEZUG))
         if "totzeit" in self.struktur.parameter:
             return rm.verzoegert(u, self.werte["totzeit"])
         return u

@@ -42,6 +42,10 @@ from .kalman import (
 )
 
 T_VOR = 50.0  # °C, fest: legt nur den Maßstab von T_h fest
+MAX_ABSCHNITTE = 12  # Kalibrier-Abschnitte je Raum mit eigenem Totbereich
+# Annahme (nicht geschätzt): Die Totbereiche der Abschnitte streuen um den Raumwert mit dieser
+# Standardabweichung (5 Prozentpunkte). Nach einer neuen Kalibrierung gilt der Raumwert.
+PRIOR_SD_U0 = 0.05
 
 
 @dataclass(frozen=True)
@@ -81,6 +85,11 @@ PARAMETER: tuple[Param, ...] = (
     # Totbereich des Ventils: unterhalb von u0 fließt nichts (TRVZB: Leerweg des Stifts),
     # wirksam = max(0, u − u0) / (1 − u0); 0 = kein Totbereich
     Param("u0", 0.0, 0.4, False, 0.1, "–", "Totbereich des Ventils (Anteil der Öffnung)"),
+    # Totbereich je Kalibrier-Abschnitt: Abweichung vom Raumwert (mit Normal-Prior, siehe
+    # PRIOR_SD_U0) und optional Abhängigkeit vom Leerweg des Thermostats (je Schritt)
+    *(Param(f"u0_d{j}", -0.25, 0.25, False, 0.0, "–", f"Totbereich: Abweichung Abschnitt {j}")
+      for j in range(MAX_ABSCHNITTE)),
+    Param("u0_leer", -0.03, 0.03, False, 0.0, "1/Schritt", "Totbereich je Schritt Leerweg"),
     # Steigleitung je Raum: eigener Anlauf/Verzögerung bei gemeinsamer Pause (optional)
     Param("steig_verz", -90.0, 120.0, False, 0.0, "min", "Verzögerung Steigleitung ggü. Pause"),
     Param("tau_steig", 3.0, 300.0, True, 30.0, "min", "Anlauf/Abklingen Steigleitung"),
@@ -160,7 +169,8 @@ def ableitung_wert_nach_z(name: str, wert: float) -> float:
     return wert * (np.log(p.hi) - np.log(p.lo)) if p.log else p.hi - p.lo
 
 
-OPTIONAL = ("steig_verz", "tau_steig")  # nur vorhanden, wenn ausdrücklich geschätzt
+# nur vorhanden, wenn ausdrücklich geschätzt
+OPTIONAL = ("steig_verz", "tau_steig", "u0_leer", *(f"u0_d{j}" for j in range(MAX_ABSCHNITTE)))
 
 
 def startwerte() -> dict[str, float]:
@@ -226,11 +236,37 @@ def anfangs_kovarianz(s: Struktur) -> np.ndarray:
 # ---------------------------------------------------------------- numba-Kern
 
 
-def totbereich(u: np.ndarray, u0: float) -> np.ndarray:
-    """Wirksame Öffnung mit Totbereich: max(0, u − u0) / (1 − u0); u0 = 0 lässt u unverändert."""
-    if u0 <= 0:
-        return u
+def totbereich(u: np.ndarray, u0: float | np.ndarray) -> np.ndarray:
+    """Wirksame Öffnung mit Totbereich: max(0, u − u0) / (1 − u0); u0 = 0 lässt u unverändert.
+    u0 darf je Minute verschieden sein (Kalibrier-Abschnitte)."""
+    if np.ndim(u0) == 0:
+        if u0 <= 0:
+            return u
+        return np.clip(u - u0, 0.0, None) / (1.0 - u0)
+    u0 = np.clip(u0, 0.0, 0.6)
     return np.clip(u - u0, 0.0, None) / (1.0 - u0)
+
+
+def totbereich_verlauf(w: dict[str, float], abschnitt: np.ndarray | None,
+                       leerweg: np.ndarray | None, leerweg_bezug: float) -> float | np.ndarray:
+    """Totbereich je Minute: Raumwert + Abweichung des Kalibrier-Abschnitts + Anteil aus dem
+    Leerweg. Ohne Abschnitts-Parameter der einfache Raumwert (Zahl)."""
+    u0 = w.get("u0", 0.0)
+    deltas = {int(n[4:]): v for n, v in w.items() if n.startswith("u0_d")}
+    beta = w.get("u0_leer", 0.0)
+    if abschnitt is None or (not deltas and beta == 0.0):
+        return u0
+    verlauf = np.full(len(abschnitt), u0)
+    for j, v in deltas.items():
+        verlauf[abschnitt == j] += v
+    if beta != 0.0 and leerweg is not None:
+        verlauf += beta * (leerweg - leerweg_bezug)
+    return verlauf
+
+
+def prior_totbereich(w: dict[str, float]) -> float:
+    """−log-Prior der Abschnitts-Abweichungen: Σ δ² / (2·PRIOR_SD_U0²)."""
+    return sum(v * v for n, v in w.items() if n.startswith("u0_d")) / (2 * PRIOR_SD_U0**2)
 
 
 def verzoegert(u: np.ndarray, totzeit: float) -> np.ndarray:

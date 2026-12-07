@@ -62,6 +62,10 @@ class RaumDaten:
     df: pd.DataFrame = field(repr=False)
     richtung: np.ndarray | None = None  # +1 steigende, −1 fallende Meldung, 0 sonst
     t_nb: np.ndarray | None = None  # mittlere gemessene Temperatur der anderen Räume
+    # Ventil-Kalibrierung: Nummer des Abschnitts (0 = vor der ersten Neukalibrierung im
+    # Datenbestand) und Leerweg des Thermostats je Minute – für den Totbereich je Abschnitt
+    abschnitt: np.ndarray | None = None
+    leerweg: np.ndarray | None = None
 
     def maske(self, von: pd.Timestamp, bis: pd.Timestamp) -> np.ndarray:
         return np.asarray((self.index >= von) & (self.index < bis))
@@ -73,7 +77,9 @@ class RaumDaten:
                          self.sonne[m], self.minute_tag[m], self.y[m], self.sigma[m],
                          self.fit_ok[m], self.fuehler[m], self.df[m],
                          None if self.richtung is None else self.richtung[m],
-                         None if self.t_nb is None else self.t_nb[m])
+                         None if self.t_nb is None else self.t_nb[m],
+                         None if self.abschnitt is None else self.abschnitt[m],
+                         None if self.leerweg is None else self.leerweg[m])
 
     def verlaengere(self, minuten: int) -> RaumDaten:
         """Eingänge über das Datenende hinaus fortschreiben, um in die Zukunft zu rechnen.
@@ -97,7 +103,9 @@ class RaumDaten:
             np.concatenate([self.fit_ok, np.ones(minuten, bool)]),
             np.concatenate([self.fuehler, np.full(minuten, np.nan)]), self.df,
             None if self.richtung is None else np.concatenate([self.richtung, np.zeros(minuten)]),
-            rand(self.nachbarn()) if n else None)
+            rand(self.nachbarn()) if n else None,
+            None if self.abschnitt is None else rand(self.abschnitt),
+            None if self.leerweg is None else rand(self.leerweg))
 
     def nachbarn(self) -> np.ndarray:
         if self.t_nb is not None:
@@ -186,4 +194,22 @@ def lade_raumdaten(kuerzel: str, eng=None) -> RaumDaten:
         df=df,
         richtung=richtung,
         t_nb=nachbar_temperatur(kuerzel, idx, df["fuehler_korr"], eng),
+        **_kalibrier_abschnitte(kuerzel, idx, eng),
     )
+
+
+LEERWEG_BEZUG = 170.0  # Schritte; fester Bezugswert, damit der Raumwert des Totbereichs stabil ist
+
+
+def _kalibrier_abschnitte(kuerzel: str, idx: pd.DatetimeIndex, eng) -> dict:
+    """Abschnittsnummer und Leerweg je Minute aus den Kalibrierungen des Thermostats."""
+    from ..db import engine, rohwerte
+
+    kal = rohwerte.kalibrierungen(eng or engine(), kuerzel)
+    if len(kal) == 0:
+        return {}
+    pos = np.searchsorted(kal.index, idx, side="right") - 1
+    nr = np.clip(pos, 0, None)
+    erste = int(nr[0])  # Abschnitt am Datenbeginn bekommt die Nummer 0
+    leerweg = kal["leerweg"].to_numpy(float)[nr]
+    return {"abschnitt": (nr - erste).astype(np.int64), "leerweg": leerweg}
