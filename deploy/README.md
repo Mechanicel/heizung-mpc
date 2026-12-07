@@ -90,6 +90,10 @@ täglichen Rechenlaufs wird nicht deployt.
 
 Das Protokoll (`DEPLOY_PROTOKOLL`) zeigt die Oberfläche unter „Deploy“.
 
+Geänderte systemd-Units (`deploy/systemd/`) werden nicht automatisch installiert, weil das
+Root-Rechte braucht. Das Protokoll weist darauf hin; dann einmal `./deploy/install.sh`
+ausführen.
+
 ## Aktive Modelle
 
 `config/aktive_modelle.toml` legt je Raum Struktur und Variante fest. „Aktivieren“ heißt:

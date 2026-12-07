@@ -8,6 +8,7 @@ Type=oneshot
 User=@BENUTZER@
 WorkingDirectory=@PROJEKT@
 EnvironmentFile=@PROJEKT@/.env
+Environment=UV_BIN=@UV@
 ExecStart=@PROJEKT@/deploy/pull_deploy.sh
 TimeoutStartSec=30min
 Nice=10

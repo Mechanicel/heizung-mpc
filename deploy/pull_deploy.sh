@@ -12,7 +12,9 @@ cd "$PROJEKT"
 ZUSTAND="${DEPLOY_ZUSTAND:-$HOME/.local/state/heizung-mpc}"
 PROTOKOLL="${DEPLOY_PROTOKOLL:-$ZUSTAND/deploy.jsonl}"
 PRIVAT="${KONFIG_DIR:-}"
-UV="${UV_BIN:-$(command -v uv)}"
+# unter systemd steht ~/.local/bin nicht im PATH: Pfad aus der Unit (UV_BIN) oder Standardort
+UV="${UV_BIN:-$(command -v uv || echo "$HOME/.local/bin/uv")}"
+[ -x "$UV" ] || { echo "uv nicht gefunden ($UV)"; exit 1; }
 mkdir -p "$ZUSTAND" "$(dirname "$PROTOKOLL")"
 
 protokolliere() {  # commit, ergebnis, meldung
@@ -95,7 +97,12 @@ rauchtest() {
 AUSGABE="$(einspielen "$NEU" 2>&1)"; OK=$?
 if [ $OK -eq 0 ] && rauchtest; then
   echo "$NEU" > "$ZUSTAND/letzter_guter"
-  protokolliere "$NEU" "ok" "deployt"
+  HINWEIS="deployt"
+  # geänderte Units werden nicht automatisch installiert (braucht root): Hinweis ins Protokoll
+  if ! git diff --quiet "$ALT" "$NEU" -- deploy/systemd deploy/install.sh 2>/dev/null; then
+    HINWEIS="deployt; Units geändert: ./deploy/install.sh von Hand ausführen"
+  fi
+  protokolliere "$NEU" "ok" "$HINWEIS"
   echo "deployt: ${NEU:0:10}"
   exit 0
 fi
