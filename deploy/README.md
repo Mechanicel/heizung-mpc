@@ -68,6 +68,15 @@ Alle Rechenjobs laufen mit niedriger Priorität (`Nice`, `CPUWeight`, `IOWeight`
 8. **Reverse-Proxy** auf `Server:8080` zeigen lassen (HTTPS, Websockets, Zugriff nur aus dem
    Heimnetz). Beim ersten Aufruf wird das Passwort der Oberfläche festgelegt.
 
+## SSH und Rechte
+
+- Anmeldung nur per Schlüssel als normaler Benutzer; Root-Login und Passwort-Login sind im
+  sshd abgeschaltet (`/etc/ssh/sshd_config.d/`). Reihenfolge beim Einrichten: erst den
+  Schlüssel für den Benutzer hinterlegen und in einer zweiten Sitzung samt sudo testen, dann
+  abschalten und erneut testen.
+- Docker läuft nur über sudo (der Benutzer ist nicht in der Gruppe `docker`).
+- Die `.env` gehört dem Benutzer und ist nur für ihn lesbar (`chmod 600`).
+
 ## Deploy
 
 Der Server zieht selbst (kein Runner im Heimnetz): alle 5 Minuten `git fetch` auf `main` ohne
