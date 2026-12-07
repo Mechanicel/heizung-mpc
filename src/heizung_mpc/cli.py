@@ -230,6 +230,25 @@ def _regelguete(args) -> int:
     return 0
 
 
+def _pulsantwort(args) -> int:
+    """Spitze nach jeder Heizphase, vorhergesagt gegen gemessen (Training je Tag ohne den
+    Tag); nur Labor."""
+    import pandas as pd
+
+    from .aktive_modelle import lade_rezepte
+    from .bewertung import pulsantwort
+    from .konfig import nur_dev
+
+    nur_dev("Die Pulsantwort")
+    if args.nur_bericht:
+        alle = pd.read_parquet(pulsantwort.ordner() / "ereignisse.parquet")
+    else:
+        rezepte = {k: r for k, r in lade_rezepte().items() if k in args.raum}
+        alle = pulsantwort.rechne(_engine(), rezepte, kerne=args.kerne, ausgabe=_ausgabe)
+    print(f"Bericht: {pulsantwort.bericht(alle)}")
+    return 0
+
+
 def _messen(args) -> int:
     """Referenzläufe für Laufzeit und Regressionstest auf eingefrorenem Datenstand; nur Labor."""
     from pathlib import Path
@@ -464,6 +483,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--ab", default=None, help="Beginn, z. B. 2026-12-05T18:00 (Standard: seit "
                    "dem Haltepuls)")
     p.add_argument("--bis", default=None, help="Ende (Standard: bis zum Datenende)")
+    p = befehl("pulsantwort", _pulsantwort, "Spitze nach jeder Heizphase: Vorhersage ab "
+               "Pulsbeginn gegen die Messung, aktive Rezepte, Training je Tag ohne den Tag; "
+               "nur Labor")
+    p.add_argument("--raum", nargs="+", default=raeume)
+    p.add_argument("--kerne", type=int, default=4)
+    p.add_argument("--nur-bericht", action="store_true", help="nichts rechnen, Bericht neu")
     p = befehl("messen", _messen, "Referenzläufe (Laufzeit, Regressionstest) auf einem "
                "eingefrorenen Datenstand; nur Labor")
     p.add_argument("was", choices=("einfrieren", "nachtraining", "walkforward", "modellbau",
