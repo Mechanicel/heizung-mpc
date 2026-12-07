@@ -115,8 +115,17 @@ def lauf(eng: Engine, art: str, parameter: dict | None = None,
     Zwei Verbindungen: die Steuerverbindung hält die Sperre und schreibt das Protokoll
     (sofort festgeschrieben), die Arbeitsverbindung macht die Datenarbeit in eigenen
     Transaktionen – ein Abbruch hinterlässt keine halben Daten.
+
+    Ein hart beendeter Prozess (SIGTERM, SIGKILL, Speichermangel) kann seinen Eintrag nicht
+    mehr abschließen. Wer die Sperre bekommt, weiß aber, dass kein anderer Lauf lebt: Einträge,
+    die noch auf „läuft“ stehen, sind dann verwaist und werden als Fehler abgeschlossen.
     """
     with eng.connect() as steuer, sperre(steuer, warten=warten):
+        steuer.execute(text(
+            "UPDATE laeufe SET ende = now(), status = 'fehler', "
+            "meldung = :m || coalesce(' Letzte Meldung: ' || meldung, '') "
+            "WHERE status = 'läuft'"),
+            {"m": "abgebrochen (Prozess beendet, ohne den Lauf abzuschließen)."})
         lauf_id = steuer.execute(text(
             "INSERT INTO laeufe (art, start, status, code_version, parameter) "
             "VALUES (:a, now(), 'läuft', :v, CAST(:p AS jsonb)) RETURNING id"),

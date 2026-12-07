@@ -31,6 +31,21 @@ def test_lauf_fehler_wird_protokolliert(test_engine) -> None:
     assert z.status == "fehler" and "absichtlich" in z.meldung
 
 
+def test_verwaister_lauf_wird_abgeschlossen(test_engine) -> None:
+    """Ein hart beendeter Prozess lässt seinen Eintrag auf „läuft“ stehen; der nächste Lauf
+    schließt ihn ab und behält die letzte Zwischenmeldung."""
+    with test_engine.begin() as c:
+        c.execute(text("INSERT INTO laeufe (art, start, status, meldung) "
+                       "VALUES ('verwaist', now(), 'läuft', 'Raum 2 von 4')"))
+    with db.lauf(test_engine, "danach"), test_engine.connect() as c:
+        z = c.execute(text("SELECT status, ende, meldung FROM laeufe "
+                           "WHERE art = 'verwaist'")).one()
+        eigener = c.execute(text("SELECT status FROM laeufe WHERE art = 'danach'")).scalar()
+    assert z.status == "fehler" and z.ende is not None
+    assert "abgebrochen" in z.meldung and "Raum 2 von 4" in z.meldung
+    assert eigener == "läuft"  # der eigene, laufende Eintrag bleibt unberührt
+
+
 def test_copy_und_merge_idempotent(test_engine) -> None:
     df = pd.DataFrame({
         "entity_id": ["sensor.x", "sensor.x"],
