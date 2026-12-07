@@ -68,7 +68,7 @@ def lade_stufen(eng: Engine, stufe: str, raeume: list[str], train: Train,
 
 def speichere_final(conn: Connection, lauf_id: int, raum: str, struktur: str, werte: dict,
                     kalibrierung: dict, zusatz: dict, train: Train,
-                    versuch: str | None = None) -> int:
+                    versuch: str | None = None, aktiv_setzen: bool = False) -> int:
     """Endmodell speichern. Gibt es für den Raum noch kein aktives Modell, wird es aktiv.
     Sonst bleibt das aktive bestehen und das neue ist ein Versuch (`zusatz['versuch']` = Name);
     aktiv wird es erst durch `aktiviere` (nach Prüfung der Bewertung oder Freigabe)."""
@@ -76,8 +76,11 @@ def speichere_final(conn: Connection, lauf_id: int, raum: str, struktur: str, we
         gibt_aktiv = conn.execute(text(
             "SELECT 1 FROM modelle WHERE raum = :r AND stufe = 'final' AND aktiv"),
             {"r": raum}).first() is not None
-        aktiv = not gibt_aktiv
-        if gibt_aktiv:
+        aktiv = not gibt_aktiv or aktiv_setzen
+        if gibt_aktiv and aktiv_setzen:  # Nachtraining des aktiven Rezepts: ersetzt das alte
+            conn.execute(text("UPDATE modelle SET aktiv = false WHERE raum = :r "
+                              "AND stufe = 'final' AND aktiv"), {"r": raum})
+        elif gibt_aktiv:
             zusatz = {**zusatz, "versuch": versuch or "Versuch"}
         return conn.execute(text(
             "INSERT INTO modelle (lauf_id, raum, stufe, struktur, werte, kalibrierung, zusatz, "

@@ -37,10 +37,11 @@ def training(tage: int | None = None) -> Zeitraum:
     return (TRAIN[1] - pd.Timedelta(days=tage), TRAIN[1])
 
 
-def testtage(index: pd.DatetimeIndex) -> list[Zeitraum]:
-    """Alle Kalendertage nach dem Training, für die Daten vorliegen (auch der laufende)."""
+def testtage(index: pd.DatetimeIndex, ab: pd.Timestamp | None = None) -> list[Zeitraum]:
+    """Alle Kalendertage nach dem Training (`ab`, Standard: Ende von TRAIN), für die Daten
+    vorliegen (auch der laufende)."""
     tage = []
-    t = TRAIN[1]
+    t = ab if ab is not None else TRAIN[1]
     while t <= index[-1]:
         tage.append((t, t + pd.Timedelta(days=1)))
         t = t + pd.Timedelta(days=1)

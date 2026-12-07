@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # der Datenschutz-Check liest auch die Commit-Nachrichten
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Abhängigkeiten
+        run: uv sync --extra ui --group dev
+      - name: Datenschutz-Check
+        env:
+          # private Begriffe (optional); in Pull Requests aus Forks nicht verfügbar
+          DATENSCHUTZ_MUSTER: ${{ secrets.DATENSCHUTZ_MUSTER }}
+        run: uv run python scripts/datenschutz_check.py
+      - name: Ruff
+        run: uv run ruff check src tests scripts
+      - name: Tests
+        run: uv run pytest -q

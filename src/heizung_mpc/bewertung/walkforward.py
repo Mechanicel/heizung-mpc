@@ -74,12 +74,11 @@ def testtage(eng, raum: str = "WZ") -> list[pd.Timestamp]:
     return tage
 
 
-def _w_tag(k: str, rezept: dict, tag_iso: str, verluste: dict | None = None) -> dict:
-    """Ein Raum, ein Testtag: trainieren bis zum Vortag, bewerten am Testtag."""
-    r = Rezept(**rezept)
-    tag = pd.Timestamp(tag_iso)
-    train = (BEGINN, tag)
-    d = lade_raumdaten(k)
+def trainiere_rezept(d, r: Rezept, train: tuple[pd.Timestamp, pd.Timestamp]
+                     ) -> tuple[dict[str, float], dict[str, float], dict]:
+    """Parameter eines Rezepts auf `train` schätzen: Maximum-Likelihood (gemeinsame Parameter
+    der Hausheizung fest), dann Nachtraining auf die 30/60-min-Vorhersage, dann Kalibrierung
+    der Intervalle. Rückgabe: (Endwerte, ML-Werte, Kalibrierfaktoren)."""
     gem = {n: r.start[n] for n in GEMEINSAM if n in r.start}
     still = lambda s: None
     start, zusatz, fest_nach, strafe = dict(r.start), tuple(r.zusatz), r.nachtraining_fest, None
@@ -97,8 +96,18 @@ def _w_tag(k: str, rezept: dict, tag_iso: str, verluste: dict | None = None) -> 
                    train=train, zusatz=zusatz, ausgabe=still, strafe=strafe)
     werte, _ = mehrschritt_fit(d, r.struktur, fit.werte, (*gem, *fest_nach), train,
                                zusatz, ausgabe=still)
+    c = kalibriere(Modell(rm.STRUKTUREN[r.struktur], werte), d, train)
+    return werte, fit.werte, c
+
+
+def _w_tag(k: str, rezept: dict, tag_iso: str, verluste: dict | None = None) -> dict:
+    """Ein Raum, ein Testtag: trainieren bis zum Vortag, bewerten am Testtag."""
+    r = Rezept(**rezept)
+    tag = pd.Timestamp(tag_iso)
+    train = (BEGINN, tag)
+    d = lade_raumdaten(k)
+    werte, _ml, c = trainiere_rezept(d, r, train)
     m = Modell(rm.STRUKTUREN[r.struktur], werte)
-    c = kalibriere(m, d, train)
     wide = vt.vergleich(d, m, c, tag, tag + pd.Timedelta(days=1), f"Test {tag:%d.%m.}",
                         realistisch=True)
     wide["testtag"] = tag_iso[:10]

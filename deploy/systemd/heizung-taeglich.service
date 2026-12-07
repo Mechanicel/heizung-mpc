@@ -1,0 +1,20 @@
+[Unit]
+Description=Heizungs-MPC: täglicher Abruf aus Home Assistant, Bereinigung, Bewertung, Nachtraining
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=@BENUTZER@
+WorkingDirectory=@PROJEKT@
+EnvironmentFile=@PROJEKT@/.env
+# 1. Abruf (nur lesend), Bereinigung und Erkennung (Kalibrierung, Undicht, Kochen),
+#    Bewertung des aktiven Modells am neuen Tag
+ExecStart=@UV@ run --no-sync heizung-mpc aktualisieren
+# 2. danach die aktiven Modelle mit dem neuen Tag nachtrainieren
+ExecStart=@UV@ run --no-sync heizung-mpc nachtraining
+TimeoutStartSec=4h
+Nice=15
+CPUWeight=20
+IOWeight=20
+IOSchedulingClass=idle

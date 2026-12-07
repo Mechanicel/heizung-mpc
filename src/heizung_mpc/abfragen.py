@@ -126,16 +126,30 @@ def vorhersagen_aktiv(eng: Engine, auswahl: str, horizont: int) -> pd.DataFrame:
         fin = modelle.lade_final(eng, k)
         if fin is None:
             continue
+        train_bis = pd.Timestamp(fin["train"][1]).tz_convert(TZ)
         with eng.connect() as c:
+            # Vorhersagen des aktiven Modells, dazu die Testtage früherer aktiver Modelle
+            # (nachts nachtrainiert): Jeder Tag zählt vom Modell, das zu seinem Beginn am
+            # weitesten trainiert war – also immer ein Tag, den das Modell nicht kannte.
             v = pd.read_sql(text(
-                "SELECT raum, start, wert, intervall_halb, blueprint, bleibt, ist, puls, "
-                "morgens, nach_lueften, aenderung FROM vorhersagen WHERE modell_id = :m "
-                "AND auswahl = :a AND horizont = :h"), c,
-                params={"m": fin["id"], "a": auswahl, "h": horizont})
+                "SELECT v.raum, v.start, v.wert, v.intervall_halb, v.blueprint, v.bleibt, "
+                "v.ist, v.puls, v.morgens, v.nach_lueften, v.aenderung, m.train_bis, "
+                "m.id AS modell_id FROM vorhersagen v JOIN modelle m ON m.id = v.modell_id "
+                "WHERE m.raum = :r AND m.stufe = 'final' AND v.auswahl = :a "
+                "AND v.horizont = :h AND (m.id = :m OR (NOT (m.zusatz ? 'versuch') "
+                "AND m.zusatz ->> 'quelle' = 'nachtraining' AND v.start >= m.train_bis))"), c,
+                params={"r": k, "m": fin["id"], "a": auswahl, "h": horizont})
         if v.empty:
             continue
         start = pd.to_datetime(v["start"], utc=True).dt.tz_convert(TZ)
-        train_bis = pd.Timestamp(fin["train"][1]).tz_convert(TZ)
+        v["tag"] = start.dt.normalize()
+        v["mtrain"] = pd.to_datetime(v["train_bis"], utc=True).dt.tz_convert(TZ)
+        test = v[start >= v["mtrain"]]
+        # je Tag das Modell mit dem spätesten Trainingsende, das den Tag noch nicht kannte
+        bestes = test[test["mtrain"] <= test["tag"]].groupby("tag")["mtrain"].transform("max")
+        behalten = (v["modell_id"] == fin["id"]) & (start < train_bis)
+        behalten.loc[bestes.index] |= (test.loc[bestes.index, "mtrain"] == bestes)
+        v, start = v[behalten], start[behalten]
         teile.append(pd.DataFrame({
             "raum": v["raum"], "start": start,
             "zeitraum": [("Training" if s < train_bis else f"{s:%Y-%m-%d}") for s in start],

@@ -1,0 +1,9 @@
+[Unit]
+Description=Heizungs-MPC: Pull-Deploy alle 5 Minuten
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

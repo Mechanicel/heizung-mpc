@@ -19,7 +19,15 @@ from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 
 PROJEKT_ORDNER = Path(__file__).resolve().parents[2]
-KONFIG_ORDNER = PROJEKT_ORDNER / "privat" / "config"
+load_dotenv(PROJEKT_ORDNER / ".env", override=False)
+# private Einstellungen (Standort, Ausschlüsse, Blueprint-Werte): Standard privat/config,
+# auf dem Server ein eigener Ordner (KONFIG_DIR), der aus dem privaten Repo kommt
+KONFIG_ORDNER = Path(os.environ.get("KONFIG_DIR", "").strip()
+                     or PROJEKT_ORDNER / "privat" / "config")
+if not KONFIG_ORDNER.is_absolute():
+    KONFIG_ORDNER = PROJEKT_ORDNER / KONFIG_ORDNER
+# versionierte Einstellungen ohne persönliche Daten (z. B. die aktiven Modelle)
+REPO_KONFIG = PROJEKT_ORDNER / "config"
 TZ = ZoneInfo("Europe/Berlin")  # alle Zeiten der Wohnung; HA liefert UTC
 
 HA = ("HA_URL", "HA_TOKEN")
@@ -42,6 +50,9 @@ class Konfig:
     ui_port: int = 8080
     ui_session_secret: str = field(default="", repr=False)
     ui_cookie_secure: bool = False
+    ui_hinter_proxy: bool = False
+    app_mode: str = "dev"
+    deploy_protokoll: Path | None = None
     data_dir: Path = PROJEKT_ORDNER / "privat" / "data"
     parquet_archiv: bool = True
     tz: str = "Europe/Berlin"
@@ -107,10 +118,33 @@ def lade_konfig(benoetigt: tuple[str, ...] = (), env_datei: Path | None = None,
         ui_port=port,
         ui_session_secret=g.get("UI_SESSION_SECRET", "").strip(),
         ui_cookie_secure=_bool(g.get("UI_COOKIE_SECURE", ""), False),
+        ui_hinter_proxy=_bool(g.get("UI_HINTER_PROXY", ""), False),
+        app_mode=_app_mode(g),
+        deploy_protokoll=(Path(g["DEPLOY_PROTOKOLL"].strip())
+                          if g.get("DEPLOY_PROTOKOLL", "").strip() else None),
         data_dir=data_dir,
         parquet_archiv=_bool(g.get("PARQUET_ARCHIV", ""), True),
         tz=g.get("TZ", "").strip() or "Europe/Berlin",
     )
+
+
+def _app_mode(g: dict[str, str]) -> str:
+    modus = g.get("APP_MODE", "").strip().lower() or "dev"
+    if modus not in ("dev", "prod"):
+        raise KonfigFehler("APP_MODE muss dev oder prod sein")
+    return modus
+
+
+def ist_prod() -> bool:
+    """Prod-Instanz: nur aktive Modelle; Versuche, Walk-Forward und Diagnose sind gesperrt."""
+    return lade_konfig().app_mode == "prod"
+
+
+def nur_dev(was: str) -> None:
+    """Bricht in der Prod-Instanz ab (Versuchsfunktion)."""
+    if ist_prod():
+        raise KonfigFehler(f"{was} ist in der Prod-Instanz gesperrt (APP_MODE=prod). "
+                           "Versuche laufen nur in der Entwicklung.")
 
 
 def daten_ordner() -> Path:

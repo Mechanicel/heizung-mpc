@@ -151,10 +151,46 @@ def _setup_felder() -> str:
 # ---------------------------------------------------------------- gemeinsame Teile
 
 
+def _seiten() -> tuple[tuple[str, str], ...]:
+    """Navigation: in der Prod-Instanz ohne Versuchsseiten, mit Deploy-Status falls vorhanden."""
+    konfig = lade_konfig()
+    seiten = tuple(s for s in SEITEN
+                   if not (konfig.app_mode == "prod" and s[0] == "/identifizierbarkeit"))
+    if konfig.deploy_protokoll is not None:
+        seiten += (("/deploy", "Deploy"),)
+    return seiten
+
+
+def _deploy_seite(konfig: Konfig) -> None:
+    @ui.page("/deploy")
+    def deploy_seite() -> None:
+        _kopf("/deploy")
+        zeilen = []
+        datei = konfig.deploy_protokoll
+        if datei is not None and datei.exists():
+            for z in datei.read_text(encoding="utf-8").splitlines()[-60:]:
+                try:
+                    e = json.loads(z)
+                except ValueError:
+                    continue
+                zeilen.append({"zeit": str(e.get("zeit", "")), "commit": str(e.get("commit", ""))[:10],
+                               "ergebnis": str(e.get("ergebnis", "")),
+                               "meldung": str(e.get("meldung", ""))[:200]})
+        with ui.column().classes("w-full max-w-5xl mx-auto p-4 gap-3"):
+            ui.label("Deploy-Protokoll (neueste zuerst)").classes("text-lg")
+            if not zeilen:
+                ui.label("Noch kein Deploy protokolliert.")
+                return
+            ui.table(columns=[{"name": n, "label": t, "field": n, "align": "left"}
+                              for n, t in (("zeit", "Zeit"), ("commit", "Commit"),
+                                           ("ergebnis", "Ergebnis"), ("meldung", "Meldung"))],
+                     rows=zeilen[::-1]).classes("w-full")
+
+
 def _kopf(aktiv: str) -> None:
     with ui.header().classes("bg-white text-slate-800 shadow-sm items-center gap-6 px-6"):
         ui.label("Heizungs-MPC").classes("text-lg font-semibold mr-4")
-        for pfad, name in SEITEN:
+        for pfad, name in _seiten():
             ui.link(name, pfad).classes(
                 "no-underline " + ("text-blue-700 font-semibold" if pfad == aktiv
                                    else "text-slate-600"))
@@ -583,8 +619,9 @@ def _auswertungsseiten_einrichten(eng: Engine) -> None:
             with ui.row().classes("items-center gap-6"):
                 ui.toggle({"endmodell": "Endmodell", "ml": "ML-Schätzung (vor dem Nachtraining)"},
                           value="endmodell", on_change=lambda e: setze(quelle=e.value))
-                ui.toggle({False: "Aktives Modell", True: "Versuch"}, value=False,
-                          on_change=lambda e: setze(versuch=bool(e.value)))
+                if lade_konfig().app_mode != "prod":  # Versuche gibt es nur in der Entwicklung
+                    ui.toggle({False: "Aktives Modell", True: "Versuch"}, value=False,
+                              on_change=lambda e: setze(versuch=bool(e.value)))
                 ui.switch("Änderung zum vorherigen Modell (beim Versuch: zum aktiven)",
                           on_change=lambda e: setze(vergleich=bool(e.value)))
             await ui.context.client.connected()
@@ -757,7 +794,13 @@ def starte(eng: Engine | None = None) -> None:
     _anmeldung_einrichten(eng, konfig)
     _seiten_einrichten(eng)
     _auswertungsseiten_einrichten(eng)
-    _identifizierbarkeit_seite(eng)
-    print(f"Oberfläche: http://{konfig.ui_host}:{konfig.ui_port}", flush=True)
+    if konfig.app_mode != "prod":
+        _identifizierbarkeit_seite(eng)
+    if konfig.deploy_protokoll is not None:
+        _deploy_seite(konfig)
+    print(f"Oberfläche: http://{konfig.ui_host}:{konfig.ui_port} ({konfig.app_mode})",
+          flush=True)
+    # hinter einem HTTPS-Reverse-Proxy: X-Forwarded-Header auswerten (Schema, Client-Adresse)
+    proxy = {"proxy_headers": True, "forwarded_allow_ips": "*"} if konfig.ui_hinter_proxy else {}
     ui.run(host=konfig.ui_host, port=konfig.ui_port, title="Heizungs-MPC", language="de",
-           reload=False, show=False, show_welcome_message=False)
+           reload=False, show=False, show_welcome_message=False, **proxy)

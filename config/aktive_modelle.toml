@@ -1,0 +1,148 @@
+# Aktive Modelle je Raum: Struktur, Variante und Startwerte (nur Modellgrößen).
+# „Aktivieren“ = diese Datei ändern und committen. Jede Instanz schätzt die Parameter
+# aus ihren eigenen Daten (heizung-mpc nachtraining); Struktur und die gemeinsamen
+# Parameter der Hausheizung bleiben wie hier angegeben.
+
+[WZ]
+variante = "Basis"
+struktur = "LHWT"
+zusatz = ["fuehler_versatz"]
+totbereich = ""
+nachtraining_fest = ["fuehler_versatz", "k_nw"]
+herkunft_modell = 170
+
+[WZ.start]
+a_c1 = 0.0940998
+a_c2 = 0.129507
+a_s1 = 0.0592454
+a_s2 = -0.14778
+fuehler_versatz = 0.0836187
+g_sonne = 0.0
+gamma = 1.0
+k_nb = 0.0
+k_nw = 0.0
+k_steig = 0.03
+p_ende = 3.20224
+p_heiz = 0.0551747
+p_start = 23.492
+q_a = 0.001
+q_h = 0.408978
+q_w = 0.05
+r_h = 1.57218
+r_w = 14.0846
+tau_ab = 30.9626
+tau_an = 133.34
+tau_hk = 108.529
+tau_la = 154.348
+tau_lade = 9.34907
+tau_lw = 16.7782
+tau_wa = 20000.0
+totzeit = 3.6001
+
+[SZ]
+variante = "Basis"
+struktur = "LHW"
+zusatz = ["fuehler_versatz"]
+totbereich = ""
+nachtraining_fest = ["fuehler_versatz", "k_nw"]
+herkunft_modell = 171
+
+[SZ.start]
+a_c1 = 0.0940998
+a_c2 = 0.129507
+a_s1 = 0.0592454
+a_s2 = -0.14778
+fuehler_versatz = 0.096487
+g_sonne = 0.0393347
+gamma = 0.200589
+k_nb = 0.0
+k_nw = 0.0
+k_steig = 0.0
+p_ende = 3.20224
+p_heiz = 0.0368582
+p_start = 23.492
+q_a = 0.0415081
+q_h = 1.59353
+q_w = 7.55658e-05
+r_h = 0.0935666
+r_w = 9.72559
+tau_ab = 30.9626
+tau_an = 133.34
+tau_hk = 60.8743
+tau_la = 1050.98
+tau_lade = 7.22307
+tau_lw = 58.3934
+tau_wa = 20000.0
+totzeit = 3.0
+
+[KU]
+variante = "Basis"
+struktur = "LHWT"
+zusatz = ["fuehler_versatz"]
+totbereich = ""
+nachtraining_fest = ["fuehler_versatz", "k_nw"]
+herkunft_modell = 172
+
+[KU.start]
+a_c1 = 0.0940998
+a_c2 = 0.129507
+a_s1 = 0.0592454
+a_s2 = -0.14778
+fuehler_versatz = 0.117554
+g_sonne = 0.0
+gamma = 0.83705
+k_nb = 0.0
+k_nw = 0.0
+k_steig = 0.0
+p_ende = 3.20224
+p_heiz = 0.0565136
+p_start = 23.492
+q_a = 0.001
+q_h = 0.665213
+q_w = 0.05
+r_h = 0.240671
+r_w = 4.90967
+tau_ab = 30.9626
+tau_an = 133.34
+tau_hk = 48.4872
+tau_la = 537.979
+tau_lade = 4.77976
+tau_lw = 14.631
+tau_wa = 20000.0
+totzeit = 4.69451
+
+[AZ]
+variante = "Basis"
+struktur = "LHWT"
+zusatz = ["fuehler_versatz"]
+totbereich = ""
+nachtraining_fest = ["fuehler_versatz", "k_nw"]
+herkunft_modell = 173
+
+[AZ.start]
+a_c1 = 0.0940998
+a_c2 = 0.129507
+a_s1 = 0.0592454
+a_s2 = -0.14778
+fuehler_versatz = 0.096344
+g_sonne = 0.05
+gamma = 1.0
+k_nb = 0.0
+k_nw = 0.0
+k_steig = 0.024577
+p_ende = 3.20224
+p_heiz = 0.129893
+p_start = 23.492
+q_a = 0.0280286
+q_h = 0.467399
+q_w = 0.05
+r_h = 1.25611
+r_w = 17.4033
+tau_ab = 30.9626
+tau_an = 133.34
+tau_hk = 117.619
+tau_la = 185.267
+tau_lade = 6.18806
+tau_lw = 11.226
+tau_wa = 20000.0
+totzeit = 2.76748

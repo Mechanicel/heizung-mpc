@@ -1,0 +1,3 @@
+# Skripte und Units laufen auf Linux: immer LF
+*.sh text eol=lf
+deploy/** text eol=lf

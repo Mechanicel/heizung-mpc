@@ -1,0 +1,19 @@
+[Unit]
+Description=Heizungs-MPC Oberfläche
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=@BENUTZER@
+WorkingDirectory=@PROJEKT@
+EnvironmentFile=@PROJEKT@/.env
+ExecStart=@UV@ run --no-sync --extra ui heizung-mpc ui
+Restart=on-failure
+RestartSec=10
+# Home Assistant läuft auf demselben Server: Rechenlast zurückstellen
+Nice=5
+CPUWeight=50
+IOWeight=50
+
+[Install]
+WantedBy=multi-user.target

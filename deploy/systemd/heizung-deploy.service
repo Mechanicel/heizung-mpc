@@ -1,0 +1,15 @@
+[Unit]
+Description=Heizungs-MPC: Pull-Deploy (neuer Commit auf main mit grüner CI)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=@BENUTZER@
+WorkingDirectory=@PROJEKT@
+EnvironmentFile=@PROJEKT@/.env
+ExecStart=@PROJEKT@/deploy/pull_deploy.sh
+TimeoutStartSec=30min
+Nice=10
+CPUWeight=30
+IOWeight=30

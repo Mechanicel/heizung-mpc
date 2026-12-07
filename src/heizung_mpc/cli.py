@@ -97,8 +97,10 @@ def _plots(args) -> int:
 
 def _fit(args) -> int:
     from .bewertung.bewerten import bewerten
+    from .konfig import nur_dev
     from .modell.modellbau import modellbau
 
+    nur_dev("Der Modellbau (fit)")
     eng = _engine()
     modellbau(eng, args.raum, tage=args.tage, kerne=args.kerne, neu=args.neu, ab=args.ab,
               ausgabe=_ausgabe, versuch=args.name)
@@ -111,16 +113,43 @@ def _bewerten(args) -> int:
     from .bewertung.bewerten import bewerten, neu_kalibrieren
 
     eng = _engine()
+    if args.versuch:
+        from .konfig import nur_dev
+
+        nur_dev("Das Bewerten eines Versuchs")
     if args.kalibrieren:
         neu_kalibrieren(eng, args.raum, ausgabe=_ausgabe)
     bewerten(eng, args.raum, ausgabe=_ausgabe, versuch=args.versuch)
     return 0
 
 
+def _nachtraining(args) -> int:
+    from .aktive_modelle import nachtrainieren
+
+    nachtrainieren(_engine(), args.raum, ausgabe=_ausgabe)
+    return 0
+
+
+def _modelle_exportieren(args) -> int:
+    """Aktive Modelle der Entwicklungs-DB als Rezepte nach config/aktive_modelle.toml."""
+    from .aktive_modelle import schreibe_rezepte
+    from .bewertung.walkforward import rezept_aus_modell
+    from .konfig import nur_dev
+
+    nur_dev("Das Exportieren der Modelle")
+    eng = _engine()
+    rezepte = {k: rezept_aus_modell(eng, k, args.variante, tuple(args.nachtraining_fest))
+               for k in args.raum}
+    print(f"Geschrieben: {schreibe_rezepte(rezepte)}")
+    return 0
+
+
 def _diagnose(args) -> int:
     from .bericht_identifizierbarkeit import schreibe_bericht
+    from .konfig import nur_dev
     from .modell.diagnoselauf import diagnostiziere
 
+    nur_dev("Die Diagnose")
     eng = _engine()
     if not args.nur_bericht:
         diagnostiziere(eng, args.raum, mit_profil=not args.ohne_profil, ausgabe=_ausgabe)
@@ -130,7 +159,9 @@ def _diagnose(args) -> int:
 
 def _aktivieren(args) -> int:
     from .bewertung.bewerten import aktiviere_versuch
+    from .konfig import nur_dev
 
+    nur_dev("Das Aktivieren eines Versuchs")
     aktiviere_versuch(_engine(), args.raum, erzwingen=args.erzwingen, ausgabe=_ausgabe)
     return 0
 
@@ -266,6 +297,15 @@ def _parser() -> argparse.ArgumentParser:
                    help="Intervalle vorher neu kalibrieren (ohne neu zu schätzen)")
     p.add_argument("--versuch", action="store_true",
                    help="den neuesten Versuch statt des aktiven Modells bewerten")
+    p = befehl("nachtraining", _nachtraining, "aktive Modelle (config/aktive_modelle.toml) "
+               "auf den eigenen Daten neu schätzen und aktiv setzen")
+    p.add_argument("--raum", nargs="+", default=raeume)
+    p = befehl("modelle-exportieren", _modelle_exportieren,
+               "aktive Modelle als Rezepte nach config/aktive_modelle.toml (nur Entwicklung)")
+    p.add_argument("--raum", nargs="+", default=raeume)
+    p.add_argument("--variante", default="Basis")
+    p.add_argument("--nachtraining-fest", nargs="*", default=["fuehler_versatz", "k_nw"],
+                   help="Parameter, die im Nachtraining bei der ML-Schätzung bleiben")
     p = befehl("diagnose", _diagnose, "Diagnose der aktiven Modelle: Residuen, Profil-"
                "Likelihood, Informationsgehalt (kein neues Modell)")
     p.add_argument("--raum", nargs="+", default=raeume)

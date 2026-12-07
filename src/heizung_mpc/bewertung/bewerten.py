@@ -29,6 +29,12 @@ def modell_ordner() -> Path:
     return daten_ordner() / "modell"
 
 
+def _train_von(fin: dict) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """Trainingszeitraum eines gespeicherten Modells in lokaler Zeit."""
+    return (pd.Timestamp(fin["train"][0]).tz_convert(TRAIN[0].tz),
+            pd.Timestamp(fin["train"][1]).tz_convert(TRAIN[0].tz))
+
+
 def aktives_modell(eng, k: str, versuch: bool | str = False) -> tuple[Modell, dict, int]:
     """Aktives Endmodell eines Raums (oder neuester Versuch): (Modell, Kalibrierung, modell_id)."""
     fin = dbm.lade_final(eng, k, versuch=bool(versuch)) or (
@@ -49,7 +55,8 @@ def neu_kalibrieren(eng, raeume: list[str], ausgabe=print) -> None:
         ausgabe(kalibrier_text(k, c))
 
 
-def _vorhersagen_raum(d, m: Modell, c: dict, plot_ordner: Path) -> pd.DataFrame:
+def _vorhersagen_raum(d, m: Modell, c: dict, plot_ordner: Path,
+                      train: tuple[pd.Timestamp, pd.Timestamp] = TRAIN) -> pd.DataFrame:
     """Vorhersagetest eines Raums: Training und jeder Testtag, je „bekannte Eingänge“ und
     „realistisch“; dazu ein Plot je Testtag. Eine Zeile je Start."""
     from ..plots import plot_vorhersage_tag
@@ -63,8 +70,8 @@ def _vorhersagen_raum(d, m: Modell, c: dict, plot_ordner: Path) -> pd.DataFrame:
         return v
 
     for real in (False, True):
-        sammle(vt.vergleich(d, m, c, *TRAIN, "Training", realistisch=real), "Training")
-    for von, bis in testtage(d.index):
+        sammle(vt.vergleich(d, m, c, *train, "Training", realistisch=real), "Training")
+    for von, bis in testtage(d.index, train[1]):
         tag = f"{von:%Y-%m-%d}"
         v = sammle(vt.vergleich(d, m, c, von, bis, f"Test {von:%d.%m.}"), tag)
         sammle(vt.vergleich(d, m, c, von, bis, f"Test {von:%d.%m.}", realistisch=True), tag)
@@ -82,7 +89,8 @@ def bewerten(eng, raeume: list[str], ausgabe=print, versuch: bool | str = False)
     with db.lauf(eng, "bewerten", {"raeume": raeume}) as lauf:
         for k in raeume:
             m, c, modell_id = aktives_modell(eng, k, versuch)
-            wide = _vorhersagen_raum(lade_raumdaten(k, eng=eng), m, c, ordner / "plots")
+            train = _train_von(dbm.lade_modell(eng, modell_id))
+            wide = _vorhersagen_raum(lade_raumdaten(k, eng=eng), m, c, ordner / "plots", train)
             n_v = dbm.schreibe_vorhersagen(lauf.conn, modell_id, k, wide)
             n_b = dbm.schreibe_bewertungen(
                 lauf.conn, modell_id, vt.bewertungen_berechnen(wide, modell_id, lauf.id))
