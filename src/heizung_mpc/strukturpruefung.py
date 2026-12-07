@@ -188,9 +188,10 @@ def _urteil(alt: pd.DataFrame, neu: pd.DataFrame) -> dict:
 
 
 def _w_wahl(k: str, profil: dict, skala: float | None, tage: list[str], mit_wf: bool = True,
-            verluste: dict | None = None) -> dict:
+            mit_residuen: bool = True, verluste: dict | None = None) -> dict:
     """Strukturauswahl eines Raums (ein Prozess je Raum). Ohne `mit_wf` entfällt die
-    Walk-Forward-Bedingung (nur zum Vergleich)."""
+    Walk-Forward-Bedingung, ohne `mit_residuen` auch die Residuen-Bedingung (beides nur
+    zum Vergleich; dann entscheidet allein der Test, wie bei Bacher & Madsen)."""
     rm.setze_weite_grenzen(True)
     d = lade_raumdaten(k)
     prot: list[str] = []
@@ -213,9 +214,10 @@ def _w_wahl(k: str, profil: dict, skala: float | None, tage: list[str], mit_wf: 
                            "walkforward": None, "gewaehlt": False})
         gewaehlt = None
         for z in sorted((z for z in zeilen if z["p"] < SIGNIFIKANZ), key=lambda z: z["p"]):
-            z["residuen_besser"] = besser(z["acf2"], akt["acf2"])
-            if not z["residuen_besser"]:
-                continue
+            if mit_residuen:
+                z["residuen_besser"] = besser(z["acf2"], akt["acf2"])
+                if not z["residuen_besser"]:
+                    continue
             if not mit_wf:
                 z["gewaehlt"] = True
                 gewaehlt = (z, None)
@@ -377,22 +379,58 @@ def gemeinsame_stufen(raeume: list[str], wahl: dict[str, dict], fits: dict[str, 
 # ---------------------------------------------------------------- Ablauf und Bericht
 
 
-def waehle_ohne_wf(eng, kerne: int = 4, ausgabe=print, raeume: list[str] | None = None) -> dict:
-    """Zum Vergleich: dieselbe Auswahl ohne die Walk-Forward-Bedingung (nur p < 0,05 und
-    bessere Residuen). Zeigt, welche Bausteine allein an den wenigen Testtagen scheitern."""
+VERGLEICHE = {"ohne-wf": ("wahl_ohne_wf.json", True, "Strukturwahl ohne WF"),
+              "nur-lr": ("wahl_nur_lr.json", False, "Strukturwahl nur LR")}
+
+
+def waehle_vergleich(eng, art: str, kerne: int = 4, ausgabe=print,
+                     raeume: list[str] | None = None) -> dict:
+    """Zum Vergleich, nicht die Regel: dieselbe Auswahl ohne die Walk-Forward-Bedingung
+    („ohne-wf“: p < 0,05 und bessere Residuen) bzw. allein mit dem Test („nur-lr“, wie bei
+    Bacher & Madsen). Zeigt, welche Bausteine an welcher Bedingung scheitern."""
     from .mappruefung import V_MAP, _lade
 
     karte = _lade("map.json")
     if karte is None:
         raise RuntimeError("Erst Schritt 1 rechnen (`map-pruefung --schritte map`).")
+    datei, mit_residuen, _name = VERGLEICHE[art]
     profil, skala = karte["gem_profil"], karte[V_MAP]["skala"]
     raeume = raeume or list(RAEUME)
-    res = {r["k"]: r for r in _parallel(_w_wahl, [(k, profil, skala, [], False)
+    res = {r["k"]: r for r in _parallel(_w_wahl, [(k, profil, skala, [], False, mit_residuen)
                                                   for k in raeume], kerne, ausgabe)}
-    erg = {"tage": [], "raeume": {k: {"modell": res[k]["modell"], "fit": res[k]["fit"],
-                                      "runden": res[k]["runden"]} for k in raeume}}
-    (ordner() / "wahl_ohne_wf.json").write_text(json.dumps(erg), encoding="utf-8")
+    erg = {"tage": [], "profil": profil, "skala": skala,
+           "raeume": {k: {"modell": res[k]["modell"], "fit": res[k]["fit"],
+                          "runden": res[k]["runden"]} for k in raeume}}
+    (ordner() / datei).write_text(json.dumps(erg), encoding="utf-8")
     return erg
+
+
+def walkforward_vergleich(eng, kerne: int = 4, ausgabe=print) -> Path:
+    """Die Vergleichs-Auswahlen im Walk-Forward gegen „Basis“ (je Raum eigene Werte, ohne die
+    gemeinsamen Stufen)."""
+    from .mappruefung import V_MAP, _lade
+    from .rezeptpruefung import urteil_tabelle
+
+    karte = _lade("map.json")
+    namen = []
+    for datei, _res, name in VERGLEICHE.values():
+        if not (ordner() / datei).exists():
+            continue
+        o = json.loads((ordner() / datei).read_text(encoding="utf-8"))
+        profil = o.get("profil") or karte["gem_profil"]
+        skala = o.get("skala") or karte[V_MAP]["skala"]
+        rz = {k: rezept_von(r["modell"], r["fit"]["werte"], profil, skala, name)
+              for k, r in o["raeume"].items()}
+        wf.walkforward(eng, list(rz), rz, kerne=kerne, ausgabe=ausgabe)
+        namen.append(name)
+    vor = ["## Vergleichs-Auswahlen gegen „Basis“", "",
+           ("„Strukturwahl ohne WF“: Auswahl mit p < 0,05 und besseren Residuen. „Strukturwahl "
+           "nur LR“: Auswahl allein mit dem Test. Beide sind nicht die vereinbarte Regel; sie "
+           "zeigen, was die einzelnen Bedingungen bewirken. Differenz der mittleren Abweichung "
+           "in K (negativ = besser als „Basis“) mit 90-%-Intervall."), "",
+           wf._tab(urteil_tabelle("Basis", namen)), ""]
+    return wf.bericht("Basis", namen, datei=ordner() / "bericht_struktur_vergleich_wf.md",
+                      vorspann=vor)
 
 
 def waehle(eng, kerne: int = 4, ausgabe=print, raeume: list[str] | None = None) -> dict:
@@ -457,29 +495,36 @@ KRITERIEN = {"Kriterium Ein-Schritt": (), "Kriterium 30/60": (30, 60),
              "Kriterium 60/120": (60, 120)}
 
 
-def kriterium(eng, kerne: int = 4, ausgabe=print) -> Path:
-    """Schritt 3: für die gewählte Struktur das Schätzkriterium vergleichen – nur Ein-Schritt
-    (MAP auf den Ein-Schritt-Fehlern des Filters) gegen Nachtraining auf die 30/60-min- bzw.
-    60/120-min-Vorhersage (jeweils mit denselben Priors)."""
+def kriterium(eng, kerne: int = 4, ausgabe=print, quelle: str = "wahl") -> Path:
+    """Schritt 3: das Schätzkriterium vergleichen – nur Ein-Schritt (MAP auf den
+    Ein-Schritt-Fehlern des Filters) gegen Nachtraining auf die 30/60-min- bzw.
+    60/120-min-Vorhersage (jeweils mit denselben Priors). `quelle`: „wahl“ = Struktur aus
+    Schritt 2, „map“ = Struktur des Rezepts „Basis“ mit MAP (Schritt 1)."""
     from dataclasses import replace
 
     from .rezeptpruefung import urteil_tabelle
 
-    rz = rezepte()
-    namen = list(KRITERIEN)
-    for name, horizonte in KRITERIEN.items():
+    if quelle == "map":
+        from . import mappruefung
+
+        rz = mappruefung.rezepte()[mappruefung.V_MAP]
+        zusatz, text, datei = (" (Basis-Struktur)", "Struktur des Rezepts „Basis“, MAP",
+                               "bericht_kriterium_basisstruktur.md")
+    else:
+        rz, zusatz, text, datei = rezepte(), "", "Ergebnis von Schritt 2", "bericht_kriterium.md"
+    namen = [n + zusatz for n in KRITERIEN]
+    for name, horizonte in zip(namen, KRITERIEN.values(), strict=True):
         var = {k: replace(r, name=name, nachtraining=tuple(horizonte)) for k, r in rz.items()}
         wf.walkforward(eng, list(var), var, kerne=kerne, ausgabe=ausgabe)
     vor = ["## Schritt 3: Schätzkriterium", "",
-           ("Gleiche Struktur (Ergebnis von Schritt 2), gleiche Priors; verschieden ist nur, "
+           (f"Gleiche Struktur ({text}), gleiche Priors; verschieden ist nur, "
            "worauf die Parameter zuletzt abgestimmt werden. Bezug ist die reine "
            "Ein-Schritt-Schätzung. Differenz der mittleren Abweichung in K (negativ = besser "
            "als Ein-Schritt) mit 90-%-Intervall, je Raum und Horizont."), "",
            wf._tab(urteil_tabelle(namen[0], namen[1:])), "",
            "### 60/120 gegen 30/60", "",
            wf._tab(urteil_tabelle(namen[1], namen[2:])), ""]
-    return wf.bericht(namen[0], namen[1:], datei=ordner() / "bericht_kriterium.md",
-                      vorspann=vor)
+    return wf.bericht(namen[0], namen[1:], datei=ordner() / datei, vorspann=vor)
 
 
 def _p(p: float) -> str:
@@ -574,14 +619,17 @@ def bericht() -> Path:
                  + (" → **übernommen**." if ra["gewaehlt"] else " → nicht übernommen."))
         z.append("")
     z += _runden_tabellen(erg)
-    ohne = ordner() / "wahl_ohne_wf.json"
-    if ohne.exists():
-        o = json.loads(ohne.read_text(encoding="utf-8"))
-        z += ["## Zum Vergleich: Auswahl ohne die Walk-Forward-Bedingung", "",
-              ("Dieselbe Auswahl nur mit p < 0,05 und besseren Residuen. Der Unterschied zum "
-              "Ergebnis oben zeigt, welche Bausteine allein an den wenigen Testtagen scheitern. "
-              "Diese Variante ist nicht die Regel und wird nicht weiterverwendet."), "",
-              *_ergebnis_tabelle(o), *_runden_tabellen(o, "Runden ohne Walk-Forward-Bedingung")]
+    for art, (datei_v, mit_res, _name) in VERGLEICHE.items():
+        pfad = ordner() / datei_v
+        if not pfad.exists():
+            continue
+        o = json.loads(pfad.read_text(encoding="utf-8"))
+        was = ("p < 0,05 und bessere Residuen (ohne die Walk-Forward-Bedingung)" if mit_res
+               else "allein p < 0,05 (ohne Residuen- und Walk-Forward-Bedingung)")
+        z += [f"## Zum Vergleich: Auswahl mit {was}", "",
+              ("Nicht die vereinbarte Regel. Der Unterschied zum Ergebnis oben zeigt, welche "
+              "Bausteine an welcher Bedingung scheitern."), "",
+              *_ergebnis_tabelle(o), *_runden_tabellen(o, f"Runden ({art})")]
     datei = ordner() / "bericht_struktur.md"
     datei.write_text("\n".join(z), encoding="utf-8")
     return datei
@@ -593,10 +641,14 @@ def lauf(eng, schritte: list[str], kerne: int = 4, ausgabe=print,
         ausgabe(f"== Schritt {s}")
         if s == "wahl":
             waehle(eng, kerne, ausgabe, raeume)
-        elif s == "wahl-ohne-wf":
-            waehle_ohne_wf(eng, kerne, ausgabe, raeume)
+        elif s in ("wahl-ohne-wf", "wahl-nur-lr"):
+            waehle_vergleich(eng, s[5:], kerne, ausgabe, raeume)
+        elif s == "walkforward-vergleich":
+            ausgabe(f"Bericht: {walkforward_vergleich(eng, kerne, ausgabe)}")
         elif s == "kriterium":
             ausgabe(f"Bericht: {kriterium(eng, kerne, ausgabe)}")
+        elif s == "kriterium-basis":
+            ausgabe(f"Bericht: {kriterium(eng, kerne, ausgabe, quelle='map')}")
         elif s == "walkforward":
             ausgabe(f"Bericht: {walkforward(eng, kerne, ausgabe)}")
         elif s != "bericht":

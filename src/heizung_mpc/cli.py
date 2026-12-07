@@ -408,7 +408,8 @@ def _parser() -> argparse.ArgumentParser:
     p = befehl("struktur-pruefung", _struktur_pruefung, "Strukturauswahl nach Regel "
                "(LR-Test, Residuen, Walk-Forward) mit MAP; nur Labor")
     p.add_argument("--schritte", nargs="+", default=["wahl", "walkforward"],
-                   choices=("wahl", "wahl-ohne-wf", "walkforward", "kriterium", "bericht"))
+                   choices=("wahl", "wahl-ohne-wf", "wahl-nur-lr", "walkforward",
+                            "walkforward-vergleich", "kriterium", "kriterium-basis", "bericht"))
     p.add_argument("--raum", nargs="+", default=raeume)
     p.add_argument("--kerne", type=int, default=4)
     p = befehl("anregung", _anregung, "Anregungsexperiment simulieren und Profil-Intervalle "
