@@ -394,6 +394,23 @@ def main(argv: list[str] | None = None) -> int:
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")  # Umlaute in der Windows-Konsole
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "kette":
+        # mehrere Befehle nacheinander, getrennt durch „+“ (für lange Läufe im Labor):
+        #   heizung-mpc kette nachtraining + diagnose
+        teile, teil = [], []
+        for a in argv[1:]:
+            if a == "+":
+                teile.append(teil)
+                teil = []
+            else:
+                teil.append(a)
+        for befehl in [*teile, teil]:
+            print(f"=== {' '.join(befehl)}", flush=True)
+            code = main(befehl)
+            if code != 0:
+                return code
+        return 0
     args = _parser().parse_args(argv)
     try:
         return args.fn(args)

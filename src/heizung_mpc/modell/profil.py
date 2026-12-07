@@ -20,7 +20,8 @@ from .schaetzung import FitErgebnis, raum_fest, schaetze
 
 SCHWELLE = 3.84  # χ²(1), 95 %
 PUNKTE = 7
-PARAM_PROFIL = ("tau_la", "k_steig", "g_sonne", "gamma", "totzeit", "r_h", "tau_lw", "r_w")
+PARAM_PROFIL = ("tau_la", "k_steig", "g_sonne", "gamma", "u0", "totzeit", "r_h", "tau_lw",
+                "r_w")
 # Luftkapazität: im Modell ist die Luft die Bezugsgröße (Kapazität 1); r_h = Heizkörper/Luft
 # ist der nächste Ersatz. Die Wand-Zeitkonstante = tau_lw · r_w wird zusätzlich als abgeleitete
 # Größe profiliert (Nebenbedingung per Strafterm).
@@ -118,6 +119,19 @@ def profile_raum(d: RaumDaten, struktur: str, werte: dict, zusatz: tuple,
         erg["abgeleitet"][g] = {"gitter": pts, "delta": deltas, "ml": g0,
                                 **klassifiziere(pts, deltas, g0)}
         ausgabe(f"    {g}: {erg['abgeleitet'][g]['klasse']}")
+    if "u0" not in frei:
+        # Totbereich des Ventils: nicht Teil des Modells. Eigenes Profil gegen ein Modell,
+        # in dem er frei mitgeschätzt wird (zeigt, ob die Daten einen Totbereich verlangen).
+        ref_u = _fit(d, struktur, w_ref | {"u0": 0.05}, basis, (*zusatz, "u0"), train)
+        pts = sorted({*np.linspace(0.0, 0.4, 9).round(3).tolist(), float(ref_u.werte["u0"])})
+        deltas = []
+        for v in pts:
+            e = _fit(d, struktur, ref_u.werte, basis | {"u0": v}, zusatz, train)
+            deltas.append(max(0.0, 2 * (ref_u.ll - e.ll)))
+        erg["parameter"]["u0"] = {"gitter": pts, "delta": deltas, "ml": float(ref_u.werte["u0"]),
+                                  "nicht_im_modell": True,
+                                  **klassifiziere(pts, deltas, float(ref_u.werte["u0"]))}
+        ausgabe(f"    u0 (nicht im Modell): {erg['parameter']['u0']['klasse']}")
     if "k_steig" in frei and "tau_la" in frei:
         a_pts = gitter("tau_la", w_ref["tau_la"], 5)
         b_pts = gitter("k_steig", w_ref["k_steig"], 5)

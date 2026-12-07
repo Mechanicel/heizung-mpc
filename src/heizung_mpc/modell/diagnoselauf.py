@@ -11,7 +11,14 @@ from ..db import modelle as dbm
 from . import diagnose as dg
 from . import profil
 from .modellbau import _parallel
-from .raumdaten import TRAIN, lade_raumdaten
+from .raumdaten import TRAIN, Zeitraum, lade_raumdaten
+
+
+def _train(fin: dict) -> Zeitraum:
+    """Trainingszeitraum des Modells selbst (lokale Zeit), nicht der feste des Modellbaus."""
+    from ..konfig import TZ
+
+    return tuple(t.tz_convert(TZ) for t in fin["train"])
 
 
 def _w_residuen(k: str) -> dict:
@@ -19,7 +26,8 @@ def _w_residuen(k: str) -> dict:
     fin = dbm.lade_final(eng, k)
     d = lade_raumdaten(k, eng=eng)
     m = dg.modell_aus_final(fin, ml=True)
-    res = dg.standardisierte_residuen(d, m)
+    train = _train(fin)
+    res = dg.standardisierte_residuen(d, m, train)
     befunde = dg.phasenbefunde(res)
     acfs = {}
     for ph in dg.PHASEN:
@@ -32,8 +40,9 @@ def _w_residuen(k: str) -> dict:
             "befunde": [vars(b) for b in befunde], "acf": acfs,
             "periodogramm": {"f": [float(x) for x in f[::schritt]],
                              "c": [float(x) for x in c[::schritt]], "band": float(band)},
-            "info": dg.informationsgehalt(d), "n_residuen": len(res),
-            "referenz": dg.referenz_simulation(d, m)}
+            "info": dg.informationsgehalt(d, train), "n_residuen": len(res),
+            "train": [str(t) for t in train],
+            "referenz": dg.referenz_simulation(d, m, train)}
 
 
 def _w_profil(k: str) -> dict:
@@ -43,7 +52,7 @@ def _w_profil(k: str) -> dict:
     ml = {**fin["werte"], **fin["zusatz"]["werte_ml"]}
     d = lade_raumdaten(k, eng=eng)
     erg = profil.profile_raum(d, fin["struktur"], ml, tuple(fin["zusatz"]["zusatz"]),
-                              ausgabe=prot.append)
+                              train=_train(fin), ausgabe=prot.append)
     return {"k": k, "modell_id": fin["id"], "struktur": fin["struktur"], **erg,
             "protokoll": prot}
 

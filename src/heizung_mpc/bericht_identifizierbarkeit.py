@@ -19,6 +19,7 @@ from .modell.diagnose import auffaellig
 PARAM_NAMEN = {
     "tau_la": "Verlustzeit Luft → außen (k_verlust = 1/τ)", "k_steig": "Steigleitung",
     "g_sonne": "Sonne", "gamma": "Ventilkennlinie γ", "totzeit": "Totzeit Ventil",
+    "u0": "Totbereich des Ventils",
     "r_h": "Heizkörper/Luft-Kapazität (Ersatz für die Luftkapazität)",
     "tau_lw": "Kopplungszeit Luft ↔ Wand", "r_w": "Massenverhältnis Wand/Luft",
     "verlust_tag": "Gesamtverlust (stationär, Hausheizung an)",
@@ -26,6 +27,7 @@ PARAM_NAMEN = {
 }
 EINHEIT_FAKTOR = {"k_steig": 60.0, "g_sonne": 60.0}  # K/min → K/h
 EINHEIT = {"tau_la": "min", "k_steig": "K/h", "g_sonne": "K/h", "gamma": "", "totzeit": "min",
+           "u0": "",
            "r_h": "", "tau_lw": "min", "r_w": "", "verlust_tag": "K/h", "tau_wand": "h"}
 
 
@@ -130,6 +132,21 @@ def _profil_abschnitt(prof: dict[str, dict]) -> list[str]:
     return z
 
 
+def _kurzfassung(prof: dict[str, dict]) -> list[str]:
+    """Je Raum: welche Größen sind identifizierbar, welche nicht (aus den Einteilungen)."""
+    z = ["## Kurzfassung Identifizierbarkeit", ""]
+    for k, pr in prof.items():
+        gruppen: dict[str, list[str]] = {}
+        for gruppe in ("parameter", "abgeleitet"):
+            for name, p in pr[gruppe].items():
+                kurz = ("identifizierbar" if p["klasse"] == "identifizierbar" else
+                        "nur einseitig begrenzt" if "einseitig" in p["klasse"] else
+                        "nicht identifizierbar (flach)")
+                gruppen.setdefault(kurz, []).append(PARAM_NAMEN.get(name, name).split(" (")[0])
+        z.append(f"- **{k}:** " + "; ".join(f"{g}: {', '.join(n)}" for g, n in gruppen.items()))
+    return [*z, ""]
+
+
 def _info_abschnitt(diag: dict[str, dict]) -> list[str]:
     z = ["## c) Informationsgehalt der Daten (Training)", "",
          ("| Raum | Ventil offen (Anteil Zeit) | Ø Öffnung wenn offen | Raum − außen (5.–95. %) | "
@@ -159,10 +176,15 @@ def schreibe_bericht(eng, raeume: list[str], ordner: Path | None = None) -> Path
 
     diag = {k: d for k in raeume if (d := dbm.lade_diagnose(eng, k, "diagnose"))}
     prof = {k: d for k in raeume if (d := dbm.lade_diagnose(eng, k, "profil"))}
+    train = next((d["train"] for d in diag.values() if d.get("train")), None)
     z = ["# Diagnose der aktiven Modelle: Residuen, Identifizierbarkeit, Informationsgehalt", "",
          db.stand_zeile(), "",
          ("Kein neues Modell; Grundlage sind die aktiven Endmodelle (Werte der Maximum-Likelihood-"
-         "Schätzung) und das Training 28.11.–05.12. Literatur: `docs/literatur.md`."), ""]
+         "Schätzung) und ihr eigener Trainingszeitraum"
+          + (f" ({train[0][:10]} bis {train[1][:10]}, Ende ausschließlich)" if train else "")
+          + ". Literatur: `docs/literatur.md`."), ""]
+    if prof:
+        z += _kurzfassung(prof)
     if diag:
         z += _residuen_abschnitt(diag)
     if prof:

@@ -27,8 +27,9 @@ from .raumdaten import TRAIN, VORLAUF, RaumDaten, Zeitraum, messungen
 from .schaetzung import Modell
 
 MAX_LAG = 30
-PHASEN = ("alle", "Ventil offen", "Ventil zu", "Sonne", "Nacht", "Pause Hausheizung",
-          "Rampe Hausheizung")
+PHASEN = ("alle", "Ventil offen", "Nachwärme", "Ventil zu", "Sonne", "Nacht",
+          "Pause Hausheizung", "Rampe Hausheizung", "nach Kochen")
+NACHWAERME_MIN = 90  # so lange nach dem letzten Heizen zählt eine Messung als „Nachwärme“
 
 
 def standardisierte_residuen(d: RaumDaten, m: Modell, train: Zeitraum = TRAIN) -> pd.DataFrame:
@@ -38,9 +39,14 @@ def standardisierte_residuen(d: RaumDaten, m: Modell, train: Zeitraum = TRAIN) -
     im_train = d.maske(*train) & np.isfinite(z)
     u = pd.Series(d.u)
     kuerzlich = (u.rolling(10, min_periods=1).max() > 0).to_numpy()  # Ventil in den letzten 10 min
+    davor = (u.rolling(NACHWAERME_MIN, min_periods=1).max() > 0).to_numpy()
+    kochen = (pd.Series(d.df["kochen"].fillna(False).to_numpy(dtype=float))
+              .rolling(NACHWAERME_MIN, min_periods=1).max().to_numpy() > 0
+              if "kochen" in d.df.columns else np.zeros(len(d.u), dtype=bool))
     mt = d.minute_tag
     df = pd.DataFrame({
-        "z": z, "Ventil offen": kuerzlich, "Ventil zu": ~kuerzlich, "Sonne": d.sonne > 0.05,
+        "z": z, "Ventil offen": kuerzlich, "Nachwärme": davor & ~kuerzlich, "Ventil zu": ~davor,
+        "nach Kochen": kochen, "Sonne": d.sonne > 0.05,
         "Nacht": (mt >= NACHT_START) & (mt < NACHT_ENDE),
         "Pause Hausheizung": a_arr < 0.1,
         "Rampe Hausheizung": (a_arr >= 0.1) & (a_arr < 0.9),
@@ -99,6 +105,8 @@ def phasenbefunde(res: pd.DataFrame) -> list[Phasenbefund]:
     bewertet."""
     erg = []
     for ph in PHASEN:
+        if ph != "alle" and ph not in res.columns:
+            continue
         z = res["z"].to_numpy() if ph == "alle" else res.loc[res[ph], "z"].to_numpy()
         if len(z) < 30:
             erg.append(Phasenbefund(ph, len(z), float(np.mean(z)) if len(z) else np.nan,
