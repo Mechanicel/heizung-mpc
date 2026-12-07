@@ -239,6 +239,41 @@ def test_zwischenergebnisse_folgen_jedem_parameter(name: str, struktur: str) -> 
     _gleich(_alles(Modell(s, basis), _raumdaten()), _alles(Modell(s, basis), d))
 
 
+class _Mitschrift(dict):
+    """Parameterwerte, die mitschreiben, welche Namen die Rechnung liest."""
+
+    def __init__(self, *args) -> None:
+        super().__init__(*args)
+        self.gelesen: set[str] = set()
+
+    def __getitem__(self, name):
+        self.gelesen.add(name)
+        return super().__getitem__(name)
+
+    def get(self, name, ersatz=None):
+        self.gelesen.add(name)
+        return super().get(name, ersatz)
+
+    def __contains__(self, name) -> bool:
+        self.gelesen.add(name)
+        return super().__contains__(name)
+
+
+@pytest.mark.parametrize("struktur", list(rm.STRUKTUREN))
+def test_waechter_kennt_jede_groesse_die_die_rechnung_liest(struktur: str) -> None:
+    """Gegenstück zum Wächter oben: Liest die Rechnung (Filter, log L, Vorhersagen) eine Größe
+    aus den Parameterwerten, die nicht in `ALLE_GROESSEN` steht, schlägt dieser Test fehl. Wer
+    eine neue Größe einführt, muss sie dort eintragen; damit prüft der Wächter auch sie."""
+    s = rm.STRUKTUREN[struktur]
+    assert set(s.parameter) <= set(ALLE_GROESSEN)
+    for zusatz in ({}, {"hk_exp": 1.3}, {"k_nb": 0.004}, {"wandverlust": 1.0}):
+        w = _Mitschrift(_werte(11, **VOLL) | zusatz)
+        _alles(Modell(s, w), _raumdaten())
+        assert len(w.gelesen) >= 10
+        unbekannt = w.gelesen - set(ALLE_GROESSEN)
+        assert not unbekannt, f"dem Wächter unbekannte Größen: {sorted(unbekannt)}"
+
+
 def test_mehrere_rechenfaeden_liefern_dieselben_bits() -> None:
     """Ableitung per Differenzenquotient und Vorhersagen mit vier Rechenfäden gegen einen:
     Nur ein Faden bekommt den Arbeitsspeicher des Datensatzes, die anderen rechnen mit
