@@ -141,3 +141,7 @@ docker compose exec db pg_restore -U <POSTGRES_USER> -d <POSTGRES_DB> --clean --
 
 Tests mit Datenbank starten automatisch ein eigenes Wegwerf-Postgres (testcontainers,
 braucht Docker) – nie gegen die echte Datenbank. Nur Tests ohne DB: `uv run pytest -m "not db"`.
+
+## Prod-Instanz
+
+Einrichtung, Dienste und Deploy auf einem eigenen Server: siehe `deploy/README.md`.
