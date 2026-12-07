@@ -516,6 +516,8 @@ def bericht_hausprofil(eng) -> Path:
     alt = {n: v for n, v in lade_rezepte()["WZ"].start.items() if n in GEMEINSAM}
     if pr is not None:
         neu = {**neu, **pr["gem_ref"]}
+        for p in pr["parameter"].values():  # Einteilung aus den gespeicherten Kurven neu bilden
+            p["bereich"] = hp.bereich_95(p["gitter"], p["delta"])
     _plots(pr, gp, alt, neu)
     z = ["# Prüfung des Hausheizprofils", "", db.stand_zeile(), "",
          ("Das Hausheizprofil a(t) gilt für alle Räume gemeinsam: Pausenbeginn, Pausenende, "
