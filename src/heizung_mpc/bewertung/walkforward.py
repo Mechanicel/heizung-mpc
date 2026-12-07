@@ -235,8 +235,8 @@ def bericht(basis: str, varianten: list[str], horizonte: tuple[int, ...] = (60, 
             z += [f"## {name}: Kennzahlen, Horizont {h} min", "",
                   t.round(3).to_markdown(index=False), ""]
         for name in varianten:
-            z += [f"## {name} gegen {basis}: gepaarter Vergleich, Horizont {h} min "
-                  "(Differenz der mittleren Abweichung)", "",
+            z += [(f"## {name} gegen {basis}: gepaarter Vergleich, Horizont {h} min "
+                  "(Differenz der mittleren Abweichung)"), "",
                   gepaarter_vergleich(b, lade(name), h).round(4).to_markdown(index=False), ""]
     ziel = "_".join(varianten) if varianten else "allein"
     datei = ordner() / f"bericht_{_dateiname(basis)}_gegen_{_dateiname(ziel)[:60]}.md"
