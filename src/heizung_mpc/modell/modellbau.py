@@ -144,7 +144,11 @@ def _parallel(fn, auftraege: list[tuple], kerne: int, ausgabe) -> list[dict]:
 # k_nw (Nachbarwohnungen) ist ein physikalischer Wärmestrom und bleibt ebenfalls bei der
 # Maximum-Likelihood-Schätzung.
 NACHTRAINING_FEST = ("fuehler_versatz", "k_nw")
-NACHT_VERLUSTE = True  # Stufe N: Verluste aus den Nächten schätzen und festhalten
+# Stufe N (Verluste aus den Nächten festhalten) ist ein Versuch und standardmäßig aus:
+# Der Nacht-Fit wählt je Raum eine eigene Struktur (SZ/AZ: LH ohne Wände). Sein tau_la
+# beschreibt dort die gesamte Nachtabkühlung und passt nicht in ein Modell mit Wänden, in dem
+# tau_la nur der direkte Anteil ist. Im Vorhersagetest wurden WZ und AZ damit schlechter.
+NACHT_VERLUSTE = os.environ.get("HEIZUNG_NACHT_VERLUSTE", "0") == "1"
 
 # feste Verluste je Raum aus Stufe N (gesetzt in `_modellbau`, gelten für alle späteren Stufen)
 _VERLUSTE: dict[str, dict[str, float]] = {}

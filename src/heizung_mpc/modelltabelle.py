@@ -255,8 +255,12 @@ def baue_tabelle(modelle: dict[str, dict], vorher: dict[str, dict] | None = None
     abl: dict[str, dict] = {}
     for k, m in modelle.items():
         a = abgeleitet(m["struktur"], m["werte"])
+        # σ der abgeleiteten Größen nur, wenn die angezeigten Werte die ML-Schätzung sind
+        ml = m.get("werte_ml") or {}
+        ist_ml = all(math.isclose(v, m["werte"].get(k_, v), rel_tol=1e-6, abs_tol=1e-12)
+                     for k_, v in ml.items() if isinstance(v, (int, float)))
         sa = sigma_abgeleitet(m["struktur"], m["werte"], m.get("sigma") or {},
-                              m.get("korrelation", pd.DataFrame())) if m.get("sigma") else {}
+                              m.get("korrelation", pd.DataFrame()))             if (m.get("sigma") and ist_ml) else {}
         abl[k] = {"w": a, "s": sa}
     abl_vor = {k: abgeleitet(m["struktur"], m["werte"]) for k, m in (vorher or {}).items()}
 
@@ -285,6 +289,10 @@ def baue_tabelle(modelle: dict[str, dict], vorher: dict[str, dict] | None = None
                                   or z.gruppe == G_HAUS):
                 wert = _anzeigewert(z, w[z.name])
                 s = (m.get("sigma") or {}).get(z.name)
+                ml = (m.get("werte_ml") or {}).get(z.name)
+                if ml is not None and not math.isclose(ml, w[z.name], rel_tol=1e-6,
+                                                       abs_tol=1e-12):
+                    s = None  # σ gehört zur ML-Schätzung, nicht zum nachgestellten Wert
                 sig = None if s is None else (math.inf if not np.isfinite(s) else
                                               _anzeigewert(z, s))
                 # k_nw = 0: vom LR-Test abgelehnt, nicht geschätzt → kein Randwert

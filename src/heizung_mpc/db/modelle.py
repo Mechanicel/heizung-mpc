@@ -171,3 +171,13 @@ def schreibe_bewertungen(conn: Connection, modell_id: int, df: pd.DataFrame) -> 
     with conn.begin():
         conn.execute(text("DELETE FROM bewertungen WHERE modell_id = :m"), {"m": modell_id})
         return db.kopiere(conn, "bewertungen", df)
+
+
+def lade_diagnose(eng: Engine, raum: str, stufe: str) -> dict | None:
+    """Neueste Diagnose-Ergebnisse ('diagnose' = Residuen und Informationsgehalt, 'profil' =
+    Profil-Likelihood) eines Raums, bezogen auf das damals aktive Endmodell."""
+    with eng.connect() as c:
+        z = c.execute(text("SELECT zusatz, erstellt FROM modelle WHERE raum = :r AND stufe = :s "
+                           "ORDER BY erstellt DESC, id DESC LIMIT 1"),
+                      {"r": raum, "s": stufe}).first()
+    return None if z is None else {**z.zusatz, "erstellt": z.erstellt}

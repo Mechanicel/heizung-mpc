@@ -33,7 +33,13 @@ from dataclasses import dataclass
 import numpy as np
 from numba import njit
 
-from .kalman import aktualisiere, diskretisiere, log_likelihood_beitrag, mv, vorhersage_linear
+from .kalman import (
+    aktualisiere_in,
+    diskretisiere,
+    log_likelihood_beitrag,
+    mv,
+    vorhersage_in,
+)
 
 T_VOR = 50.0  # °C, fest: legt nur den Maßstab von T_h fest
 
@@ -297,19 +303,31 @@ def _neuer_cache(nz):
 @njit(cache=True, nogil=True)
 def _fg(a0, a1, v, cache):
     """F, G für v: lineare Interpolation zwischen exakt berechneten Stützstellen."""
+    nz = a0.shape[0]
+    f = np.empty((nz, nz))
+    g = np.empty((nz, nz))
+    _fg_in(a0, a1, v, cache, f, g)
+    return f, g
+
+
+@njit(cache=True, nogil=True)
+def _fg_in(a0, a1, v, cache, f, g):
+    """Wie `_fg`, schreibt aber in vorhandene Felder f, g (keine neuen Arrays je Minute)."""
     f_cache, g_cache, ok = cache
     pos = min(max(v, 0.0), 1.0) * STUETZ
     i0 = min(int(pos), STUETZ - 1)
     w = pos - i0
     for i in (i0, i0 + 1):
         if not ok[i]:
-            f, g = diskretisiere(a0 + (i / STUETZ) * a1)
-            f_cache[i] = f
-            g_cache[i] = g
+            fi, gi = diskretisiere(a0 + (i / STUETZ) * a1)
+            f_cache[i] = fi
+            g_cache[i] = gi
             ok[i] = True
-    f = (1.0 - w) * f_cache[i0] + w * f_cache[i0 + 1]
-    g = (1.0 - w) * g_cache[i0] + w * g_cache[i0 + 1]
-    return f, g
+    nz = f.shape[0]
+    for r in range(nz):
+        for c in range(nz):
+            f[r, c] = (1.0 - w) * f_cache[i0, r, c] + w * f_cache[i0 + 1, r, c]
+            g[r, c] = (1.0 - w) * g_cache[i0, r, c] + w * g_cache[i0 + 1, r, c]
 
 
 @njit(cache=True, nogil=True)
@@ -326,6 +344,9 @@ def kalman_lauf(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, y, 
     mit y[i] (NaN = keine Messung) auf Zustand `ia` (Luft).
     Rückgabe: (log L, Anzahl Messungen, Zustände, volle Kovarianzen, Innovationen,
     Innovationsvarianzen); die Verläufe nur mit `speichern`, sonst Länge 1.
+
+    Alle Schritte rechnen an Ort und Stelle (keine Arrays je Minute); F, G werden nur neu
+    interpoliert, wenn sich v ändert. Die Zahlen sind identisch zur einfachen Fassung.
     """
     n = u.shape[0]
     nz = a0.shape[0]
@@ -341,16 +362,33 @@ def kalman_lauf(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, y, 
     svar = np.full(m, np.nan)
     x = x0.copy()
     p = p0.copy()
+    f = np.empty((nz, nz))
+    g = np.empty((nz, nz))
+    ein = np.empty(6)
+    ein[3] = 1.0
+    d = np.empty(nz)
+    xt = np.empty(nz)
+    ph = np.empty(nz)
+    kv = np.empty(nz)
+    t1 = np.empty((nz, nz))
+    t2 = np.empty((nz, nz))
+    ikh = np.empty((nz, nz))
+    v_alt = np.nan
     ll = 0.0
     n_mess = 0
     for i in range(n):
         if i > 0:
-            f, g = _fg(a0, a1, v[i - 1], cache)
-            d = mv(g, _eingang(b, t_aussen[i - 1], sonne[i - 1], a_st[i - 1], v[i - 1],
-                               t_nb[i - 1]))
-            x, p = vorhersage_linear(x, p, f, d, q)
+            if v[i - 1] != v_alt:
+                _fg_in(a0, a1, v[i - 1], cache, f, g)
+                v_alt = v[i - 1]
+            ein[0] = t_aussen[i - 1]
+            ein[1] = sonne[i - 1]
+            ein[2] = a_st[i - 1]
+            ein[4] = v[i - 1]
+            ein[5] = t_nb[i - 1]
+            vorhersage_in(x, p, f, g, b, ein, q, d, xt, t1, True)
         if not np.isnan(y[i]):
-            x, p, e, s = aktualisiere(x, p, h, y[i], sigma[i])
+            e, s = aktualisiere_in(x, p, h, y[i], sigma[i], ph, kv, ikh, t1, t2)
             if ll_maske[i]:
                 ll += log_likelihood_beitrag(e, s)
                 n_mess += 1
@@ -399,21 +437,36 @@ def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t
     q = np.diag(qdiag * qdiag)
     mittel = np.full((starts.shape[0], nh), np.nan)
     varianz = np.full((starts.shape[0], nh), np.nan)
+    f = np.empty((nz, nz))
+    g = np.empty((nz, nz))
+    ein = np.empty(6)
+    ein[3] = 1.0
+    d = np.empty(nz)
+    xt = np.empty(nz)
+    t1 = np.empty((nz, nz))
+    x = np.empty(nz)
+    p = np.zeros((nz, nz))
+    v_alt = np.nan
     for j in range(starts.shape[0]):
         s0 = starts[j]
-        x = xs[s0].copy()
-        p = ps[s0].copy() if mit_varianz else np.zeros((nz, nz))
+        for r in range(nz):
+            x[r] = xs[s0, r]
+            for c in range(nz):
+                p[r, c] = ps[s0, r, c] if mit_varianz else 0.0
         hi = 0
         for k in range(1, hmax + 1):
             i = s0 + k - 1
             if i >= n - 1:
                 break
-            f, g = _fg(a0, a1, v[i], cache)
-            d = mv(g, _eingang(b, t_aussen[i], sonne[i], a_st[i], v[i], t_nb[s0]))
-            if mit_varianz:
-                x, p = vorhersage_linear(x, p, f, d, q)
-            else:
-                x = mv(f, x) + d
+            if v[i] != v_alt:
+                _fg_in(a0, a1, v[i], cache, f, g)
+                v_alt = v[i]
+            ein[0] = t_aussen[i]
+            ein[1] = sonne[i]
+            ein[2] = a_st[i]
+            ein[4] = v[i]
+            ein[5] = t_nb[s0]
+            vorhersage_in(x, p, f, g, b, ein, q, d, xt, t1, mit_varianz)
             if k == horizonte[hi]:
                 mittel[j, hi] = x[ia]
                 varianz[j, hi] = p[ia, ia]
@@ -421,3 +474,38 @@ def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t
                 if hi >= nh:
                     break
     return mittel, varianz
+
+
+@njit(cache=True, nogil=True)
+def simuliere_rauschen(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, x0, qdiag,
+                       rausch):
+    """Luft-Temperatur eines Laufs, in dem das Modell exakt stimmt: freier Lauf mit den
+    gegebenen Eingängen plus Prozessrauschen (`rausch`: Standardnormal, Form (n, Zustände)).
+    Für die Referenz der Residuendiagnose."""
+    n = u.shape[0]
+    nz = a0.shape[0]
+    v = stellgroesse(gamma, u, a_arr)
+    cache = _neuer_cache(nz)
+    q = np.zeros((nz, nz))
+    f = np.empty((nz, nz))
+    g = np.empty((nz, nz))
+    ein = np.empty(6)
+    ein[3] = 1.0
+    d = np.empty(nz)
+    xt = np.empty(nz)
+    t1 = np.empty((nz, nz))
+    p = np.zeros((nz, nz))
+    x = x0.copy()
+    luft = np.empty(n)
+    for i in range(n):
+        luft[i] = x[ia]
+        _fg_in(a0, a1, v[i], cache, f, g)
+        ein[0] = t_aussen[i]
+        ein[1] = sonne[i]
+        ein[2] = a_st[i]
+        ein[4] = v[i]
+        ein[5] = t_nb[i]
+        vorhersage_in(x, p, f, g, b, ein, q, d, xt, t1, False)
+        for r in range(nz):
+            x[r] += qdiag[r] * rausch[i, r]
+    return luft

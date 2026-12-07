@@ -72,6 +72,9 @@ def kennzahlen(t: pd.DataFrame, h: int = 60) -> dict[str, float]:
     z = {
         "n": len(t),
         "Modell ±0,2": float((fm <= 0.2 + eps).mean()),
+        # gleiche Messlatte wie „bleibt wie jetzt“ (dessen Fehler ist immer ein Vielfaches
+        # von 0,2 K): Vorhersage auf das 0,2-K-Raster gerundet höchstens eine Stufe daneben
+        "Modell Stufe ±1": float((fm < 0.3).mean()),
         "Modell MAE": float(fm.mean()),
         "Intervall trifft": float((fm <= t[f"hw{h}"]).mean()),
         "Intervall ±": float(t[f"hw{h}"].mean()),
@@ -106,7 +109,8 @@ def tabelle(alle: pd.DataFrame, saetze: list[str], h: int = 60) -> str:
         return "(keine Daten)"
     df = pd.DataFrame(zeilen)
     for c in df.columns:
-        if c in ("Modell ±0,2", "Intervall trifft", "bleibt ±0,2", "Blueprint ±0,2"):
+        if c in ("Modell ±0,2", "Modell Stufe ±1", "Intervall trifft", "bleibt ±0,2",
+                 "Blueprint ±0,2"):
             df[c] = df[c].map(lambda v: f"{v:.0%}")
         elif c in ("Modell MAE", "Intervall ±", "bleibt MAE", "Blueprint MAE"):
             df[c] = df[c].map(lambda v: f"{v:.2f}")

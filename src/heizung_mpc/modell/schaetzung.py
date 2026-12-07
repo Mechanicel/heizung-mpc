@@ -185,6 +185,8 @@ def schaetze(
     zusatz: tuple[str, ...] = (),
     ausgabe=print,
     auswahl: Callable[[RaumDaten], np.ndarray] | None = None,
+    strafe: Callable[[dict[str, float]], float] | None = None,
+    polieren: bool = True,
 ) -> FitErgebnis:
     """Maximum-Likelihood-Fit einer Struktur auf den Trainingstagen.
 
@@ -204,7 +206,10 @@ def schaetze(
         maske = maske & auswahl(d)
 
     def nll(z: np.ndarray) -> float:
-        v = -Modell(s, par.werte_aus(z)).log_likelihood(d, maske)
+        w = par.werte_aus(z)
+        v = -Modell(s, w).log_likelihood(d, maske)
+        if strafe is not None:  # z. B. Nebenbedingung auf eine abgeleitete Größe (Profil)
+            v += strafe(w)
         return v if np.isfinite(v) else 1e12
 
     z = par.z0()
@@ -232,7 +237,7 @@ def schaetze(
 
     z, f = lbfgsb(z)
     # kurzes Nachpolieren ohne Ableitungen: L-BFGS-B bleibt in flachen Senken hängen
-    for _ in range(3):
+    for _ in range(3 if polieren else 0):
         pol = minimize(nll, z, method="Powell", bounds=grenzen,
                        options={"maxfev": 3000, "xtol": 1e-4, "ftol": FTOL})
         if f - pol.fun < 0.01:

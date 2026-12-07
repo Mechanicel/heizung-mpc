@@ -117,6 +117,17 @@ def _bewerten(args) -> int:
     return 0
 
 
+def _diagnose(args) -> int:
+    from .bericht_identifizierbarkeit import schreibe_bericht
+    from .modell.diagnoselauf import diagnostiziere
+
+    eng = _engine()
+    if not args.nur_bericht:
+        diagnostiziere(eng, args.raum, mit_profil=not args.ohne_profil, ausgabe=_ausgabe)
+    print(f"Bericht: {schreibe_bericht(eng, args.raum)}")
+    return 0
+
+
 def _aktivieren(args) -> int:
     from .bewertung.bewerten import aktiviere_versuch
 
@@ -255,6 +266,11 @@ def _parser() -> argparse.ArgumentParser:
                    help="Intervalle vorher neu kalibrieren (ohne neu zu schätzen)")
     p.add_argument("--versuch", action="store_true",
                    help="den neuesten Versuch statt des aktiven Modells bewerten")
+    p = befehl("diagnose", _diagnose, "Diagnose der aktiven Modelle: Residuen, Profil-"
+               "Likelihood, Informationsgehalt (kein neues Modell)")
+    p.add_argument("--raum", nargs="+", default=raeume)
+    p.add_argument("--ohne-profil", action="store_true", help="nur Residuen und Informationsgehalt")
+    p.add_argument("--nur-bericht", action="store_true", help="nichts rechnen, Bericht neu schreiben")
     p = befehl("modell-aktivieren", _aktivieren, "Versuch aktiv setzen, wenn die Bewertung "
                "nicht schlechter ist (vorher `bewerten --versuch`)")
     p.add_argument("--raum", nargs="+", default=raeume)

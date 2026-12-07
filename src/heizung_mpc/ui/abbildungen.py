@@ -198,3 +198,65 @@ def tagesgang_figur(faktor: pd.Series) -> go.Figure:
     fig.update_layout(height=260, margin={"l": 60, "r": 20, "t": 20, "b": 40},
                       template="plotly_white", showlegend=False)
     return fig
+
+
+FARBEN_RAUM = {"WZ": "#1f77b4", "SZ": "#2ca02c", "KU": "#d62728", "AZ": "#9467bd"}
+SCHWELLE = 3.84  # 95 % (χ², 1 Freiheitsgrad)
+
+
+def profil_figur(profile: dict[str, dict], name: str, titel: str, faktor: float = 1.0,
+                 einheit: str = "", logx: bool = False) -> go.Figure:
+    """Profil-Likelihood einer Größe: Δ = 2·(log L_max − log L) über dem festgehaltenen Wert,
+    eine Kurve je Raum, Linie bei 3,84 (95-%-Grenze)."""
+    fig = go.Figure()
+    for k, pr in profile.items():
+        p = (pr["parameter"] | pr["abgeleitet"]).get(name)
+        if p is None:
+            continue
+        x = [v * faktor for v in p["gitter"]]
+        fig.add_trace(go.Scatter(x=x, y=p["delta"], mode="lines+markers",
+                                 name=f"{RAUMNAMEN.get(k, k)}: {p['klasse'].split(' (')[0]}",
+                                 line={"color": FARBEN_RAUM.get(k)}))
+        fig.add_trace(go.Scatter(x=[p["ml"] * faktor], y=[0], mode="markers", showlegend=False,
+                                 marker={"symbol": "diamond", "size": 11,
+                                         "color": FARBEN_RAUM.get(k)}))
+    fig.add_hline(y=SCHWELLE, line_dash="dash", line_color="gray",
+                  annotation_text="95 %", annotation_position="top left")
+    fig.update_layout(title=titel, height=300, margin={"l": 50, "r": 10, "t": 40, "b": 40},
+                      xaxis={"title": einheit, "type": "log" if logx else "linear"},
+                      yaxis={"title": "Δ = 2·ΔlogL", "range": [-1, 30]},
+                      legend={"orientation": "h", "y": -0.3})
+    return fig
+
+
+def profil2d_figur(pr: dict, raum: str) -> go.Figure:
+    """2D-Profil Verlustzeit × Steigleitung (Δ-Werte); die 95-%-Region ist hervorgehoben."""
+    d2 = pr["2d_verlust_steig"]
+    fig = go.Figure(go.Heatmap(
+        z=d2["delta"], x=[f"{b * 60:.2f}" for b in d2["k_steig"]],
+        y=[f"{a:.0f}" for a in d2["tau_la"]], zmin=0, zmax=15, colorscale="Viridis_r",
+        colorbar={"title": "Δ"}))
+    fig.update_layout(title=f"{RAUMNAMEN.get(raum, raum)}: Verlustzeit × Steigleitung "
+                            "(dunkel = gut, Δ ≤ 3,84 = 95-%-Region)",
+                      xaxis={"title": "Steigleitung k_steig [K/h]"},
+                      yaxis={"title": "Verlustzeit τ_la [min]"}, height=340,
+                      margin={"l": 60, "r": 10, "t": 40, "b": 40})
+    return fig
+
+
+def acf_figur(diag: dict[str, dict], phase: str = "alle") -> go.Figure:
+    """Autokorrelation der Ein-Schritt-Residuen (Lag 1–30) je Raum mit 95-%-Band (±1,96/√n)."""
+    fig = go.Figure()
+    for k, dd in diag.items():
+        a = dd["acf"].get(phase)
+        if a is None:
+            continue
+        fig.add_trace(go.Bar(x=list(range(1, len(a) + 1)), y=a, name=RAUMNAMEN.get(k, k),
+                             marker={"color": FARBEN_RAUM.get(k)}))
+    n = min((dd["n_residuen"] for dd in diag.values()), default=100)
+    fig.add_hline(y=1.96 / np.sqrt(n), line_dash="dash", line_color="gray")
+    fig.add_hline(y=-1.96 / np.sqrt(n), line_dash="dash", line_color="gray")
+    fig.update_layout(title=f"Autokorrelation der Residuen, Phase: {phase}", height=300,
+                      barmode="group", xaxis={"title": "Lag (Messungen)"},
+                      yaxis={"title": "ACF"}, margin={"l": 50, "r": 10, "t": 40, "b": 40})
+    return fig

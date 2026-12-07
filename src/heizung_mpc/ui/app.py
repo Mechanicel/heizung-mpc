@@ -26,11 +26,20 @@ from ..entitaeten import RAEUME, RAUMNAMEN
 from ..konfig import DB, TZ, UI, Konfig, lade_konfig
 from ..modelltabelle import modelltabelle
 from . import anmeldung as anm
-from .abbildungen import tag_figur, tagesgang_figur, verlauf_figur, vorhersage_figur
+from .abbildungen import (
+    acf_figur,
+    profil2d_figur,
+    profil_figur,
+    tag_figur,
+    tagesgang_figur,
+    verlauf_figur,
+    vorhersage_figur,
+)
 
 OFFENE_PFADE = ("/login", "/setup", "/healthz", "/_nicegui", "/favicon")
 SEITEN = (("/", "Übersicht"), ("/tag", "Tag ansehen"), ("/bewertung", "Bewertung"),
-          ("/vorhersage", "Vorhersage"), ("/modell", "Modell"))
+          ("/vorhersage", "Vorhersage"), ("/modell", "Modell"),
+          ("/identifizierbarkeit", "Identifizierbarkeit"))
 
 _STIL = """
 body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f7f9;
@@ -596,6 +605,64 @@ def _auswertungsseiten_einrichten(eng: Engine) -> None:
                         "text-sm")
 
 
+_PROFIL_GROESSEN = (
+    ("tau_la", "Verlustzeit Luft → außen (k_verlust = 1/τ)", 1.0, "min", True),
+    ("verlust_tag", "Gesamtverlust bei 17 °C, Hausheizung an", 1.0, "K/h", False),
+    ("k_steig", "Steigleitung", 60.0, "K/h", False),
+    ("g_sonne", "Sonne bei voller Einstrahlung", 60.0, "K/h", False),
+    ("gamma", "Ventilkennlinie γ", 1.0, "", False),
+    ("totzeit", "Totzeit Ventil → Heizkörper", 1.0, "min", False),
+    ("r_h", "Heizkörper/Luft-Kapazität (Ersatz für Luftkapazität)", 1.0, "", True),
+    ("tau_lw", "Kopplungszeit Luft ↔ Wand", 1.0, "min", True),
+    ("r_w", "Massenverhältnis Wand/Luft", 1.0, "", True),
+    ("tau_wand", "Einschwingzeit Wand (τ_lw · r_w)", 1.0, "h", False),
+)
+
+
+def _identifizierbarkeit_seite(eng: Engine) -> None:
+    @ui.page("/identifizierbarkeit")
+    async def identifizierbarkeit_seite() -> None:
+        _kopf("/identifizierbarkeit")
+        await ui.context.client.connected()
+        prof = {}
+        diag = {}
+        for k in RAEUME:
+            if (p := await run.io_bound(dbm.lade_diagnose, eng, k, "profil")):
+                prof[k] = p
+            if (dd := await run.io_bound(dbm.lade_diagnose, eng, k, "diagnose")):
+                diag[k] = dd
+        with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-3"):
+            ui.markdown("Profil-Likelihood der aktiven Modelle (Training): ein Parameter wird "
+                        "festgehalten, der Rest neu optimiert. **Kurve über der gestrichelten "
+                        "95-%-Linie auf beiden Seiten = identifizierbar**; auf einer Seite offen "
+                        "= praktisch nicht identifizierbar; flach = strukturell nicht "
+                        "identifizierbar. Rauten = Schätzwert. Erzeugt mit "
+                        "`heizung-mpc diagnose`.")
+            if not prof:
+                ui.label("Noch keine Profile in der Datenbank – `heizung-mpc diagnose`.")
+            else:
+                with ui.grid(columns=2).classes("w-full"):
+                    for name, titel, faktor, einheit, logx in _PROFIL_GROESSEN:
+                        if any(name in (v["parameter"] | v["abgeleitet"]) for v in prof.values()):
+                            with ui.card().classes("p-1"):
+                                _plotly(profil_figur(prof, name, titel, faktor, einheit, logx))
+                for k, v in prof.items():
+                    if "2d_verlust_steig" in v:
+                        _plotly(profil2d_figur(v, k))
+            if diag:
+                ui.label("Residuen (Bacher & Madsen)").classes("text-lg mt-4")
+                phase = ui.select(["alle", "Ventil offen", "Ventil zu", "Sonne", "Nacht",
+                                   "Pause Hausheizung", "Rampe Hausheizung"], value="alle",
+                                  label="Phase")
+
+                @ui.refreshable
+                def acf() -> None:
+                    _plotly(acf_figur(diag, phase.value))
+
+                phase.on_value_change(lambda _e: acf.refresh())
+                acf()
+
+
 _TABELLEN_STIL = """<style>
 table.mt{border-collapse:collapse;width:100%;font-size:.85rem}
 table.mt th,table.mt td{border-bottom:1px solid #e3e6ec;padding:.3rem .5rem;text-align:left;
@@ -690,6 +757,7 @@ def starte(eng: Engine | None = None) -> None:
     _anmeldung_einrichten(eng, konfig)
     _seiten_einrichten(eng)
     _auswertungsseiten_einrichten(eng)
+    _identifizierbarkeit_seite(eng)
     print(f"Oberfläche: http://{konfig.ui_host}:{konfig.ui_port}", flush=True)
     ui.run(host=konfig.ui_host, port=konfig.ui_port, title="Heizungs-MPC", language="de",
            reload=False, show=False, show_welcome_message=False)

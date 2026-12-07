@@ -76,13 +76,140 @@ def expm(m: np.ndarray) -> np.ndarray:
 def diskretisiere(a: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Exakte Diskretisierung über eine Zeiteinheit bei konstantem Eingang c:
     x(1) = F x(0) + G c  mit  F = e^A,  G = ∫₀¹ e^(A s) ds.
+
+    Rechnet e^M für M = [[A, I], [0, 0]] (= [[F, G], [0, I]]) wie `expm`, nutzt aber die
+    Blockstruktur: nur die n×n-Blöcke werden gerechnet, in derselben Reihenfolge der
+    Summanden – das Ergebnis ist identisch zu `expm` der 2n×2n-Matrix, bei einem Viertel
+    der Multiplikationen.
     """
     n = a.shape[0]
-    m = np.zeros((2 * n, 2 * n))
-    m[:n, :n] = a
-    m[:n, n:] = np.eye(n)
-    e = expm(m)
-    return e[:n, :n].copy(), e[:n, n:].copy()
+    norm = 0.0
+    for i in range(n):
+        s = 0.0
+        for j in range(n):
+            s += abs(a[i, j])
+        s += 1.0  # Eintrag der Einheitsmatrix im oberen rechten Block
+        norm = max(norm, s)
+    k = 0
+    while norm > 0.5:
+        norm /= 2.0
+        k += 1
+    skal = 2.0**k
+    x = a / skal
+    c = 1.0 / skal
+    ef = np.eye(n)  # Summe der Reihe, Block oben links (→ F)
+    eg = np.zeros((n, n))  # Block oben rechts (→ G)
+    t = np.eye(n)  # aktueller Reihenterm, oben links
+    tn = np.empty((n, n))
+    un = np.empty((n, n))
+    for i in range(1, 17):
+        for r in range(n):
+            for j in range(n):
+                s = 0.0
+                for q in range(n):
+                    s += t[r, q] * x[q, j]
+                tn[r, j] = s / i
+                un[r, j] = (0.0 + t[r, j] * c) / i
+        for r in range(n):
+            for j in range(n):
+                ef[r, j] = ef[r, j] + tn[r, j]
+                eg[r, j] = eg[r, j] + un[r, j]
+                t[r, j] = tn[r, j]
+    for _ in range(k):
+        for r in range(n):
+            for j in range(n):
+                s = 0.0
+                g = 0.0
+                for q in range(n):
+                    s += ef[r, q] * ef[q, j]
+                    g += ef[r, q] * eg[q, j]
+                tn[r, j] = s
+                un[r, j] = g + eg[r, j]
+        for r in range(n):
+            for j in range(n):
+                ef[r, j] = tn[r, j]
+                eg[r, j] = un[r, j]
+    return ef, eg
+
+
+@njit(cache=True, nogil=True)
+def vorhersage_in(x, p, f, g, b, ein, q, d, xt, t1, mit_p):
+    """Vorhersageschritt an Ort und Stelle: x ← F x + G·(B·ein), P ← F P Fᵀ + Q.
+    Dieselben Summen in derselben Reihenfolge wie `vorhersage_linear` (identische Zahlen),
+    aber ohne neue Arrays je Minute. `d`, `xt`, `t1` sind Arbeitsfelder."""
+    n = x.shape[0]
+    m = ein.shape[0]
+    for i in range(n):
+        s = 0.0
+        for t in range(m):
+            s += b[i, t] * ein[t]
+        xt[i] = s
+    for i in range(n):
+        s = 0.0
+        for t in range(n):
+            s += g[i, t] * xt[t]
+        d[i] = s
+    for i in range(n):
+        s = 0.0
+        for t in range(n):
+            s += f[i, t] * x[t]
+        xt[i] = s + d[i]
+    for i in range(n):
+        x[i] = xt[i]
+    if mit_p:
+        for i in range(n):
+            for j in range(n):
+                s = 0.0
+                for t in range(n):
+                    s += f[i, t] * p[t, j]
+                t1[i, j] = s
+        for i in range(n):
+            for j in range(n):
+                s = 0.0
+                for t in range(n):
+                    s += t1[i, t] * f[j, t]
+                p[i, j] = s + q[i, j]
+
+
+@njit(cache=True, nogil=True)
+def aktualisiere_in(x, p, h, y, r, ph, kv, ikh, t1, t2):
+    """Messupdate an Ort und Stelle (Joseph-Form), identische Zahlen wie `aktualisiere`.
+    Gibt (Innovation, Innovationsvarianz) zurück."""
+    n = x.shape[0]
+    for i in range(n):
+        s = 0.0
+        for t in range(n):
+            s += p[i, t] * h[t]
+        ph[i] = s
+    s = 0.0
+    hx = 0.0
+    for t in range(n):
+        s += h[t] * ph[t]
+        hx += h[t] * x[t]
+    s = s + r * r
+    e = y - hx
+    for i in range(n):
+        kv[i] = ph[i] / s
+        x[i] = x[i] + kv[i] * e
+    for i in range(n):
+        for j in range(n):
+            ikh[i, j] = (1.0 if i == j else 0.0) - kv[i] * h[j]
+    for i in range(n):
+        for j in range(n):
+            a = 0.0
+            for t in range(n):
+                a += ikh[i, t] * p[t, j]
+            t1[i, j] = a
+    for i in range(n):
+        for j in range(n):
+            a = 0.0
+            for t in range(n):
+                a += t1[i, t] * ikh[j, t]
+            t2[i, j] = a + (kv[i] * kv[j]) * (r * r)
+    for i in range(n):
+        for j in range(n):
+            p[i, j] = t2[i, j]
+    return e, s
 
 
 @njit(cache=True, nogil=True)
