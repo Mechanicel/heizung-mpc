@@ -117,3 +117,27 @@ def test_fehlende_zeile_und_anderer_datenstand() -> None:
 def test_verschiedene_laeufe_werden_abgelehnt() -> None:
     with pytest.raises(ValueError):
         ms.vergleich_daten(_nachtraining(), _walkforward())
+
+
+def test_bewerten_tabellen_werden_ueber_zeilenzahl_und_pruefsumme_verglichen() -> None:
+    def messung(pruefsumme: str, zeilen: int = 800) -> dict:
+        return _kopf("bewerten", {
+            "modelle": {"WZ": {"struktur": "LHWT", "werte": {"tau_la": 234.5}, "c": {}}},
+            "vorhersagen": {"zeilen": zeilen, "pruefsumme": pruefsumme},
+            "bewertungen": {"zeilen": 40, "pruefsumme": "b" * 64}})
+
+    assert ms.vergleich_daten(messung("a" * 64), messung("a" * 64))["befund"] == []
+    v = ms.vergleich_daten(messung("a" * 64), messung("c" * 64, 801))
+    assert {(p["wo"], p["parameter"]) for p in v["grob"]} == {
+        ("Tabelle vorhersagen", "zeilen"), ("Tabelle vorhersagen", "pruefsumme")}
+
+
+def test_tabellen_pruefsumme_haengt_an_jedem_wert() -> None:
+    import pandas as pd
+
+    df = pd.DataFrame({"raum": ["WZ", "SZ"], "wert": [19.2, float("nan")], "puls": [True, False]})
+    gleich = df.copy()
+    anders = df.copy()
+    anders.loc[0, "wert"] = 19.2000000001
+    assert ms._tabelle_pruefsumme(df) == ms._tabelle_pruefsumme(gleich)
+    assert ms._tabelle_pruefsumme(df) != ms._tabelle_pruefsumme(anders)

@@ -256,11 +256,8 @@ class Modell:
             _ll, _n, xs, ps, _i, _s, fk, dk = self._filter(d, maske, a0, a1, b, a_arr, sp,
                                                            False, True)
 
-            def teil(sel: np.ndarray):
-                return vorhersagen(fk, dk, s.luft, starts[sel], xs, ps, q, horizonte,
-                                   mit_varianz)
-
-            return _in_stuecken(teil, len(starts))
+            # nicht auf Rechenfäden verteilt: Ein Start kostet hier weniger als das Verteilen
+            return vorhersagen(fk, dk, s.luft, starts, xs, ps, q, horizonte, mit_varianz)
         finally:
             if sp is not None:
                 sp.zurueck()

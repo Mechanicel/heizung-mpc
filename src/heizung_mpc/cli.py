@@ -448,7 +448,7 @@ def _parser() -> argparse.ArgumentParser:
     p = befehl("messen", _messen, "Referenzläufe (Laufzeit, Regressionstest) auf einem "
                "eingefrorenen Datenstand; nur Labor")
     p.add_argument("was", choices=("einfrieren", "nachtraining", "walkforward", "modellbau",
-                                   "profil", "vergleich"))
+                                   "profil", "bewerten", "vergleich"))
     p.add_argument("--datenstand", default="ref", help="Name des eingefrorenen Datenstands")
     p.add_argument("--kerne", type=int, default=None)
     p.add_argument("--punkte", type=int, default=20, help="Rasterpunkte der Profil-Likelihood")

@@ -11,13 +11,17 @@ Läufe:
   modellbau     voller Modellbau (Stufen A bis E, ohne anschließende Bewertung)
   profil        Profil-Likelihood des Pausenendes (gemeinsam für alle Räume), Startpunkt aus
                 dem beim Einfrieren gesicherten Modellbau
+  bewerten      `bewerten` mit den aktiven Modellen der Datenbank; gesichert werden die Zeilen
+                der Tabellen `vorhersagen` und `bewertungen` (Vergleichsbasis bei Umbauten)
 
 Achtung: `nachtraining` setzt im Labor die aktiven Modelle (wie der Befehl `nachtraining`),
-`modellbau` speichert einen Versuch „Messung“. Prod wird nicht berührt.
+`modellbau` speichert einen Versuch „Messung“, `bewerten` schreibt Vorhersagen, Bewertungen,
+Bericht und Plots der aktiven Modelle neu. Prod wird nicht berührt.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -35,7 +39,7 @@ from .konfig import TZ, daten_ordner
 
 TRAIN_ENDE = pd.Timestamp("2026-12-07", tz=TZ)
 TESTTAGE = [pd.Timestamp(f"2026-12-0{t}", tz=TZ) for t in (4, 5, 6)]
-LAEUFE = ("nachtraining", "walkforward", "modellbau", "profil")
+LAEUFE = ("nachtraining", "walkforward", "modellbau", "profil", "bewerten")
 _T_PROZESS = time.perf_counter()
 
 
@@ -166,6 +170,46 @@ def _profil(eng, kerne: int | None, ausgabe, punkte: int, name: str) -> dict:
     return {"profil": erg}
 
 
+TABELLEN = {  # Sortierschlüssel je Tabelle (ohne Modell- und Lauf-Nummern)
+    "vorhersagen": ["raum", "start", "horizont", "auswahl"],
+    "bewertungen": ["raum", "zeitraum", "situation", "auswahl", "horizont"],
+}
+OHNE_SPALTEN = ("modell_id", "lauf_id", "erstellt")
+
+
+def _bewerten(eng, kerne: int | None, ausgabe) -> dict:
+    from .bewertung.bewerten import bewerten
+
+    bewerten(eng, list(RAEUME), ausgabe=ausgabe)
+    return {}
+
+
+def _tabelle_pruefsumme(df: pd.DataFrame) -> str:
+    return hashlib.sha256(pd.util.hash_pandas_object(df, index=False).to_numpy().tobytes()
+                          ).hexdigest()
+
+
+def _bewerten_auswerten(eng, ziel: Path) -> dict:
+    """Zeilen von `vorhersagen` und `bewertungen` der aktiven Modelle (sortiert, ohne
+    Modell- und Lauf-Nummern) als Parquet neben die Messung legen; dazu die Modelle selbst."""
+    from sqlalchemy import text
+
+    from .db import modelle as dbm
+
+    modelle = {k: dbm.lade_final(eng, k) for k in RAEUME}
+    ids = [m["id"] for m in modelle.values() if m is not None]
+    erg: dict = {"modelle": {k: {"struktur": m["struktur"], "werte": m["werte"], "c": m["c"]}
+                             for k, m in modelle.items() if m is not None}}
+    for tabelle, schluessel in TABELLEN.items():
+        df = pd.read_sql(text(f"SELECT * FROM {tabelle} WHERE modell_id = ANY(:i)"), eng,
+                         params={"i": ids})
+        df = (df.drop(columns=[c for c in OHNE_SPALTEN if c in df.columns])
+              .sort_values(schluessel).reset_index(drop=True))
+        df.to_parquet(ziel.with_name(f"{ziel.stem}_{tabelle}.parquet"))
+        erg[tabelle] = {"zeilen": len(df), "pruefsumme": _tabelle_pruefsumme(df)}
+    return erg
+
+
 def lauf(eng, was: str, name: str, kerne: int | None = None, punkte: int = 20,
          ausgabe=print) -> Path:
     """Einen Referenzlauf auf dem Datenstand `name` rechnen und das Ergebnis speichern."""
@@ -183,6 +227,8 @@ def lauf(eng, was: str, name: str, kerne: int | None = None, punkte: int = 20,
         roh = _modellbau(eng, kerne, ausgabe)
     elif was == "profil":
         roh = _profil(eng, kerne, ausgabe, punkte, name)
+    elif was == "bewerten":
+        roh = _bewerten(eng, kerne, ausgabe)
     else:
         raise ValueError(f"Unbekannter Lauf {was!r}; erlaubt: {', '.join(LAEUFE)}")
     wand = time.perf_counter() - t0
@@ -198,6 +244,8 @@ def lauf(eng, was: str, name: str, kerne: int | None = None, punkte: int = 20,
         ergebnis = _walkforward_auswerten(roh, ziel)
     elif was == "modellbau":
         ergebnis = roh["prot"]
+    elif was == "bewerten":
+        ergebnis = _bewerten_auswerten(eng, ziel)
     else:
         ergebnis = roh["profil"]
     kopf = {"lauf": was, "commit": db.code_version(), "zeit": stempel.isoformat(),
@@ -309,6 +357,12 @@ def _paare(was: str, ea: dict, eb: dict) -> tuple[dict, list, list]:
                 ta, tb = (ta_[j] if j < len(ta_) else {}), (tb_[j] if j < len(tb_) else {})
                 ll.append((f"{k} A {ta.get('klein')}→{ta.get('gross')} (2ΔlogL)", ta.get("lr"),
                            tb.get("lr")))
+    elif was == "bewerten":
+        for k in sorted(set(ea["modelle"]) | set(eb["modelle"])):
+            xa, xb = ea["modelle"].get(k, {}), eb["modelle"].get(k, {})
+            paare[f"{k} Modell"] = (xa.get("werte", {}), xb.get("werte", {}))
+        for tabelle in TABELLEN:  # Zeilenzahl und Prüfsumme: gleich oder gemeldet
+            paare[f"Tabelle {tabelle}"] = (ea[tabelle], eb[tabelle])
     elif was == "profil":
         pa, pb = ea["parameter"]["p_ende"], eb["parameter"]["p_ende"]
         paare["Raster"] = (dict(enumerate(pa["gitter"])), dict(enumerate(pb["gitter"])))
@@ -391,4 +445,26 @@ def vergleich(datei_a: Path, datei_b: Path) -> str:
                   "|---|---|---|---|---|---|---|---|"]
             z += [f"| {k['h']} | {k['raum']} | {k['situation']} | {k['testtag']} | "
                   f"{k['kennzahl']} | {k['a']} | {k['b']} | {k['diff']:.2e} |" for k in kenn[:60]]
+    if was == "bewerten":
+        z += ["", "## Tabellen `vorhersagen` und `bewertungen`", ""]
+        for tabelle in TABELLEN:
+            z.append(_tabellen_vergleich(Path(datei_a), Path(datei_b), tabelle))
     return "\n".join(z) + "\n"
+
+
+def _tabellen_vergleich(datei_a: Path, datei_b: Path, tabelle: str) -> str:
+    """Eine Zeile zum Vergleich der gesicherten Tabellenzeilen zweier `bewerten`-Messungen."""
+    pa, pb = (d.with_name(f"{d.stem}_{tabelle}.parquet") for d in (datei_a, datei_b))
+    if not (pa.exists() and pb.exists()):
+        return f"- {tabelle}: gesicherte Zeilen fehlen (nur Zeilenzahl und Prüfsumme verglichen)"
+    a, b = pd.read_parquet(pa), pd.read_parquet(pb)
+    if a.shape != b.shape or list(a.columns) != list(b.columns):
+        return f"- {tabelle}: **verschiedene Form** {a.shape} gegen {b.shape}"
+    if a.equals(b):
+        return f"- {tabelle}: {len(a)} Zeilen, alle Werte gleich"
+    zahlen = [c for c in a.columns if pd.api.types.is_float_dtype(a[c])]
+    diff = (a[zahlen] - b[zahlen]).abs().max()
+    andere = [c for c in a.columns if c not in zahlen and not a[c].equals(b[c])]
+    return (f"- {tabelle}: {len(a)} Zeilen, **Abweichungen**: größter Betrag je Spalte "
+            + ", ".join(f"{c} {v:.3g}" for c, v in diff.items() if v > 0)
+            + (f"; verschieden auch: {', '.join(andere)}" if andere else ""))

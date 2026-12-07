@@ -200,6 +200,82 @@ def test_modell_schneller_weg_wie_allgemeiner_weg(fall: str, monkeypatch) -> Non
     _gleich(soll, ist)
 
 
+# Wächter für die Schlüssel der Zwischenergebnisse: a(t), Ventilverlauf, Stellgröße, Messwerte
+# und Stützstellen bleiben am Datensatz liegen, solange „ihre“ Parameter gleich bleiben. Wer
+# eine dieser Rechnungen um einen Parameter erweitert und den Schlüssel in `Modell` vergisst,
+# bekäme in Schätzungen lautlos veraltete Werte. Deshalb: jeden Parameter einzeln ändern und
+# den benutzten Datensatz gegen einen frischen vergleichen.
+ALLE_GROESSEN = [*(p.name for p in rm.PARAMETER), "hk_exp", "f_fenster", "wandverlust"]
+VOLL = {"u0": 0.1, "u0_d0": 0.02, "u0_d1": -0.03, "fuehler_versatz": 0.05, "k_nw": 0.001,
+        "k_fest": 0.001, "tau_steig": 40.0, "steig_verz": 10.0, "tau_wa": 4000.0,
+        "a_c1": 0.05, "a_s1": -0.04, "a_c2": 0.03, "a_s2": 0.02, "f_fenster": 1.2}
+
+
+def _anders(name: str, w: dict[str, float]) -> float:
+    """Ein deutlich anderer, erlaubter Wert für die Größe `name`."""
+    if name == "hk_exp":
+        return 1.3
+    if name == "f_fenster":
+        return 2.0
+    if name == "wandverlust":
+        return 1.0
+    alt = w.get(name, rm.PARAMETER[rm.NAMEN.index(name)].start)
+    z = rm.z_aus_wert(name, alt) if alt > 0 or not rm.PARAMETER[rm.NAMEN.index(name)].log else 0.5
+    return rm.wert_aus_z(name, z + 0.07 if z < 0.9 else z - 0.07)
+
+
+@pytest.mark.parametrize("struktur", ["L", "LHWT+"])
+@pytest.mark.parametrize("name", ALLE_GROESSEN)
+def test_zwischenergebnisse_folgen_jedem_parameter(name: str, struktur: str) -> None:
+    s = rm.STRUKTUREN[struktur]
+    basis = _werte(11, **VOLL)
+    geaendert = basis | {name: _anders(name, basis)}
+    assert geaendert[name] != basis.get(name)
+    d = _raumdaten()
+    _alles(Modell(s, basis), d)  # der Speicher von d gehört jetzt zum Ausgangsmodell
+    ist = _alles(Modell(s, geaendert), d)
+    _gleich(_alles(Modell(s, geaendert), _raumdaten()), ist)
+    # und zurück: das Ausgangsmodell nach dem geänderten
+    _gleich(_alles(Modell(s, basis), _raumdaten()), _alles(Modell(s, basis), d))
+
+
+def test_mehrere_rechenfaeden_liefern_dieselben_bits() -> None:
+    """Ableitung per Differenzenquotient und Vorhersagen mit vier Rechenfäden gegen einen:
+    Nur ein Faden bekommt den Arbeitsspeicher des Datensatzes, die anderen rechnen mit
+    frischen Feldern. Das Ergebnis muss dasselbe sein."""
+    from heizung_mpc.modell import parallel
+    from heizung_mpc.modell.parallel import vorwaerts_gradient
+    from heizung_mpc.modell.schaetzung import Parametrisierung
+
+    s = rm.STRUKTUREN["LHWT"]
+    w = _werte(11, fuehler_versatz=0.05)
+    d = _raumdaten()
+    maske = d.maske(d.index[60], d.index[-1])
+    par = Parametrisierung(w, [n for n in (*s.parameter, "fuehler_versatz")
+                               if n not in rm.HAUSHEIZUNG])
+    starts = np.arange(40, N - 10, 7, dtype=np.int64)
+
+    def nll(z: np.ndarray) -> float:
+        return -Modell(s, par.werte_aus(z)).log_likelihood(d, maske)
+
+    def alles() -> list:
+        z = par.z0()
+        erg = [vorwaerts_gradient(nll, z, nll(z), par.grenzen)]
+        for zusatz in ({}, {"k_nb": 0.004}):  # fester Kern und allgemeiner Weg
+            erg += Modell(s, w | zusatz).vorhersage(d, starts, True, HORIZONTE_TEST)
+        return erg
+
+    try:
+        parallel.setze_threads(1)
+        einer = alles()
+        parallel.setze_threads(4)
+        vier = alles()
+    finally:
+        parallel.setze_threads(1)
+    assert np.abs(einer[0]).max() > 0
+    _gleich(einer, vier)
+
+
 def test_gleiche_zahlen_ohne_geliehenen_speicher() -> None:
     """Ist der Arbeitsspeicher vergeben (anderer Rechenfaden), wird mit frischen Feldern
     gerechnet; das Ergebnis ist dasselbe."""

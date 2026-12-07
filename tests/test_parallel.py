@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import multiprocessing
 import os
 
 import pandas as pd
@@ -37,6 +38,7 @@ def test_im_bereich_bleiben_die_prozesse() -> None:
     assert raumdaten._ZWISCHEN is None
     with pytest.raises(RuntimeError):
         p3.submit(parallel.arbeiter_zustand)
+    assert multiprocessing.active_children() == []  # kein Rechenprozess bleibt zurück
 
 
 def test_fehler_im_bereich_beendet_den_pool_und_der_naechste_aufruf_beginnt_neu() -> None:
@@ -45,6 +47,19 @@ def test_fehler_im_bereich_beendet_den_pool_und_der_naechste_aufruf_beginnt_neu(
             list(p1.map(divmod, [1], [0]))
         with parallel.prozesse(1, 1) as p2:
             assert p2 is not p1 and list(p2.map(divmod, [7], [2])) == [(3, 1)]
+    assert multiprocessing.active_children() == []
+
+
+def test_abbruch_im_bereich_hinterlaesst_keine_prozesse() -> None:
+    """Bricht der Lauf mitten im Block ab (Ausnahme im Hauptprozess), werden die behaltenen
+    Rechenprozesse beendet und der Zwischenspeicher geleert."""
+    with pytest.raises(KeyboardInterrupt), parallel.rechenpool():
+        with parallel.prozesse(2, 1) as pool:
+            list(pool.map(parallel.arbeiter_zustand, range(2)))
+        assert multiprocessing.active_children() != []  # zwischen den Aufrufen bleiben sie
+        raise KeyboardInterrupt
+    assert multiprocessing.active_children() == []
+    assert raumdaten._ZWISCHEN is None
 
 
 def test_zwischenspeicher_laedt_je_raum_nur_einmal(monkeypatch) -> None:
