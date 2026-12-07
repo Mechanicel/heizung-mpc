@@ -27,7 +27,10 @@ from .raumdaten import TRAIN, VORLAUF, RaumDaten, Zeitraum
 FTOL = 1e-7  # relative Abbruchschwelle; Unterschiede < 0,01 in log L sind bedeutungslos
 SIGNIFIKANZ = 0.05
 REIHENFOLGE = ("L", "LH", "LHW", "LHW+")  # Vorwärtsauswahl; LHWr nur zum Vergleich
-HORIZONTE = np.array([30, 60], dtype=np.int64)  # Vorhersage-Horizonte in Minuten
+HORIZONTE = np.array([30, 60], dtype=np.int64)  # Horizonte des Nachtrainings (Minuten)
+# Horizonte der Bewertung: 120 min zusätzlich als Prüfung der langsamen Physik (Wände,
+# Verluste, Steigleitung). Trainiert wird weiter auf 30/60 min.
+HORIZONTE_TEST = np.array([30, 60, 120], dtype=np.int64)
 
 
 # ---------------------------------------------------------------- Modell auswerten

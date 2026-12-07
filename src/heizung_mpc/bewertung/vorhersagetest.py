@@ -22,9 +22,10 @@ import numpy as np
 import pandas as pd
 
 from ..modell import blueprint as bp
-from ..modell.mehrschritt import situationen, startpunkte
+from ..modell.mehrschritt import faktoren, situationen, startpunkte, ziele
 from ..modell.raumdaten import VAR_STUFE, RaumDaten
-from ..modell.schaetzung import HORIZONTE, Modell
+from ..modell.schaetzung import HORIZONTE_TEST as HORIZONTE
+from ..modell.schaetzung import Modell
 
 KATEGORIEN = ("alle", "ruhig", "Änderung", "Puls", "morgens", "nach Lüften")
 
@@ -36,10 +37,12 @@ def vergleich(d: RaumDaten, m: Modell, c: dict[str, list[float]], von: pd.Timest
     st = startpunkte(d, von, bis, schritt=10, realistisch=realistisch)
     if len(st) == 0:
         return pd.DataFrame()
-    mu, var = m.vorhersage(d, st, True)
+    mu, var = m.vorhersage(d, st, True, HORIZONTE)
     sit = situationen(d, st)
-    fak = np.where(sit["Änderung"].to_numpy()[:, None], np.asarray(c["Änderung"])[None, :],
-                   np.asarray(c["ruhig"])[None, :])
+    nh = len(HORIZONTE)
+    fak = np.where(sit["Änderung"].to_numpy()[:, None], faktoren(c, "Änderung", nh)[None, :],
+                   faktoren(c, "ruhig", nh)[None, :])
+    ist = ziele(d, st, HORIZONTE)
     hw = np.sqrt(var + VAR_STUFE) * fak
     v17, vpg = bp.lade_verlust(d.kuerzel)
     df = d.df
@@ -51,7 +54,7 @@ def vergleich(d: RaumDaten, m: Modell, c: dict[str, list[float]], von: pd.Timest
     erg = pd.DataFrame({"raum": d.kuerzel, "satz": satz, "start": d.index[st],
                         "auswahl": "realistisch" if realistisch else "bekannte Eingänge"})
     for k, h in enumerate(HORIZONTE):
-        erg[f"y{h}"] = d.fuehler[st + h]
+        erg[f"y{h}"] = ist[:, k]
         erg[f"m{h}"] = mu[:, k]
         erg[f"hw{h}"] = hw[:, k]
         erg[f"bp{h}"] = bpv[:, k]
@@ -62,6 +65,7 @@ def vergleich(d: RaumDaten, m: Modell, c: dict[str, list[float]], von: pd.Timest
 
 
 def kennzahlen(t: pd.DataFrame, h: int = 60) -> dict[str, float]:
+    t = t[t[f"y{h}"].notna() & t[f"m{h}"].notna()]  # Horizont reicht über das Datenende
     if len(t) == 0:
         return {"n": 0}
     y = t[f"y{h}"]

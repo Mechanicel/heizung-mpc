@@ -195,6 +195,7 @@ def gepaarter_vergleich(alt: pd.DataFrame, neu: pd.DataFrame, h: int = 60, ziehu
     p = alt[spalten].merge(neu[["raum", "start", f"m{h}"]], on=["raum", "start"],
                            suffixes=("_alt", "_neu"))
     p["diff"] = (p[f"m{h}_neu"] - p[f"y{h}"]).abs() - (p[f"m{h}_alt"] - p[f"y{h}"]).abs()
+    p = p[p["diff"].notna()]  # Horizont reicht über das Datenende
     start = pd.to_datetime(p["start"], utc=True).dt.tz_convert(TZ)
     p["block"] = start.dt.strftime("%Y-%m-%d") + np.where(start.dt.hour < 12, " a", " b")
     rng = np.random.default_rng(seed)
@@ -217,22 +218,27 @@ def gepaarter_vergleich(alt: pd.DataFrame, neu: pd.DataFrame, h: int = 60, ziehu
     return pd.DataFrame(zeilen)
 
 
-def bericht(basis: str, varianten: list[str], h: int = 60) -> Path:
+def bericht(basis: str, varianten: list[str], horizonte: tuple[int, ...] = (60, 120)) -> Path:
     """Vergleichsbericht der gerechneten Varianten gegen `basis` (Markdown im Walk-Forward-
-    Ordner): Kennzahlen gepoolt und je Testtag, gepaarter Vergleich nach der Regel aus PLAN.md."""
+    Ordner): Kennzahlen gepoolt und je Testtag, gepaarter Vergleich nach der Regel aus PLAN.md
+    (60 min); längere Horizonte zusätzlich als Prüfung der langsamen Physik."""
     from .. import db
 
     b = lade(basis)
-    z = [f"# Walk-Forward: {', '.join(varianten)} gegen {basis}", "", db.stand_zeile(), "",
-         f"Auswahl: realistisch, Horizont {h} min. Testtage: "
-         + ", ".join(sorted(b["testtag"].unique())) + ".", ""]
-    for name in [basis, *varianten]:
-        t = kennzahlen_tabelle(lade(name), h)
-        z += [f"## {name}: Kennzahlen", "",
-              t.round(3).to_markdown(index=False), ""]
-    for name in varianten:
-        z += [f"## {name} gegen {basis}: gepaarter Vergleich (Differenz der mittleren Abweichung)",
-              "", gepaarter_vergleich(b, lade(name), h).round(4).to_markdown(index=False), ""]
-    datei = ordner() / f"bericht_{_dateiname(basis)}_gegen_{_dateiname('_'.join(varianten))[:60]}.md"
+    z = [f"# Walk-Forward: {', '.join([basis, *varianten])}", "", db.stand_zeile(), "",
+         "Auswahl: realistisch. Testtage: " + ", ".join(sorted(b["testtag"].unique())) + ".", ""]
+    for h in horizonte:
+        if f"y{h}" not in b.columns:
+            continue
+        for name in [basis, *varianten]:
+            t = kennzahlen_tabelle(lade(name), h)
+            z += [f"## {name}: Kennzahlen, Horizont {h} min", "",
+                  t.round(3).to_markdown(index=False), ""]
+        for name in varianten:
+            z += [f"## {name} gegen {basis}: gepaarter Vergleich, Horizont {h} min "
+                  "(Differenz der mittleren Abweichung)", "",
+                  gepaarter_vergleich(b, lade(name), h).round(4).to_markdown(index=False), ""]
+    ziel = "_".join(varianten) if varianten else "allein"
+    datei = ordner() / f"bericht_{_dateiname(basis)}_gegen_{_dateiname(ziel)[:60]}.md"
     datei.write_text(chr(10).join(z), encoding="utf-8")
     return datei

@@ -169,6 +169,8 @@ def _walkforward(args) -> int:
         wf.walkforward(eng, list(rezepte), rezepte, kerne=args.kerne, ausgabe=_ausgabe)
     if args.gegen:
         print(f"Bericht: {wf.bericht(args.gegen, [args.name])}")
+    elif args.nur_bericht:
+        print(f"Bericht: {wf.bericht(args.name, [])}")
     return 0
 
 

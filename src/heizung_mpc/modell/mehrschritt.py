@@ -23,7 +23,7 @@ from scipy.optimize import minimize
 from . import raummodell as rm
 from .parallel import vorwaerts_gradient
 from .raumdaten import VAR_STUFE, VORLAUF, RaumDaten, Zeitraum
-from .schaetzung import FTOL, HORIZONTE, Modell, Parametrisierung, raum_fest
+from .schaetzung import FTOL, HORIZONTE, HORIZONTE_TEST, Modell, Parametrisierung, raum_fest
 
 
 def startpunkte(d: RaumDaten, von: pd.Timestamp, bis: pd.Timestamp, schritt: int = 10,
@@ -123,13 +123,27 @@ def kalibriere(m: Modell, d: RaumDaten, train: Zeitraum) -> dict[str, list[float
     ±c·√(Var_Modell + Var_Stufe). Auf der realistischen Auswahl der Starts (auch wenn
     danach ein Fenster aufgeht), damit die Intervalle im Betrieb nicht zu schmal sind."""
     st = startpunkte(d, *train, schritt=10, realistisch=True)
-    mu, var = m.vorhersage(d, st, True)
-    ziel = np.column_stack([d.fuehler[st + h] for h in HORIZONTE])
+    mu, var = m.vorhersage(d, st, True, HORIZONTE_TEST)
+    ziel = ziele(d, st, HORIZONTE_TEST)
     z = np.abs(mu - ziel) / np.sqrt(var + VAR_STUFE)
     sit = situationen(d, st)
     erg = {}
     for klasse in ("alle", "ruhig", "Änderung"):
         sel = sit[klasse].to_numpy()
         erg[klasse] = [float(np.nanquantile(z[sel, k], 0.95)) if sel.sum() >= 20
-                       else float(np.nanquantile(z[:, k], 0.95)) for k in range(len(HORIZONTE))]
+                       else float(np.nanquantile(z[:, k], 0.95))
+                       for k in range(len(HORIZONTE_TEST))]
     return erg
+
+
+def ziele(d: RaumDaten, starts: np.ndarray, horizonte: np.ndarray) -> np.ndarray:
+    """Fühlerwert je Start und Horizont; NaN, wo der Horizont über das Datenende reicht."""
+    f = np.concatenate([d.fuehler, np.full(int(horizonte.max()) + 1, np.nan)])
+    return np.column_stack([f[starts + int(h)] for h in horizonte])
+
+
+def faktoren(c: dict[str, list[float]], klasse: str, n: int) -> np.ndarray:
+    """Kalibrierfaktoren einer Situation für n Horizonte; ältere Modelle kennen nur 30/60 min,
+    dann gilt für längere Horizonte der letzte Faktor."""
+    werte = list(c[klasse])
+    return np.asarray(werte + [werte[-1]] * (n - len(werte)))[:n]

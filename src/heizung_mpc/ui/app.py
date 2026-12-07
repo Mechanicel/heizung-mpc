@@ -503,7 +503,7 @@ def _auswertungsseiten_einrichten(eng: Engine) -> None:
                            "bekannte Eingänge": "bekannte Eingänge (Modellvergleich)"},
                           value=zustand["auswahl"], label="Auswahl der Startzeitpunkte",
                           on_change=lambda e: setze(auswahl=e.value)).classes("w-80")
-                ui.select({60: "60 min", 30: "30 min"}, value=60, label="Horizont",
+                ui.select({60: "60 min", 30: "30 min", 120: "120 min"}, value=60, label="Horizont",
                           on_change=lambda e: setze(horizont=e.value)).classes("w-32")
                 ui.select(["ruhig/Änderung", "alle Situationen"], value=zustand["situation"],
                           label="Situationen",

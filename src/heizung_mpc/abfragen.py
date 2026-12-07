@@ -268,7 +268,7 @@ def vorhersage_verlauf(eng: Engine, raum: str, zeitpunkt: pd.Timestamp,
     sit = situationen(d, np.array([s]))
     klasse = "Änderung" if bool(sit["Änderung"].iloc[0]) else "ruhig"
     faktoren = c[klasse] if isinstance(c, dict) else c
-    halb = np.sqrt(var[0] + VAR_STUFE) * np.interp(h, [30, 60], faktoren)
+    halb = np.sqrt(var[0] + VAR_STUFE) * np.interp(h, [30, 60], faktoren[:2])
     df = d.df
     v17, vpg = bp.lade_verlust(raum)
     te = bp.te_verlauf(d.fuehler, df["restwaerme"].to_numpy(float),
