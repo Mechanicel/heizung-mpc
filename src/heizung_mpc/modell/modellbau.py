@@ -26,6 +26,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
+from functools import partial
 
 import numpy as np
 from scipy.optimize import minimize
@@ -33,7 +34,7 @@ from scipy.optimize import minimize
 from .. import db
 from ..db import modelle as dbm
 from ..entitaeten import OHNE_STEIGLEITUNG
-from . import parallel
+from . import nacht, parallel
 from . import raummodell as rm
 from .mehrschritt import kalibriere, mehrschritt_fit
 from .parallel import abbilden, setze_threads
@@ -69,25 +70,42 @@ def kalibrier_text(k: str, c: dict) -> str:
 # ---------------------------------------------------------------- Arbeiter (je Prozess)
 
 
-def _w_vorwaerts(k: str, tage: int | None) -> dict:
+def _w_nacht(k: str, tage: int | None, verluste: dict | None = None) -> dict:
+    """Stufe N: Verluste aus den Nächten, dazu die faire Abkühlprüfung des gewählten Modells."""
+    prot: list[str] = []
+    d = lade_raumdaten(k)
+    train = training(tage)
+    erg = nacht.nacht_fit(d, train, ausgabe=prot.append)
+    gew = next(FitErgebnis.aus_dict(e) for e in erg["ergebnisse"]
+               if e["struktur"] == erg["gewaehlt"])
+    pr = nacht.abkuehlung_pruefung(d, Modell(rm.STRUKTUREN[gew.struktur], gew.werte), train=train)
+    erg["abkuehlung"] = [{**r, "nacht": str(r["nacht"])} for r in pr.to_dict("records")]
+    return {"k": k, **erg, "protokoll": prot}
+
+
+def _w_vorwaerts(k: str, tage: int | None, verluste: dict | None = None) -> dict:
     prot: list[str] = []
     erg, tests, gew = vorwaertsauswahl(lade_raumdaten(k), train=training(tage),
-                                       ausgabe=prot.append)
+                                       ausgabe=prot.append, fest=(verluste or {}).get(k))
     return {"k": k, "ergebnisse": [e.als_dict() for e in erg],
             "tests": [asdict(t) for t in tests], "gewaehlt": gew, "protokoll": prot}
 
 
 def _w_schaetze(k: str, struktur: str, start: dict, fest: dict, tage: int | None,
-                hesse: bool, zusatz: tuple = ()) -> dict:
+                hesse: bool, zusatz: tuple = (), verluste: dict | None = None) -> dict:
     prot: list[str] = []
-    e = schaetze(lade_raumdaten(k), struktur, start=start, fest=fest, hesse=hesse,
+    fest = fest | (verluste or {}).get(k, {})
+    e = schaetze(lade_raumdaten(k), struktur, start=start | fest, fest=fest, hesse=hesse,
                  powell=False, train=training(tage), zusatz=tuple(zusatz), ausgabe=prot.append)
     return {"k": k, "fit": e.als_dict(), "protokoll": prot}
 
 
 def _w_mehrschritt(k: str, struktur: str, werte: dict, fest: tuple, tage: int | None,
-                   zusatz: tuple) -> dict:
+                   zusatz: tuple, verluste: dict | None = None) -> dict:
     prot: list[str] = []
+    v = (verluste or {}).get(k, {})
+    werte = werte | v
+    fest = (*fest, *v)  # Verluste aus den Nächten bleiben auch im Nachtraining fest
     d = lade_raumdaten(k)
     train = training(tage)
     w, info = mehrschritt_fit(d, struktur, werte, tuple(fest), train, tuple(zusatz),
@@ -101,6 +119,8 @@ def _parallel(fn, auftraege: list[tuple], kerne: int, ausgabe) -> list[dict]:
     """Aufträge in `kerne` Prozessen; in jedem Prozess teilen sich die übrigen Kerne die
     unabhängigen Filterläufe (Ableitungen, Hesse-Matrix) per Threads."""
     n = min(kerne, len(auftraege))
+    if _VERLUSTE:  # Verluste aus den Nächten (Stufe N) gelten für alle folgenden Stufen
+        fn = partial(fn, verluste=_VERLUSTE)
     if n <= 1:
         setze_threads(parallel.kerne())  # ein Prozess: alle Kerne für die Threads
         erg = [fn(*a) for a in auftraege]
@@ -124,8 +144,12 @@ def _parallel(fn, auftraege: list[tuple], kerne: int, ausgabe) -> list[dict]:
 # k_nw (Nachbarwohnungen) ist ein physikalischer Wärmestrom und bleibt ebenfalls bei der
 # Maximum-Likelihood-Schätzung.
 NACHTRAINING_FEST = ("fuehler_versatz", "k_nw")
+NACHT_VERLUSTE = True  # Stufe N: Verluste aus den Nächten schätzen und festhalten
 
-STUFEN_REIHE = ("A", "B", "B2", "B3", "C", "C2", "D", "C3", "C4", "E")
+# feste Verluste je Raum aus Stufe N (gesetzt in `_modellbau`, gelten für alle späteren Stufen)
+_VERLUSTE: dict[str, dict[str, float]] = {}
+
+STUFEN_REIHE = ("N", "A", "B", "B2", "B3", "C", "C2", "D", "C3", "C4", "E")
 
 
 class Speicher:
@@ -308,6 +332,22 @@ def _modellbau(sp: Speicher, lauf, raeume: list[str], tage: int | None, kerne: i
     train = training(tage)
     prot: dict = {"train": [str(t) for t in train], "raeume": raeume}
     R = len(raeume)
+
+    # N: Verluste aus den Nächten (festgehalten für alle weiteren Stufen)
+    _VERLUSTE.clear()
+    if NACHT_VERLUSTE:
+        n_ = sp.lade_oder_rechne(
+            "N", raeume, "Stufe N: Verluste aus den Nächten (00:30 bis Pausenende)", ausgabe,
+            lambda: {r["k"]: r for r in _parallel(_w_nacht, [(k, tage) for k in raeume],
+                                                  kerne, ausgabe)})
+        _VERLUSTE.update({k: n_[k]["verluste"] for k in raeume})
+        prot["N"] = {k: {"tests": n_[k]["tests"], "gewaehlt": n_[k]["gewaehlt"],
+                         "verluste": n_[k]["verluste"], "n_naechte": n_[k]["n_naechte"],
+                         "abkuehlung": n_[k]["abkuehlung"]} for k in raeume}
+        ausgabe("  " + "; ".join(f"{k}: {n_[k]['gewaehlt']}, τ_la = "
+                                 f"{n_[k]['verluste']['tau_la']:.0f} min"
+                                 + (f", τ_wa = {n_[k]['verluste']['tau_wa']:.0f} min"
+                                    if "tau_wa" in n_[k]["verluste"] else "") for k in raeume))
 
     # A: Vorwärtsauswahl
     a = sp.lade_oder_rechne(

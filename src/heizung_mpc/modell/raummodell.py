@@ -193,7 +193,10 @@ def matrizen(s: Struktur, w: dict[str, float]) -> tuple[np.ndarray, np.ndarray, 
         iw = s.zustaende.index("w")
         k_lw = 1.0 / w["tau_lw"]
         k_wl = k_lw / w["r_w"]
-        k_wa = 1.0 / w["tau_wa"] if "tau_wa" in s.parameter else 0.0
+        # Wandverlust: Teil der Struktur (LHW+) oder per Schalter `wandverlust` (aus den
+        # Nächten festgelegt, siehe modell/nacht.py) bei LHW/LHWT
+        k_wa = 1.0 / w["tau_wa"] if ("tau_wa" in s.parameter
+                                     or w.get("wandverlust", 0.0) > 0.5) else 0.0
         a0[ia, ia] -= k_lw
         a0[ia, iw] = k_lw
         a0[iw, ia] = k_wl

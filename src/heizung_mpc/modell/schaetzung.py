@@ -10,6 +10,7 @@ Pfad, gemessen an der Verbesserung von log L?).
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -183,6 +184,7 @@ def schaetze(
     train: Zeitraum = TRAIN,
     zusatz: tuple[str, ...] = (),
     ausgabe=print,
+    auswahl: Callable[[RaumDaten], np.ndarray] | None = None,
 ) -> FitErgebnis:
     """Maximum-Likelihood-Fit einer Struktur auf den Trainingstagen.
 
@@ -198,6 +200,8 @@ def schaetze(
     # Filter nur über Training + Vorlauf (Einschwingen) rechnen
     d = d.ausschnitt(train[0] - VORLAUF, train[1])
     maske = d.maske(*train)
+    if auswahl is not None:  # nur diese Minuten zählen in die Likelihood (z. B. Nächte)
+        maske = maske & auswahl(d)
 
     def nll(z: np.ndarray) -> float:
         v = -Modell(s, par.werte_aus(z)).log_likelihood(d, maske)
@@ -340,7 +344,7 @@ def lr_test(klein: FitErgebnis, gross: FitErgebnis) -> LrTest:
 
 
 def vorwaertsauswahl(
-    d: RaumDaten, train: Zeitraum = TRAIN, ausgabe=print
+    d: RaumDaten, train: Zeitraum = TRAIN, ausgabe=print, fest: dict[str, float] | None = None
 ) -> tuple[list[FitErgebnis], list[LrTest], str]:
     """L → LH → LHW → LHW+; ein Schritt zählt nur, wenn der LR-Test signifikant ist.
     Alle Stufen werden geschätzt (zum Vergleich), gewählt wird die letzte signifikante.
@@ -350,9 +354,12 @@ def vorwaertsauswahl(
     gewaehlt = REIHENFOLGE[0]
     weiter = True
     start: dict[str, float] = {}
-    for name in REIHENFOLGE:
+    # Wandverlust aus den Nächten festgelegt (Schalter wandverlust): LHW+ entfällt als Stufe
+    reihenfolge = tuple(n for n in REIHENFOLGE if not (n == "LHW+" and fest and "wandverlust"
+                                                       in fest))
+    for name in reihenfolge:
         # Powell nur für die erste Stufe; danach Start bei den Werten der vorigen
-        e = schaetze(d, name, start=start, powell=not ergebnisse, train=train,
+        e = schaetze(d, name, start=start, fest=fest, powell=not ergebnisse, train=train,
                      ausgabe=ausgabe)
         if ergebnisse:
             t = lr_test(ergebnisse[-1], e)
@@ -367,8 +374,8 @@ def vorwaertsauswahl(
         start = e.werte
     # Vergleich: Wände in Reihe (nicht geschachtelt), Start bei LHW
     lhw = next(e for e in ergebnisse if e.struktur == "LHW")
-    ergebnisse.append(schaetze(d, "LHWr", start=lhw.werte, powell=False, train=train,
-                               ausgabe=ausgabe))
+    ergebnisse.append(schaetze(d, "LHWr", start=lhw.werte, fest=fest, powell=False,
+                               train=train, ausgabe=ausgabe))
     return ergebnisse, tests, gewaehlt
 
 
