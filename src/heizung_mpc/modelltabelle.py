@@ -345,15 +345,15 @@ def _sonnenstunden(eng: Engine, raum: str, train: tuple) -> float:
     return float(n) / 60
 
 
-def _modell(eng: Engine, raum: str, quelle: str) -> dict | None:
-    fin = dbm.lade_final(eng, raum)
+def _modell(eng: Engine, raum: str, quelle: str, versuch: bool = False) -> dict | None:
+    fin = dbm.lade_final(eng, raum, versuch=versuch)
     if fin is None:
         return None
     zusatz = (fin.get("zusatz") or {})
     ml = zusatz.get("werte_ml") or {}
     st = _passende_stufe(eng, raum, ml) if ml else None
     werte = fin["werte"] if quelle == "endmodell" else {**fin["werte"], **ml}
-    return {"id": fin["id"], "struktur": fin["struktur"], "werte": werte,
+    return {"id": fin["id"], "versuch": zusatz.get("versuch"), "struktur": fin["struktur"], "werte": werte,
             "werte_endmodell": fin["werte"], "werte_ml": ml, "zusatz": zusatz.get("zusatz", []),
             "c": fin["c"], "sigma": (st or {}).get("sigma"),
             "korrelation": (st or {}).get("korrelation", pd.DataFrame()),
@@ -361,11 +361,14 @@ def _modell(eng: Engine, raum: str, quelle: str) -> dict | None:
             "sonnenstunden": _sonnenstunden(eng, raum, fin["train"])}
 
 
-def _vorheriges(eng: Engine, raum: str, modell_id: int, quelle: str) -> dict | None:
+def _vorheriges(eng: Engine, raum: str, modell_id: int, quelle: str,
+                versuch: bool = False) -> dict | None:
+    """Vergleichsmodell: beim Versuch das aktive, sonst das zuvor gebaute Endmodell."""
+    bedingung = "aktiv" if versuch else "id < :i"
     with eng.connect() as c:
         z = c.execute(text(
             "SELECT struktur, werte, zusatz FROM modelle WHERE raum = :r AND stufe = 'final' "
-            "AND id < :i ORDER BY id DESC LIMIT 1"), {"r": raum, "i": modell_id}).first()
+            f"AND {bedingung} ORDER BY id DESC LIMIT 1"), {"r": raum, "i": modell_id}).first()
     if z is None:
         return None
     ml = (z.zusatz or {}).get("werte_ml") or {}
@@ -373,17 +376,20 @@ def _vorheriges(eng: Engine, raum: str, modell_id: int, quelle: str) -> dict | N
             "werte": z.werte if quelle == "endmodell" else {**z.werte, **ml}}
 
 
-def modelltabelle(eng: Engine, quelle: str = "endmodell", vergleich: bool = False) -> dict:
+def modelltabelle(eng: Engine, quelle: str = "endmodell", vergleich: bool = False,
+                  versuch: bool = False) -> dict:
     """Vergleichstabelle der aktiven Modelle. `quelle`: 'endmodell' oder 'ml' (Maximum-
     Likelihood-Schätzung vor dem Nachtraining); `vergleich`: Änderung zum vorherigen Modell."""
-    modelle = {k: m for k in RAEUME if (m := _modell(eng, k, quelle)) is not None}
+    modelle = {k: m for k in RAEUME if (m := _modell(eng, k, quelle, versuch)) is not None}
     vorher = None
     if vergleich:
         vorher = {k: v for k, m in modelle.items()
-                  if (v := _vorheriges(eng, k, m["id"], quelle)) is not None}
+                  if (v := _vorheriges(eng, k, m["id"], quelle, versuch)) is not None}
     return {"raeume": list(modelle), "namen": {k: RAUMNAMEN[k] for k in modelle},
             "gruppen": baue_tabelle(modelle, vorher),
             "roh": {k: {"endmodell": m["werte_endmodell"], "ml": m["werte_ml"]}
                     for k, m in modelle.items()},
             "erstellt": {k: m["erstellt"] for k, m in modelle.items()},
-            "strukturen": {k: m["struktur"] for k, m in modelle.items()}}
+            "strukturen": {k: m["struktur"] for k, m in modelle.items()},
+            "modell_ids": {k: m["id"] for k, m in modelle.items()},
+            "versuch": {k: m["versuch"] for k, m in modelle.items()}}

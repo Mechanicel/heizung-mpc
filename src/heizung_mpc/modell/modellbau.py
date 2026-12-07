@@ -288,19 +288,21 @@ def _ja(t: dict, ja: str = "aufnehmen", nein: str = "nicht nötig") -> str:
 
 
 def modellbau(eng, raeume: list[str], tage: int | None = None, kerne: int | None = None,
-              neu: bool = False, ausgabe=print, ab: str | None = None) -> dict:
-    """Modellbau in Stufen. Läuft als Datenlauf (Sperre, Protokoll); Zwischenstände und
-    Endmodelle landen in der Datenbank."""
+              neu: bool = False, ausgabe=print, ab: str | None = None,
+              versuch: str | None = None) -> dict:
+    """Modellbau in Stufen (neue Endmodelle sind Versuche, siehe `speichere_final`).
+    Läuft als Datenlauf (Sperre, Protokoll); Zwischenstände und Endmodelle landen in der
+    Datenbank."""
     with db.lauf(eng, "modellbau", {"raeume": raeume, "tage": tage, "neu": neu,
                                          "ab": ab}) as lauf:
         sp = Speicher(eng, lauf, training(tage), neu, ab)
-        prot = _modellbau(sp, lauf, raeume, tage, kerne, ausgabe)
+        prot = _modellbau(sp, lauf, raeume, tage, kerne, ausgabe, versuch)
         lauf.melde(f"fertig nach {prot['laufzeit_s']:.0f} s")
     return prot
 
 
 def _modellbau(sp: Speicher, lauf, raeume: list[str], tage: int | None, kerne: int | None,
-               ausgabe) -> dict:
+               ausgabe, versuch: str | None = None) -> dict:
     kerne = kerne or min(len(raeume), 8)
     t_start = time.perf_counter()
     train = training(tage)
@@ -425,7 +427,7 @@ def _modellbau(sp: Speicher, lauf, raeume: list[str], tage: int | None, kerne: i
         dbm.speichere_final(
             lauf.conn, lauf.id, k, fits_ml[k].struktur, e[k]["werte"], e[k]["c"],
             {"zusatz": list(zusatz[k]), "werte_ml": fits_ml[k].werte, "train": prot["train"]},
-            train)
+            train, versuch=versuch)
     prot["E"] = {k: {"c": e[k]["c"], **e[k].get("info", {})} for k in raeume}
     prot["final"] = {k: {"struktur": fits_ml[k].struktur, "zusatz": list(zusatz[k]),
                          "werte": e[k]["werte"], "werte_ml": fits_ml[k].werte,

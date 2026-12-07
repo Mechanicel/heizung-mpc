@@ -55,3 +55,20 @@ def test_einstellungen(test_engine) -> None:
         db.setze_einstellung(c, "x", {"a": 1})
         db.setze_einstellung(c, "x", {"a": 2})
         assert db.einstellung(c, "x") == {"a": 2}
+
+
+def test_neues_endmodell_ist_versuch_bis_zur_aktivierung(test_engine) -> None:
+    from heizung_mpc.db import modelle as dbm
+
+    train = (pd.Timestamp("2026-11-28", tz="UTC"), pd.Timestamp("2026-12-06", tz="UTC"))
+    with db.lauf(test_engine, "modellbau", {}) as lauf:
+        erstes = dbm.speichere_final(lauf.conn, lauf.id, "WZ", "LHW", {"a": 1.0}, {}, {}, train)
+        zweites = dbm.speichere_final(lauf.conn, lauf.id, "WZ", "LHW", {"a": 2.0}, {}, {}, train,
+                                      versuch="Test")
+    assert dbm.lade_final(test_engine, "WZ")["id"] == erstes  # erstes Modell: sofort aktiv
+    v = dbm.lade_final(test_engine, "WZ", versuch=True)
+    assert v["id"] == zweites and v["zusatz"]["versuch"] == "Test"  # zweites: nur Versuch
+    dbm.aktiviere(test_engine, zweites)
+    assert dbm.lade_final(test_engine, "WZ")["id"] == zweites
+    assert "versuch" not in dbm.lade_final(test_engine, "WZ")["zusatz"]
+    assert dbm.lade_final(test_engine, "WZ", versuch=True) is None

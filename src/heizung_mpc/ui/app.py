@@ -542,15 +542,24 @@ def _auswertungsseiten_einrichten(eng: Engine) -> None:
     async def modell_seite() -> None:
         _kopf("/modell")
         ui.add_head_html(_TABELLEN_STIL)
-        zustand = {"quelle": "endmodell", "vergleich": False}
+        zustand = {"quelle": "endmodell", "vergleich": False, "versuch": False}
 
         @ui.refreshable
         async def tabelle() -> None:
             daten = await run.io_bound(modelltabelle, eng, zustand["quelle"],
-                                       zustand["vergleich"])
+                                       zustand["vergleich"], zustand["versuch"])
             if not daten["raeume"]:
-                ui.label("Noch kein Modell in der Datenbank – erst `heizung-mpc fit`.")
+                ui.label("Keinen Versuch in der Datenbank." if zustand["versuch"]
+                         else "Noch kein Modell in der Datenbank – erst `heizung-mpc fit`.")
                 return
+            ids = ", ".join(f"{k} #{i}" for k, i in daten["modell_ids"].items())
+            if zustand["versuch"]:
+                namen = {n for n in daten["versuch"].values() if n}
+                ui.label(f"VERSUCH, nicht aktiv ({'; '.join(sorted(namen))}) – {ids}. Das aktive "
+                         "Modell steht unter „Aktives Modell“; Änderungen beziehen sich darauf."
+                         ).classes("text-sm bg-amber-100 p-2 rounded w-full")
+            else:
+                ui.label(f"Aktives Modell – {ids}").classes("text-sm text-slate-600")
             ui.html(_modell_html(daten, zustand["vergleich"]), sanitize=False)
             with ui.expansion("Alle Parameter roh (interne Werte für die Fehlersuche)").classes(
                     "w-full"):
@@ -565,7 +574,9 @@ def _auswertungsseiten_einrichten(eng: Engine) -> None:
             with ui.row().classes("items-center gap-6"):
                 ui.toggle({"endmodell": "Endmodell", "ml": "ML-Schätzung (vor dem Nachtraining)"},
                           value="endmodell", on_change=lambda e: setze(quelle=e.value))
-                ui.switch("Änderung zum vorherigen Modell zeigen",
+                ui.toggle({False: "Aktives Modell", True: "Versuch"}, value=False,
+                          on_change=lambda e: setze(versuch=bool(e.value)))
+                ui.switch("Änderung zum vorherigen Modell (beim Versuch: zum aktiven)",
                           on_change=lambda e: setze(vergleich=bool(e.value)))
             await ui.context.client.connected()
             await tabelle()

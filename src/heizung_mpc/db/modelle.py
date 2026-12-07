@@ -67,28 +67,48 @@ def lade_stufen(eng: Engine, stufe: str, raeume: list[str], train: Train,
 
 
 def speichere_final(conn: Connection, lauf_id: int, raum: str, struktur: str, werte: dict,
-                    kalibrierung: dict, zusatz: dict, train: Train) -> int:
-    """Endmodell speichern und aktiv setzen (das bisherige wird inaktiv)."""
+                    kalibrierung: dict, zusatz: dict, train: Train,
+                    versuch: str | None = None) -> int:
+    """Endmodell speichern. Gibt es für den Raum noch kein aktives Modell, wird es aktiv.
+    Sonst bleibt das aktive bestehen und das neue ist ein Versuch (`zusatz['versuch']` = Name);
+    aktiv wird es erst durch `aktiviere` (nach Prüfung der Bewertung oder Freigabe)."""
     with conn.begin():
-        conn.execute(text("UPDATE modelle SET aktiv = false WHERE raum = :r "
-                          "AND stufe = 'final' AND aktiv"), {"r": raum})
+        gibt_aktiv = conn.execute(text(
+            "SELECT 1 FROM modelle WHERE raum = :r AND stufe = 'final' AND aktiv"),
+            {"r": raum}).first() is not None
+        aktiv = not gibt_aktiv
+        if gibt_aktiv:
+            zusatz = {**zusatz, "versuch": versuch or "Versuch"}
         return conn.execute(text(
             "INSERT INTO modelle (lauf_id, raum, stufe, struktur, werte, kalibrierung, zusatz, "
             "train_von, train_bis, code_version, aktiv) VALUES (:l, :r, 'final', :st, "
-            "CAST(:w AS jsonb), CAST(:k AS jsonb), CAST(:z AS jsonb), :v, :b, :cv, true) "
+            "CAST(:w AS jsonb), CAST(:k AS jsonb), CAST(:z AS jsonb), :v, :b, :cv, :a) "
             "RETURNING id"),
             {"l": lauf_id, "r": raum, "st": struktur, "w": als_json(werte),
              "k": als_json(kalibrierung), "z": als_json(zusatz), "v": train[0].to_pydatetime(),
-             "b": train[1].to_pydatetime(), "cv": db.code_version()}).scalar_one()
+             "b": train[1].to_pydatetime(), "cv": db.code_version(), "a": aktiv}).scalar_one()
 
 
-def lade_final(eng: Engine, raum: str) -> dict | None:
-    """Aktives Endmodell: id, struktur, werte, c (Kalibrierung), zusatz, train, erstellt."""
+def aktiviere(eng: Engine, modell_id: int) -> None:
+    """Dieses Endmodell aktiv setzen (das bisherige wird inaktiv, bleibt aber gespeichert)."""
+    with eng.begin() as conn:
+        raum = conn.execute(text("SELECT raum FROM modelle WHERE id = :i AND stufe = 'final'"),
+                            {"i": modell_id}).scalar_one()
+        conn.execute(text("UPDATE modelle SET aktiv = false WHERE raum = :r AND stufe = 'final' "
+                          "AND aktiv"), {"r": raum})
+        conn.execute(text("UPDATE modelle SET aktiv = true, zusatz = zusatz - 'versuch' "
+                          "WHERE id = :i"), {"i": modell_id})
+
+
+def lade_final(eng: Engine, raum: str, versuch: bool = False) -> dict | None:
+    """Aktives Endmodell (oder mit `versuch` der neueste Versuch): id, struktur, werte,
+    c (Kalibrierung), zusatz, train, erstellt."""
+    bedingung = ("NOT aktiv AND zusatz ? 'versuch'" if versuch else "aktiv")
     with eng.connect() as c:
         z = c.execute(text(
             "SELECT id, struktur, werte, kalibrierung, zusatz, train_von, train_bis, erstellt "
-            "FROM modelle WHERE raum = :r AND stufe = 'final' AND aktiv "
-            "ORDER BY erstellt DESC LIMIT 1"), {"r": raum}).first()
+            f"FROM modelle WHERE raum = :r AND stufe = 'final' AND {bedingung} "
+            "ORDER BY erstellt DESC, id DESC LIMIT 1"), {"r": raum}).first()
     if z is None:
         return None
     return {"id": z.id, "struktur": z.struktur, "werte": z.werte, "c": z.kalibrierung,

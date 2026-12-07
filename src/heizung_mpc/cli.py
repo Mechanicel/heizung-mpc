@@ -101,9 +101,9 @@ def _fit(args) -> int:
 
     eng = _engine()
     modellbau(eng, args.raum, tage=args.tage, kerne=args.kerne, neu=args.neu, ab=args.ab,
-              ausgabe=_ausgabe)
+              ausgabe=_ausgabe, versuch=args.name)
     if args.tage is None:
-        bewerten(eng, args.raum, ausgabe=_ausgabe)
+        bewerten(eng, args.raum, ausgabe=_ausgabe, versuch="oder_aktiv")
     return 0
 
 
@@ -113,7 +113,14 @@ def _bewerten(args) -> int:
     eng = _engine()
     if args.kalibrieren:
         neu_kalibrieren(eng, args.raum, ausgabe=_ausgabe)
-    bewerten(eng, args.raum, ausgabe=_ausgabe)
+    bewerten(eng, args.raum, ausgabe=_ausgabe, versuch=args.versuch)
+    return 0
+
+
+def _aktivieren(args) -> int:
+    from .bewertung.bewerten import aktiviere_versuch
+
+    aktiviere_versuch(_engine(), args.raum, erzwingen=args.erzwingen, ausgabe=_ausgabe)
     return 0
 
 
@@ -237,6 +244,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--kerne", type=int, default=None,
                    help="Anzahl paralleler Prozesse (Standard: ein Prozess je Raum)")
     p.add_argument("--neu", action="store_true", help="Zwischenergebnisse nicht wiederverwenden")
+    p.add_argument("--name", default=None,
+                   help="Name des Versuchs (neue Endmodelle werden nicht automatisch aktiv)")
     p.add_argument("--ab", default=None, metavar="STUFE",
                    help="nur diese Stufe (A, B, B2, B3, C, C2, D, E) und spätere neu rechnen")
     p = befehl("bewerten", _bewerten, "Vorhersagetest mit den aktiven Modellen "
@@ -244,6 +253,13 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--raum", nargs="+", default=raeume)
     p.add_argument("--kalibrieren", action="store_true",
                    help="Intervalle vorher neu kalibrieren (ohne neu zu schätzen)")
+    p.add_argument("--versuch", action="store_true",
+                   help="den neuesten Versuch statt des aktiven Modells bewerten")
+    p = befehl("modell-aktivieren", _aktivieren, "Versuch aktiv setzen, wenn die Bewertung "
+               "nicht schlechter ist (vorher `bewerten --versuch`)")
+    p.add_argument("--raum", nargs="+", default=raeume)
+    p.add_argument("--erzwingen", action="store_true",
+                   help="auch bei schlechterer Bewertung aktivieren (nur nach Freigabe)")
     befehl("aktualisieren", _aktualisieren, "export → aufbereiten → bewerten")
     befehl("db-migrieren", _db_migrieren, "Datenbankschema anlegen/aktualisieren (Alembic)")
     befehl("db-status", _db_status, "Schema-Version, Zeilen je Tabelle, letzte Läufe")
