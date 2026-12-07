@@ -121,7 +121,9 @@ heizung-lab logs                     # Ausgabe des Laufs
 - Es läuft immer nur ein Lauf; der Checkout steht dabei auf genau dem genannten Commit.
   Jeder Bericht nennt den Commit.
 - Grenzen: höchstens `LAB_MAX_PROZESSE` parallele Prozesse (Standard 4), RAM gedrosselt ab
-  `LAB_RAM_HOCH` und begrenzt auf `LAB_RAM_MAX`.
+  `LAB_RAM_HOCH` (2,0 GB) und begrenzt auf `LAB_RAM_MAX` (2,6 GB). Gemessen: Der vollständige
+  Modellbau mit 4 Prozessen braucht in der Spitze 1,2 GB und 11,5 min (4 GB RAM, 6 Kerne mit
+  niedriger Priorität).
 - Code-Weg: Entwicklung lokal, Push auf einen Branch `lab/<thema>` (öffentlich, die CI läuft
   mit), Rechnen im Labor auf diesem Commit. Prod deployt nur von `main`.
 - Berichte liegen unter `~/heizung-lab/privat/data/` und sind in der Lab-Oberfläche unter

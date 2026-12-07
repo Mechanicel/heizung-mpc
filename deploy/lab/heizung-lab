@@ -13,7 +13,9 @@ set -euo pipefail
 LAB="${LAB_ORDNER:-$HOME/heizung-lab}"
 UV="$(command -v uv || echo "$HOME/.local/bin/uv")"
 PROTOKOLL="$LAB/privat/data/laeufe.tsv"
-# Grenzen (gemessen am Modellbau mit 4 Räumen, siehe deploy/README.md)
+# Grenzen. Gemessen am vollständigen Modellbau (4 Räume, 4 Prozesse): RAM-Spitze 1,2 GB,
+# 11,5 min bei niedrigster Priorität. Darüber wird gedrosselt bzw. abgebrochen, damit Prod
+# (Oberfläche, Datenbank, täglicher Lauf) immer genug Speicher hat.
 MAX_PROZESSE="${LAB_MAX_PROZESSE:-4}"
 RAM_HOCH="${LAB_RAM_HOCH:-2000M}"
 RAM_MAX="${LAB_RAM_MAX:-2600M}"
