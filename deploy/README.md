@@ -121,13 +121,36 @@ heizung-lab logs                     # Ausgabe des Laufs
 - Es läuft immer nur ein Lauf; der Checkout steht dabei auf genau dem genannten Commit.
   Jeder Bericht nennt den Commit.
 - Grenzen: höchstens `LAB_MAX_PROZESSE` parallele Prozesse (Standard 4), RAM gedrosselt ab
-  `LAB_RAM_HOCH` (2,0 GB) und begrenzt auf `LAB_RAM_MAX` (2,6 GB). Gemessen: Der vollständige
-  Modellbau mit 4 Prozessen braucht in der Spitze 1,2 GB und 11,5 min (4 GB RAM, 6 Kerne mit
-  niedriger Priorität).
+  `LAB_RAM_HOCH` (2,0 GB) und begrenzt auf `LAB_RAM_MAX` (2,6 GB). Gemessen am 07.12.2026: Der
+  vollständige Modellbau mit 4 Prozessen braucht in der Spitze 1,1 GB und rund 2 min (4 GB
+  RAM, 6 Kerne mit niedriger Priorität; vor der Beschleunigung 1,2 GB und 11 min).
 - Code-Weg: Entwicklung lokal, Push auf einen Branch `lab/<thema>` (öffentlich, die CI läuft
   mit), Rechnen im Labor auf diesem Commit. Prod deployt nur von `main`.
 - Berichte liegen unter `~/heizung-lab/privat/data/` und sind in der Lab-Oberfläche unter
   „Berichte“ lesbar (Port 8081, eigenes Login).
+
+### Messläufe (Laufzeit und gleiche Ergebnisse)
+
+Vor und nach einem Umbau am Rechnen lassen sich vier Referenzläufe auf denselben Daten
+vergleichen. Der Datenstand wird einmal eingefroren (Parquet neben den Berichten), weil die
+Labor-Datenbank täglich neu befüllt wird:
+
+```bash
+heizung-lab run <commit> messen einfrieren --datenstand ref   # einmalig
+heizung-lab run <commit> messen nachtraining --datenstand ref # auch: walkforward, modellbau,
+                                                              # profil, bewerten
+heizung-lab run <commit> messen vergleich --dateien <a.json> <b.json>
+```
+
+- Jeder Lauf schreibt Wanduhr, CPU-Zeit, RAM-Spitze der Unit und die Ergebnisse als JSON nach
+  `<daten>/messung/`. Läufe immer auf einen Commit-Hash legen, nicht auf einen Branch-Namen.
+- `messen vergleich` meldet jeden Parameter, der um mehr als 0,1 % abweicht, jede
+  log-Likelihood über 0,001 und jede Walk-Forward-Kennzahl, die sich in der dritten
+  Nachkommastelle unterscheidet. Erwartet wird bei reinem Umstellen: alles bitgleich.
+- Nach einer Änderung an `modell/kern.py` übersetzt numba den Kern beim ersten Lauf neu
+  (einige Sekunden); für Zeitmessungen deshalb vorher einen Lauf zum Aufwärmen starten.
+- Profil eines Laufs: `heizung-lab run <commit> py scripts/mit_pyspy.py <ziel.txt> <befehl …>`
+  (braucht `uv tool install py-spy`), Auswertung mit `scripts/pyspy_auswerten.py`.
 
 ## Aktive Modelle
 
