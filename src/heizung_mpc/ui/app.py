@@ -280,7 +280,9 @@ def _seiten_einrichten(eng: Engine) -> None:
         except LaeuftSchon as e:
             aktualisierung["fehler"] = str(e)
         except Exception as e:  # noqa: BLE001 – Meldung in der Oberfläche statt Absturz
-            aktualisierung["fehler"] = f"{type(e).__name__}: {e}"
+            from ..daten.ha import fehlertext
+
+            aktualisierung["fehler"] = fehlertext(e)[0]
         finally:
             aktualisierung["laeuft"] = False
 
@@ -326,7 +328,7 @@ def _seiten_einrichten(eng: Engine) -> None:
                                      f"{_zahl(lv.get('ventil'), '%', 0)}").classes("text-sm")
                             ui.label(f"{lv.get('modus') or '–'} / {lv.get('hvac_action') or '–'}"
                                      ).classes("text-xs text-slate-500")
-            if live["an"] and live["fehler"]:
+            if live["fehler"]:
                 ui.label(f"Live-Werte nicht abrufbar: {live['fehler']}").classes("text-red-700")
 
         @ui.refreshable
@@ -346,7 +348,7 @@ def _seiten_einrichten(eng: Engine) -> None:
         async def live_holen() -> None:
             if not live["an"]:
                 return
-            from ..daten.ha import HaClient
+            from ..daten.ha import HaClient, fehlertext
 
             def holen():
                 with HaClient() as ha:
@@ -355,15 +357,23 @@ def _seiten_einrichten(eng: Engine) -> None:
             try:
                 live["werte"], live["fehler"] = await run.io_bound(holen), None
             except Exception as e:  # noqa: BLE001
-                live["fehler"] = f"{type(e).__name__}: {e}"
+                live["fehler"], abgelehnt = fehlertext(e)
+                if abgelehnt:
+                    # nicht jede Minute weiter anfragen: sonst sperrt Home Assistant die Adresse
+                    live["an"] = False
+                    live["fehler"] += " Der Abruf ist angehalten."
+                    schalter.set_value(False)
             karten.refresh()
 
         async def live_umschalten(e) -> None:
-            live["an"] = bool(e.value)
-            if live["an"]:
-                await live_holen()
-            else:
+            if not e.value:
+                if live["an"]:  # von Hand ausgeschaltet (nicht nach einer Ablehnung)
+                    live["fehler"] = None
+                live["an"] = False
                 karten.refresh()
+                return
+            live["an"], live["fehler"] = True, None
+            await live_holen()
 
         def starten() -> None:
             with sperre:
@@ -396,8 +406,8 @@ def _seiten_einrichten(eng: Engine) -> None:
         with ui.column().classes("w-full max-w-6xl mx-auto p-4 gap-4"):
             with ui.row().classes("items-center gap-4"):
                 knopf = ui.button("Daten aktualisieren", on_click=starten)
-                ui.switch("Live aus Home Assistant (nur lesend, alle 60 s)",
-                          on_change=live_umschalten)
+                schalter = ui.switch("Live aus Home Assistant (nur lesend, alle 60 s)",
+                                     on_change=live_umschalten)
             if aktualisierung["laeuft"]:
                 knopf.disable()
             protokoll = ui.log(max_lines=200).classes("w-full h-32 text-xs")
