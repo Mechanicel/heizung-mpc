@@ -51,3 +51,15 @@ def test_konfidenzbereich_interpoliert() -> None:
     assert 1.0 < lo < 2.0 and 8.0 < hi < 16.0
     p["delta"] = [10.0, 1.0, 0.0, 1.0, 2.0]
     assert bi.konfidenzbereich(p)[1] is None  # rechts offen
+
+
+def test_zwei_d_urteil_unterscheidet_tal_und_bestimmten_verlust() -> None:
+    steig = [0.0, 0.0075, 0.015, 0.0225, 0.0298, 0.03]  # die letzten beiden fast gleich
+    tau = [41.0, 82.0, 164.0, 328.0, 656.0]
+    nur_zeile = [[70.0] * 6, [36.0] * 6, [6.7, 3.7, 1.6, 0.3, 0.0, 0.0], [13.0] * 6, [25.0] * 6]
+    t = bi.zwei_d_urteil({"tau_la": tau, "k_steig": steig, "delta": nur_zeile})
+    assert "Verlust ist bestimmt" in t and "nicht getrennt" not in t
+    tal = [[70.0] * 6, [9.0, 3.0, 1.0, 5.0, 9.0, 9.0], [6.7, 3.7, 1.6, 0.3, 0.0, 0.0],
+           [13.0, 9.0, 5.0, 2.0, 1.0, 1.0], [25.0] * 6]
+    assert "nicht getrennt bestimmbar" in bi.zwei_d_urteil(
+        {"tau_la": tau, "k_steig": steig, "delta": tal})

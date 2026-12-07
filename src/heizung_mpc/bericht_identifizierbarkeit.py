@@ -100,8 +100,39 @@ def _residuen_abschnitt(diag: dict[str, dict]) -> list[str]:
     return z
 
 
+def zwei_d_urteil(d2: dict) -> str:
+    """Urteil aus dem 2D-Profil Verlustzeit × Steigleitung: Welche Rasterpunkte liegen in der
+    95-%-Region, und über wie viele verschiedene Werte jeder Größe erstrecken sie sich?
+    (Fast gleiche Rasterwerte, die nur durch den Schätzwert doppelt vorkommen, zählen einmal.)"""
+    def verschieden(werte: list[float]) -> int:
+        erg: list[float] = []
+        for w in sorted(werte):
+            if not erg or abs(w - erg[-1]) > 0.02 * max(abs(w), abs(erg[-1]), 1e-12):
+                erg.append(w)
+        return len(erg)
+
+    innen = [(a, b) for a, zeile in zip(d2["tau_la"], d2["delta"], strict=True)
+             for b, v in zip(d2["k_steig"], zeile, strict=True) if v <= pf.SCHWELLE]
+    n_tau = verschieden([a for a, _ in innen])
+    n_steig = verschieden([b for _, b in innen])
+    alle_steig = verschieden(list(d2["k_steig"]))
+    text = (f"In der 95-%-Region liegen {n_tau} von {verschieden(list(d2['tau_la']))} "
+            f"Verlustzeiten und {n_steig} von {alle_steig} Werten der Steigleitung. ")
+    if n_tau >= 2 and n_steig >= 2:
+        return text + ("Verlust und Steigleitung sind **nicht getrennt bestimmbar** (Tal: Mehr "
+                       "Verlust lässt sich durch mehr Steigleitung ausgleichen).")
+    if n_tau <= 1 and n_steig >= alle_steig - 1:
+        return text + ("Der **Verlust ist bestimmt**, die **Steigleitung nicht**: Fast jeder "
+                       "Wert der Steigleitung passt zum selben Verlust.")
+    if n_tau <= 1:
+        return text + "Der Verlust ist bestimmt, die Steigleitung nur grob eingegrenzt."
+    return text + "Die Steigleitung ist eingegrenzt, der Verlust nur grob."
+
+
 def _profil_abschnitt(prof: dict[str, dict]) -> list[str]:
     z = ["## b) Identifizierbarkeit (Profil-Likelihood, Brastein 2020)", "",
+         ("Der Totbereich des Ventils ist nicht Teil der aktiven Modelle; sein Profil zeigt, ob "
+          "die Daten einen verlangen (Vergleich gegen ein Modell, in dem er frei ist)."), "",
          ("Δ = 2·(log L_max − log L(θ)); Schwelle 3,84 (95 %). Parameter festgehalten, Rest neu "
          "optimiert, gemeinsame Hausheizung fest. Raster über den erlaubten Bereich (log-"
          "Parameter ±Faktor 4). „offen“ = auf dieser Seite im Raster nicht über der Schwelle."),
@@ -124,11 +155,7 @@ def _profil_abschnitt(prof: dict[str, dict]) -> list[str]:
                   + " |", "|---|" + "---|" * len(d2["k_steig"])]
             for a, zeile in zip(d2["tau_la"], d2["delta"], strict=True):
                 z.append(f"| {a:.0f} | " + " | ".join(f"{v:.1f}" for v in zeile) + " |")
-            inner = sum(1 for r in d2["delta"] for v in r if v <= pf.SCHWELLE)
-            z += ["", f"{inner} von {len(d2['tau_la']) * len(d2['k_steig'])} Rasterpunkten liegen "
-                  "innerhalb der 95-%-Region: " + (
-                      "Verlust und Steigleitung sind **nicht getrennt bestimmbar** (Tal)."
-                      if inner > 4 else "die beiden Größen sind getrennt bestimmbar."), ""]
+            z += ["", zwei_d_urteil(d2), ""]
     return z
 
 
@@ -164,8 +191,8 @@ def _info_abschnitt(diag: dict[str, dict]) -> list[str]:
           "deshalb schwankt die Raumtemperatur im Training nur gering (Streuung siehe Tabelle) und "
           "das Ventil ist nur einen Teil der Zeit offen. Verlust (∝ Raum − außen), Steigleitung "
           "(∝ Hausheizung a(t)) und Heizkörperleistung werden dann von denselben Schwankungen "
-          "erklärt: Sie lassen sich im Regelkreis nur unscharf trennen. Wo die 2D-Profile oben "
-          "ein Tal zeigen, bestätigt sich das. Gezielte Anregung (Schritt 4) würde die Trennung "
+          "erklärt: Sie lassen sich im Regelkreis nur unscharf trennen. Was die 2D-Profile oben "
+          "dazu sagen, steht jeweils darunter. Gezielte Anregung (Schritt 4) würde die Trennung "
           "verbessern."
           + "", ""]
     return z
