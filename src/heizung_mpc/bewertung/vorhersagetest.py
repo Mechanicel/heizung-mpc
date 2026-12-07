@@ -31,9 +31,14 @@ KATEGORIEN = ("alle", "ruhig", "Änderung", "Puls", "morgens", "nach Lüften")
 
 
 def vergleich(d: RaumDaten, m: Modell, c: dict[str, list[float]], von: pd.Timestamp,
-              bis: pd.Timestamp, satz: str, realistisch: bool = False) -> pd.DataFrame:
+              bis: pd.Timestamp, satz: str, realistisch: bool = False,
+              zusaetzlich: bool = False) -> pd.DataFrame:
     """Eine Zeile je Start mit Ziel, Modell (Mittel, 95-%-Halbbreite), Persistenz, Blueprint.
-    Die Halbbreite nutzt den Kalibrierfaktor der Situation (ruhig / mit Änderung)."""
+    Die Halbbreite nutzt den Kalibrierfaktor der Situation (ruhig / mit Änderung).
+    Mit `zusaetzlich` außerdem: Vorhersage ohne Kenntnis der künftigen Ventilbefehle
+    (`mh…` = Ventil bleibt wie beim Start, `mz…` = Ventil ab dem Start zu) und je Horizont,
+    ob bis zum Ziel Kochen erkannt wird (`kochen…`) bzw. das Fenster aufgeht (`fenster…`),
+    und ob in den 90 min vor dem Start gekocht wurde (`kochen_vor`)."""
     st = startpunkte(d, von, bis, schritt=10, realistisch=realistisch)
     if len(st) == 0:
         return pd.DataFrame()
@@ -58,10 +63,29 @@ def vergleich(d: RaumDaten, m: Modell, c: dict[str, list[float]], von: pd.Timest
         erg[f"m{h}"] = mu[:, k]
         erg[f"hw{h}"] = hw[:, k]
         erg[f"bp{h}"] = bpv[:, k]
+    if zusaetzlich:
+        mh, _ = m.vorhersage(d, st, False, HORIZONTE, zukunft="halten")
+        mz, _ = m.vorhersage(d, st, False, HORIZONTE, zukunft="zu")
+        n = len(d.u)
+        kochen = np.r_[0, np.cumsum(_spalte(df, "kochen"))]
+        fenster = np.r_[0, np.cumsum(_spalte(df, "fenster_offen"))]
+        for k, h in enumerate(HORIZONTE):
+            erg[f"mh{h}"] = mh[:, k]
+            erg[f"mz{h}"] = mz[:, k]
+            bis_ziel = np.minimum(st + int(h) + 1, n)
+            erg[f"kochen{h}"] = kochen[bis_ziel] - kochen[st + 1] > 0
+            erg[f"fenster{h}"] = fenster[bis_ziel] - fenster[st + 1] > 0
+        erg["kochen_vor"] = kochen[st + 1] - kochen[np.maximum(st - 90, 0)] > 0
     erg["pers"] = d.fuehler[st]
     erg["soll"] = df["soll"].where(~df["thermostat_aus"].fillna(False)).to_numpy()[st]
     erg["stunde"] = (d.index.hour + d.index.minute / 60).to_numpy()[st]
     return pd.concat([erg, sit.reset_index(drop=True)], axis=1)
+
+
+def _spalte(df: pd.DataFrame, name: str) -> np.ndarray:
+    if name not in df.columns:
+        return np.zeros(len(df), dtype=np.int64)
+    return df[name].fillna(False).to_numpy(dtype=bool).astype(np.int64)
 
 
 def kennzahlen(t: pd.DataFrame, h: int = 60) -> dict[str, float]:

@@ -82,20 +82,50 @@ class Modell:
         (ll, *_), _ = self.lauf(d, maske, False)
         return ll
 
+    def stellgroesse_zukunft(self, d: RaumDaten, starts: np.ndarray, hmax: int,
+                             zukunft: str, a_arr: np.ndarray) -> np.ndarray:
+        """Stellgröße je Start und Minute, wenn die künftigen Ventilbefehle nicht bekannt
+        sind: „halten“ = der Befehl beim Start gilt weiter, „zu“ = ab dem Start kein Heizen.
+        Befehle bis zum Start wirken (über die Totzeit) wie tatsächlich gegeben."""
+        u = rm.totbereich(d.u, rm.totbereich_verlauf(self.werte, d.abschnitt))
+        tz = self.werte["totzeit"] if "totzeit" in self.struktur.parameter else 0.0
+        k, f = int(np.floor(tz)), tz - np.floor(tz)
+        n = len(u)
+        i = starts[:, None] + np.arange(hmax)[None, :]  # Minute, in der die Stellgröße wirkt
+        s0 = starts[:, None]
+
+        def befehl(t: np.ndarray) -> np.ndarray:
+            tt = np.clip(t, 0, n - 1)
+            if zukunft == "halten":
+                wert = u[np.minimum(tt, s0)]
+            else:
+                wert = np.where(tt <= s0, u[tt], 0.0)
+            return np.where(t < 0, 0.0, wert)
+
+        ud = (1 - f) * befehl(i - k) + f * befehl(i - k - 1)
+        a = a_arr[np.clip(i, 0, n - 1)]
+        return np.where(ud > 0, ud ** self.werte["gamma"] * a, 0.0)
+
     def vorhersage(self, d: RaumDaten, starts: np.ndarray, mit_varianz: bool,
-                   horizonte: np.ndarray = HORIZONTE) -> tuple[np.ndarray, np.ndarray]:
+                   horizonte: np.ndarray = HORIZONTE, zukunft: str = "echt"
+                   ) -> tuple[np.ndarray, np.ndarray]:
         """Mittel und Varianz der Luft je Start und Horizont: Filter bis zum Start (mit
-        allen Messungen), dann freier Lauf mit den tatsächlichen Ventilbefehlen."""
+        allen Messungen), dann freier Lauf mit den tatsächlichen Ventilbefehlen
+        (`zukunft` = "echt") oder mit einer Annahme ("halten", "zu"; siehe
+        `stellgroesse_zukunft`)."""
         (_ll, _n, xs, ps, _i, _s), a_arr = self.lauf(d, np.zeros(len(d.u), bool), True)
         a0, a1, b = self.kern()
         s = self.struktur
         u, a_st, nb = self.u(d), self.a_steig(d, a_arr), d.nachbarn()
         q = rm.rauschen(s, self.werte)
+        v_eigen = (np.empty((0, 0)) if zukunft == "echt" else
+                   self.stellgroesse_zukunft(d, starts, int(np.max(horizonte)), zukunft, a_arr))
 
         def teil(sel: np.ndarray):
             return rm.vorhersagen_mehrere(a0, a1, b, s.luft, self.werte["gamma"], u, a_arr,
                                           a_st, d.t_aussen, d.sonne, nb, starts[sel], xs, ps,
-                                          q, horizonte, mit_varianz)
+                                          q, horizonte, mit_varianz,
+                                          v_eigen[sel] if len(v_eigen) else v_eigen)
 
         n = parallel.THREADS
         if n <= 1 or len(starts) < 2 * n:

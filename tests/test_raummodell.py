@@ -164,3 +164,39 @@ def test_raum_fest_ohne_steigleitung() -> None:
 
     assert raum_fest("SZ") == {"k_steig": 0.0} and raum_fest("KU") == {"k_steig": 0.0}
     assert raum_fest("WZ") == {} and raum_fest("AZ") == {}
+
+
+def test_vorhersage_mit_angenommener_ventil_zukunft() -> None:
+    """„halten“ und „zu“ stimmen mit dem tatsächlichen Verlauf überein, wenn dieser genau so
+    weiterging; sonst liegt „zu“ darunter. Mit Totzeit wirken Befehle vor dem Start nach."""
+    from heizung_mpc.modell.raumdaten import RaumDaten
+    from heizung_mpc.modell.schaetzung import Modell
+
+    idx = pd.date_range("2030-01-01 10:00", periods=400, freq="min", tz="Europe/Berlin")
+    n = len(idx)
+    u = np.zeros(n)
+    u[100:] = 0.6  # ab Minute 100 offen und bleibt offen
+    u[40:50] = 0.4  # kurzer Puls davor
+    y = np.full(n, np.nan)
+    y[::20] = 18.0
+    d = RaumDaten("WZ", idx, u, np.full(n, 2.0), np.zeros(n),
+                  (idx.hour * 60 + idx.minute).to_numpy(float), y, np.full(n, 0.07),
+                  np.ones(n, bool), np.full(n, 18.0), pd.DataFrame(index=idx), np.zeros(n),
+                  np.full(n, 18.0))
+    w = rm.startwerte() | {"totzeit": 3.4, "u0": 0.1}
+    m = Modell(rm.STRUKTUREN["LHWT"], w)
+    h = np.array([30, 60, 120])
+    starts = np.array([20, 49, 60, 150, 200])
+    echt, _ = m.vorhersage(d, starts, False, h)
+    halten, _ = m.vorhersage(d, starts, False, h, zukunft="halten")
+    zu, _ = m.vorhersage(d, starts, False, h, zukunft="zu")
+    # Start 150/200: Ventil offen und bleibt offen → „halten“ = tatsächlich, „zu“ kälter
+    np.testing.assert_allclose(halten[3:], echt[3:], rtol=0, atol=1e-10)
+    assert (zu[3:] < echt[3:] - 0.05).all()
+    # Start 60: Ventil zu, bleibt 40 min zu → bei 30 min gleich; danach heizt nur die Wahrheit
+    np.testing.assert_allclose(zu[2, 0], echt[2, 0], rtol=0, atol=1e-10)
+    np.testing.assert_allclose(halten[2], zu[2], rtol=0, atol=1e-10)
+    assert echt[2, 2] > zu[2, 2] + 0.05
+    # Start 49 (letzte Pulsminute): „zu“ = tatsächlich bis Minute 100, „halten“ heizt weiter
+    np.testing.assert_allclose(zu[1, 0], echt[1, 0], rtol=0, atol=1e-10)
+    assert halten[1, 0] > echt[1, 0] + 0.05

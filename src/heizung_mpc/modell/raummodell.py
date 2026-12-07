@@ -139,6 +139,9 @@ STRUKTUREN: dict[str, Struktur] = {
         Struktur("LHWT", "wie LHW, mit Totzeit Ventil → Heizkörper", ("h", "a", "w"),
                  ("tau_lade", "tau_hk", "r_h", "tau_la", "tau_lw", "r_w", *_GEMEINSAM,
                   "q_h", "q_a", "q_w", "totzeit"), "LHW"),
+        Struktur("LHWT+", "wie LHWT, Wände verlieren zusätzlich nach außen", ("h", "a", "w"),
+                 ("tau_lade", "tau_hk", "r_h", "tau_la", "tau_lw", "r_w", "tau_wa",
+                  *_GEMEINSAM, "q_h", "q_a", "q_w", "totzeit"), "LHWT"),
         Struktur("LHWr", "Wände in Reihe: Verlust nur über die Wände", ("h", "a", "w"),
                  ("tau_lade", "tau_hk", "r_h", "tau_lw", "r_w", "tau_wa", *_GEMEINSAM,
                   "q_h", "q_a", "q_w"), None),
@@ -467,10 +470,12 @@ def simuliere(a0, a1, b, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, start, x0
 
 @njit(cache=True, nogil=True)
 def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, starts, xs,
-                        ps, qdiag, horizonte, mit_varianz):
+                        ps, qdiag, horizonte, mit_varianz, v_eigen):
     """Vorhersage der Luft für mehrere Horizonte (aufsteigend) ab jedem Start, freier Lauf
     ab dem gefilterten Zustand xs[start]. Mit Varianz (P ← F P Fᵀ + Q, ab ps[start]), wenn
-    gewünscht. Die Nachbartemperatur bleibt auf ihrem Wert beim Start (Zukunft unbekannt)."""
+    gewünscht. Die Nachbartemperatur bleibt auf ihrem Wert beim Start (Zukunft unbekannt).
+    `v_eigen` (Starts × längster Horizont): eigene Stellgröße je Start und Minute statt der
+    tatsächlichen (z. B. „Ventil bleibt wie jetzt“); leer (0 Zeilen) = die tatsächliche."""
     n = u.shape[0]
     nz = a0.shape[0]
     nh = horizonte.shape[0]
@@ -490,6 +495,7 @@ def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t
     x = np.empty(nz)
     p = np.zeros((nz, nz))
     v_alt = np.nan
+    eigen = v_eigen.shape[0] > 0
     for j in range(starts.shape[0]):
         s0 = starts[j]
         for r in range(nz):
@@ -501,13 +507,14 @@ def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t
             i = s0 + k - 1
             if i >= n - 1:
                 break
-            if v[i] != v_alt:
-                _fg_in(a0, a1, v[i], cache, f, g)
-                v_alt = v[i]
+            vi = v_eigen[j, k - 1] if eigen else v[i]
+            if vi != v_alt:
+                _fg_in(a0, a1, vi, cache, f, g)
+                v_alt = vi
             ein[0] = t_aussen[i]
             ein[1] = sonne[i]
             ein[2] = a_st[i]
-            ein[4] = v[i]
+            ein[4] = vi
             ein[5] = t_nb[s0]
             vorhersage_in(x, p, f, g, b, ein, q, d, xt, t1, mit_varianz)
             if k == horizonte[hi]:

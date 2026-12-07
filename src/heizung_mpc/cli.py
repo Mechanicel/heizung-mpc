@@ -174,6 +174,17 @@ def _walkforward(args) -> int:
     return 0
 
 
+def _rezept_pruefung(args) -> int:
+    """Neues Rezept aus dem Modellbau prüfen (Hausheizprofil, Walk-Forward); nur Labor."""
+    from . import rezeptpruefung
+    from .konfig import nur_dev
+
+    nur_dev("Die Rezept-Prüfung")
+    rezeptpruefung.lauf(_engine(), args.schritte, kerne=args.kerne, ausgabe=_ausgabe,
+                        nur=args.nur)
+    return 0
+
+
 def _diagnose(args) -> int:
     from .bericht_identifizierbarkeit import schreibe_bericht
     from .konfig import nur_dev
@@ -349,6 +360,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--kerne", type=int, default=None)
     p.add_argument("--gegen", default=None, help="gepaarter Vergleich gegen diese Variante")
     p.add_argument("--nur-bericht", action="store_true")
+    p = befehl("rezept-pruefung", _rezept_pruefung, "neues Rezept aus dem Modellbau prüfen: "
+               "Hausheizprofil (Profil-Likelihood, Gegenprobe), Walk-Forward; nur Labor")
+    p.add_argument("--schritte", nargs="+", default=["gegenprobe", "walkforward", "profil"],
+                   choices=("gegenprobe", "walkforward", "profil", "bericht"))
+    p.add_argument("--nur", nargs="*", default=None, help="nur diese Varianten im Walk-Forward")
+    p.add_argument("--kerne", type=int, default=4)
     p = befehl("diagnose", _diagnose, "Diagnose der aktiven Modelle: Residuen, Profil-"
                "Likelihood, Informationsgehalt (kein neues Modell)")
     p.add_argument("--raum", nargs="+", default=raeume)

@@ -106,7 +106,7 @@ def _w_tag(k: str, rezept: dict, tag_iso: str, verluste: dict | None = None) -> 
     werte, _ml, c = trainiere_rezept(d, r, train)
     m = Modell(rm.STRUKTUREN[r.struktur], werte)
     wide = vt.vergleich(d, m, c, tag, tag + pd.Timedelta(days=1), f"Test {tag:%d.%m.}",
-                        realistisch=True)
+                        realistisch=True, zusaetzlich=True)
     wide["testtag"] = tag_iso[:10]
     wide["trainingstage"] = (tag - BEGINN).days
     wide["variante"] = r.name
@@ -218,27 +218,106 @@ def gepaarter_vergleich(alt: pd.DataFrame, neu: pd.DataFrame, h: int = 60, ziehu
     return pd.DataFrame(zeilen)
 
 
-def bericht(basis: str, varianten: list[str], horizonte: tuple[int, ...] = (60, 120)) -> Path:
+EINSCHRAENKUNG = (
+    "**Einschränkung zu den Ventilbefehlen:** In den Spalten „Modell“ kennt das Modell die "
+    "tatsächlichen Ventilbefehle bis zum Ziel. Für den späteren MPC ist das der richtige Test, "
+    "denn er setzt die Befehle selbst. In diesen Daten hat aber das Thermostat auf die echte "
+    "Temperatur reagiert: Ein künftiger Heizbefehl verrät, dass der Raum bis dahin unter die "
+    "Schaltschwelle gefallen ist, und trägt so Information über künftige Störungen (Kochen, "
+    "Fenster, Lüften). Die Zahlen mit bekannten Befehlen sind deshalb zu günstig. Als untere "
+    "Schranke stehen daneben zwei Annahmen ohne dieses Wissen: „Ventil bleibt“ (der Befehl "
+    "beim Start gilt weiter) und „Ventil zu“ (ab dem Start wird nicht geheizt). Die Wahrheit "
+    "für den MPC liegt dazwischen.")
+
+
+def schranken_tabelle(alle: pd.DataFrame, horizonte: tuple[int, ...] = (60, 120)) -> pd.DataFrame:
+    """Mittlere Abweichung je Raum, Situation und Horizont: Ventilbefehle bekannt gegen die
+    Annahmen „Ventil bleibt wie beim Start“ und „Ventil zu“, dazu „Temperatur bleibt“."""
+    zeilen = []
+    for raum, g in [*alle.groupby("raum"), ("alle", alle)]:
+        for sit in ("ruhig", "Änderung", "Puls"):
+            for h in horizonte:
+                if f"mh{h}" not in g.columns:
+                    continue
+                t = g[g[sit] & g[f"y{h}"].notna() & g[f"m{h}"].notna()]
+                if len(t) == 0:
+                    continue
+                y = t[f"y{h}"]
+                f = {n: (t[sp] - y).abs() for n, sp in (
+                    ("Befehle bekannt", f"m{h}"), ("Ventil bleibt", f"mh{h}"),
+                    ("Ventil zu", f"mz{h}"), ("Temperatur bleibt", "pers"))}
+                zeilen.append({"Raum": raum, "Situation": sit, "Horizont": h, "n": len(t),
+                               **{n: float(v.mean()) for n, v in f.items()},
+                               "±1 Stufe bekannt": float((f["Befehle bekannt"] < 0.3).mean()),
+                               "±1 Stufe bleibt": float((f["Ventil bleibt"] < 0.3).mean()),
+                               "±1 Stufe zu": float((f["Ventil zu"] < 0.3).mean())})
+    return pd.DataFrame(zeilen)
+
+
+def kochen_tabelle(alle: pd.DataFrame, horizonte: tuple[int, ...] = (60, 120)) -> pd.DataFrame:
+    """Räume mit erkanntem Kochen: Kennzahlen getrennt nach „kein Kochen“ (weder in den
+    90 min vor dem Start noch bis zum Ziel), „Kochen bis zum Ziel“ und „Kochen davor“."""
+    zeilen = []
+    for raum, g in alle.groupby("raum"):
+        for h in horizonte:
+            if f"kochen{h}" not in g.columns or not (g[f"kochen{h}"] | g["kochen_vor"]).any():
+                continue
+            im, vor = g[f"kochen{h}"], g["kochen_vor"] & ~g[f"kochen{h}"]
+            for sit in ("ruhig", "Änderung"):
+                for name, sel in (("alle Starts", g[sit]), ("kein Kochen", g[sit] & ~im & ~vor),
+                                  ("Kochen bis zum Ziel", g[sit] & im),
+                                  ("Kochen in den 90 min davor", g[sit] & vor)):
+                    k = vt.kennzahlen(g[sel], h)
+                    if k["n"] == 0:
+                        continue
+                    zeilen.append({"Raum": raum, "Horizont": h, "Situation": sit, "Starts": name,
+                                   "n": k["n"], "±0,2 K": k["Modell ±0,2"],
+                                   "±1 Stufe": k["Modell Stufe ±1"],
+                                   "Abweichung": k["Modell MAE"],
+                                   "bleibt Abweichung": k["bleibt MAE"],
+                                   "Vorsprung": k["bleibt MAE"] - k["Modell MAE"],
+                                   "Intervall trifft": k["Intervall trifft"]})
+    return pd.DataFrame(zeilen)
+
+
+def _tab(df: pd.DataFrame, stellen: int = 3) -> str:
+    return df.round(stellen).to_markdown(index=False) if len(df) else "(keine Daten)"
+
+
+def bericht(basis: str, varianten: list[str], horizonte: tuple[int, ...] = (60, 120),
+            datei: Path | None = None, vorspann: list[str] | None = None) -> Path:
     """Vergleichsbericht der gerechneten Varianten gegen `basis` (Markdown im Walk-Forward-
-    Ordner): Kennzahlen gepoolt und je Testtag, gepaarter Vergleich nach der Regel aus PLAN.md
-    (60 min); längere Horizonte zusätzlich als Prüfung der langsamen Physik."""
+    Ordner): gepaarter Vergleich nach der Regel aus PLAN.md je Raum (60 min; längere
+    Horizonte zusätzlich als Prüfung der langsamen Physik), untere Schranken ohne Kenntnis
+    der künftigen Ventilbefehle, Kochen getrennt, dann die Kennzahlen je Testtag."""
     from .. import db
 
     b = lade(basis)
     z = [f"# Walk-Forward: {', '.join([basis, *varianten])}", "", db.stand_zeile(), "",
-         "Auswahl: realistisch. Testtage: " + ", ".join(sorted(b["testtag"].unique())) + ".", ""]
-    for h in horizonte:
-        if f"y{h}" not in b.columns:
-            continue
-        for name in [basis, *varianten]:
-            t = kennzahlen_tabelle(lade(name), h)
-            z += [f"## {name}: Kennzahlen, Horizont {h} min", "",
-                  t.round(3).to_markdown(index=False), ""]
-        for name in varianten:
+         "Auswahl: realistisch. Testtage: " + ", ".join(sorted(b["testtag"].unique())) + ".", "",
+         EINSCHRAENKUNG, "", *(vorspann or [])]
+    horizonte = tuple(h for h in horizonte if f"y{h}" in b.columns)
+    for name in varianten:
+        for h in horizonte:
             z += [(f"## {name} gegen {basis}: gepaarter Vergleich, Horizont {h} min "
-                  "(Differenz der mittleren Abweichung)"), "",
-                  gepaarter_vergleich(b, lade(name), h).round(4).to_markdown(index=False), ""]
-    ziel = "_".join(varianten) if varianten else "allein"
-    datei = ordner() / f"bericht_{_dateiname(basis)}_gegen_{_dateiname(ziel)[:60]}.md"
+                   "(Differenz der mittleren Abweichung, neu − alt)"), "",
+                  _tab(gepaarter_vergleich(b, lade(name), h), 4), ""]
+    for name in [basis, *varianten]:
+        t = lade(name)
+        if "mh60" not in t.columns:
+            continue
+        z += [f"## {name}: untere Schranke ohne Kenntnis der künftigen Ventilbefehle", "",
+              ("Mittlere Abweichung in K; „±1 Stufe“ = Anteil der Vorhersagen höchstens eine "
+              "Fühlerstufe daneben."), "", _tab(schranken_tabelle(t, horizonte)), ""]
+        k = kochen_tabelle(t, horizonte)
+        if len(k):
+            z += [f"## {name}: Kochen getrennt", "", _tab(k), ""]
+    for h in horizonte:
+        for name in [basis, *varianten]:
+            z += [f"## {name}: Kennzahlen, Horizont {h} min", "",
+                  _tab(kennzahlen_tabelle(lade(name), h)), ""]
+    if datei is None:
+        ziel = "_".join(varianten) if varianten else "allein"
+        datei = ordner() / f"bericht_{_dateiname(basis)}_gegen_{_dateiname(ziel)[:60]}.md"
     datei.write_text(chr(10).join(z), encoding="utf-8")
     return datei
