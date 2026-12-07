@@ -27,9 +27,10 @@ pg_dump -U postgres -d "$P_DB" --data-only --no-owner $ARGS > /tmp/prod_nach_lab
 {
   echo "BEGIN;"
   echo "SET LOCAL session_replication_role = replica;"
-  echo "TRUNCATE minuten, export_stand, rohwerte, entitaeten;"
+  echo "TRUNCATE public.minuten, public.export_stand, public.rohwerte, public.entitaeten;"
   cat /tmp/prod_nach_lab.sql
-  echo "UPDATE minuten SET lauf_id = NULL;"   # Läufe von Prod gibt es im Labor nicht
+  # der Dump leert den Suchpfad, deshalb mit Schema; Läufe von Prod gibt es im Labor nicht
+  echo "UPDATE public.minuten SET lauf_id = NULL;"
   echo "COMMIT;"
 } | psql -q -X -U postgres -d "$L_DB" -v ON_ERROR_STOP=1 >/dev/null
 rm -f /tmp/prod_nach_lab.sql
