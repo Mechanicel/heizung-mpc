@@ -109,13 +109,13 @@ def lhs(kerne: int = 4, ausgabe=print, n: int = 20) -> dict:
     m = erg[V_MAP]
     raeume = list(m["fits"])
     fest = {k: erg["gem_profil"] | ms.gem_fuer(k, m["gemeinsam"]) for k in raeume}
-    rm.setze_weite_grenzen(True)
+    vorher = rm.setze_weite_grenzen(True)
     try:
         starts = ms.lhs_starts(raeume, erg["strukturen"], {k: m["fits"][k]["werte"] for k in raeume},
                                {k: tuple(v) for k, v in erg["zusatz"].items()}, fest, TRAIN,
                                m["skala"], n=n, kerne=kerne, ausgabe=ausgabe)
     finally:
-        rm.setze_weite_grenzen(False)
+        rm.setze_weite_grenzen(vorher)
     aus = {k: ms.lhs_streuung(starts[k]) | {
         "ziel_map": m["fits"][k]["ll"] + m["log_prior"][k]} for k in raeume}
     (ordner() / "lhs.json").write_text(json.dumps(aus), encoding="utf-8")

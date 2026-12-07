@@ -55,6 +55,8 @@ class Rezept:
     fest: tuple[str, ...] = ()
     # Nachtraining auf die Mehrschritt-Vorhersage: Horizonte in Minuten; leer = keines
     nachtraining: tuple[int, ...] = (30, 60)
+    # einzelne weite Grenzen ersetzen (nur mit `prior`), z. B. Rauschgrenzen: Name → [lo, hi]
+    grenzen: dict | None = None
 
 
 def rezept_aus_modell(eng, raum: str, name: str, nachtraining_fest: tuple[str, ...],
@@ -115,7 +117,9 @@ def _trainiere_map(d, r: Rezept, train: tuple[pd.Timestamp, pd.Timestamp]
     auch im Nachtraining (dort als Zusatz zur Fehlerquadratsumme)."""
     from ..modell import prior
 
-    rm.setze_weite_grenzen(True)
+    vorher = rm.setze_weite_grenzen(True)
+    eigene = rm.eigene_grenzen(r.grenzen)
+    eigene.__enter__()
     try:
         geb = prior.gebaeude().get(d.kuerzel)
         fest = {n: r.start[n] for n in (*GEMEINSAM, *r.fest) if n in r.start}
@@ -135,7 +139,8 @@ def _trainiere_map(d, r: Rezept, train: tuple[pd.Timestamp, pd.Timestamp]
         c = kalibriere(Modell(rm.STRUKTUREN[r.struktur], werte), d, train)
         return werte, fit.werte, c
     finally:
-        rm.setze_weite_grenzen(False)
+        eigene.__exit__()
+        rm.setze_weite_grenzen(vorher)
 
 
 def _w_tag(k: str, rezept: dict, tag_iso: str, verluste: dict | None = None) -> dict:

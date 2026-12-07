@@ -132,6 +132,9 @@ STRUKTUREN: dict[str, Struktur] = {
                  ("p_heiz", "tau_la", *_GEMEINSAM, "q_a"), None),
         Struktur("LH", "Luft + Heizkörper", ("h", "a"),
                  ("tau_lade", "tau_hk", "r_h", "tau_la", *_GEMEINSAM, "q_h", "q_a"), "L"),
+        Struktur("LHT", "wie LH, mit Totzeit Ventil → Heizkörper", ("h", "a"),
+                 ("tau_lade", "tau_hk", "r_h", "tau_la", *_GEMEINSAM, "q_h", "q_a", "totzeit"),
+                 "LH"),
         Struktur("LHW", "Luft + Heizkörper + Wände (Speicher)", ("h", "a", "w"),
                  ("tau_lade", "tau_hk", "r_h", "tau_la", "tau_lw", "r_w", *_GEMEINSAM,
                   "q_h", "q_a", "q_w"), "LH"),
@@ -166,10 +169,27 @@ GRENZEN_WEIT: dict[str, tuple[float, float]] = {
 _weit = False
 
 
-def setze_weite_grenzen(an: bool) -> None:
-    """Grenzen der Optimierung umschalten (je Prozess; Rechenprozesse setzen es selbst)."""
+def setze_weite_grenzen(an: bool) -> bool:
+    """Grenzen der Optimierung umschalten (je Prozess; Rechenprozesse setzen es selbst).
+    Rückgabe: der vorherige Zustand (zum Zurückstellen)."""
     global _weit
+    alt = _weit
     _weit = an
+    return alt
+
+
+class eigene_grenzen:
+    """Für die Dauer des Blocks einzelne weite Grenzen ersetzen (z. B. Rauschgrenzen)."""
+
+    def __init__(self, grenzen: dict | None) -> None:
+        self.neu = {n: (float(v[0]), float(v[1])) for n, v in (grenzen or {}).items()}
+
+    def __enter__(self) -> None:
+        self.alt = {n: GRENZEN_WEIT[n] for n in self.neu}
+        GRENZEN_WEIT.update(self.neu)
+
+    def __exit__(self, *args) -> None:
+        GRENZEN_WEIT.update(self.alt)
 
 
 def grenzen(name: str) -> tuple[float, float]:

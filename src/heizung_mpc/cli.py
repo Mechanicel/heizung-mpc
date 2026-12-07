@@ -196,6 +196,27 @@ def _map_pruefung(args) -> int:
     return 0
 
 
+def _struktur_pruefung(args) -> int:
+    """Schritt 2 des Literatur-Plans: Strukturauswahl nach Regel; nur Labor."""
+    from . import strukturpruefung
+    from .konfig import nur_dev
+
+    nur_dev("Die Strukturauswahl")
+    strukturpruefung.lauf(_engine(), args.schritte, kerne=args.kerne, ausgabe=_ausgabe,
+                          raeume=args.raum)
+    return 0
+
+
+def _anregung(args) -> int:
+    """Schritt 4: erwarteter Nutzen eines Anregungsexperiments (nur Simulation); nur Labor."""
+    from . import anregung
+    from .konfig import nur_dev
+
+    nur_dev("Die Simulation des Anregungsexperiments")
+    anregung.lauf(args.schritte, kerne=args.kerne, ausgabe=_ausgabe, raeume=args.raum)
+    return 0
+
+
 def _diagnose(args) -> int:
     from .bericht_identifizierbarkeit import schreibe_bericht
     from .konfig import nur_dev
@@ -383,6 +404,17 @@ def _parser() -> argparse.ArgumentParser:
                    choices=("map", "lhs", "walkforward", "bericht"))
     p.add_argument("--profil", choices=("basis", "neu"), default="neu",
                    help="Hausheizprofil: aus dem Rezept im Repo oder aus dem letzten Modellbau")
+    p.add_argument("--kerne", type=int, default=4)
+    p = befehl("struktur-pruefung", _struktur_pruefung, "Strukturauswahl nach Regel "
+               "(LR-Test, Residuen, Walk-Forward) mit MAP; nur Labor")
+    p.add_argument("--schritte", nargs="+", default=["wahl", "walkforward"],
+                   choices=("wahl", "wahl-ohne-wf", "walkforward", "kriterium", "bericht"))
+    p.add_argument("--raum", nargs="+", default=raeume)
+    p.add_argument("--kerne", type=int, default=4)
+    p = befehl("anregung", _anregung, "Anregungsexperiment simulieren und Profil-Intervalle "
+               "mit dem Normalbetrieb vergleichen (ändert nichts in Home Assistant); nur Labor")
+    p.add_argument("--schritte", nargs="+", default=["rechnen"], choices=("rechnen", "bericht"))
+    p.add_argument("--raum", nargs="+", default=raeume)
     p.add_argument("--kerne", type=int, default=4)
     p = befehl("diagnose", _diagnose, "Diagnose der aktiven Modelle: Residuen, Profil-"
                "Likelihood, Informationsgehalt (kein neues Modell)")
