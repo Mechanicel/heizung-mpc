@@ -108,6 +108,8 @@ src/heizung_mpc/
     bewerten.py       Test aller Räume → Datenbank, Bericht, Plots
     walkforward.py    rollierendes Testen, gepaarter Vergleich (Regel in PLAN.md)
     nachwaerme.py     Nachwärme-Prüffälle (Vorhersage ab Pulsbeginn und Pulsende)
+    regelguete.py     Regelgüte aus dem Minutenraster: Aufheizen, Halten, Überschwingen,
+                      Ventilbewegungen (Vergleichsbasis für den heutigen Regler)
     bericht.py        Markdown-Bericht zu Modellbau und Vorhersagetest
   ui/               Oberfläche (NiceGUI + Plotly, optionales Extra „ui“)
     app.py            Seiten, Anmeldung, „Daten aktualisieren“

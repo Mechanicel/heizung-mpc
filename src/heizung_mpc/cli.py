@@ -217,6 +217,19 @@ def _anregung(args) -> int:
     return 0
 
 
+def _regelguete(args) -> int:
+    """Regelgüte des heutigen Reglers aus dem Verlauf (liest nur)."""
+    import pandas as pd
+
+    from .bewertung import regelguete
+    from .konfig import TZ
+
+    von = pd.Timestamp(args.ab, tz=TZ) if args.ab else None
+    bis = pd.Timestamp(args.bis, tz=TZ) if args.bis else None
+    print(f"Bericht: {regelguete.lauf(_engine(), args.raum, von, bis, ausgabe=_ausgabe)}")
+    return 0
+
+
 def _messen(args) -> int:
     """Referenzläufe für Laufzeit und Regressionstest auf eingefrorenem Datenstand; nur Labor."""
     from pathlib import Path
@@ -445,6 +458,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--schritte", nargs="+", default=["rechnen"], choices=("rechnen", "bericht"))
     p.add_argument("--raum", nargs="+", default=raeume)
     p.add_argument("--kerne", type=int, default=4)
+    p = befehl("regelguete", _regelguete, "Regelgüte des heutigen Reglers: Aufheizen, Halten, "
+               "Überschwingen, Ventilbewegungen (Vergleichsbasis, liest nur)")
+    p.add_argument("--raum", nargs="+", default=raeume)
+    p.add_argument("--ab", default=None, help="Beginn, z. B. 2026-12-05T18:00 (Standard: seit "
+                   "dem Haltepuls)")
+    p.add_argument("--bis", default=None, help="Ende (Standard: bis zum Datenende)")
     p = befehl("messen", _messen, "Referenzläufe (Laufzeit, Regressionstest) auf einem "
                "eingefrorenen Datenstand; nur Labor")
     p.add_argument("was", choices=("einfrieren", "nachtraining", "walkforward", "modellbau",

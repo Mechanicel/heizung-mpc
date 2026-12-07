@@ -236,6 +236,12 @@ def _minuten(kuerzel: str, eng) -> pd.DataFrame | None:
     return _aus_zwischenspeicher(("minuten", kuerzel), lambda: _lade_minuten(kuerzel, eng))
 
 
+def minuten(kuerzel: str, eng=None) -> pd.DataFrame | None:
+    """Minutenraster eines Raums, wie die Aufbereitung es abgelegt hat (Datenbank oder
+    eingefrorener Datenstand). Nicht verändern: Das Feld kann im Zwischenspeicher liegen."""
+    return _minuten(kuerzel, eng)
+
+
 def _lade_minuten(kuerzel: str, eng) -> pd.DataFrame | None:
     from ..db import datenstand, engine, rohwerte
 
