@@ -21,6 +21,7 @@ gemeinsamen Parametern – bis sich die Summe um weniger als 0,5 verbessert.
 
 from __future__ import annotations
 
+import multiprocessing
 import os
 import time
 from collections.abc import Callable
@@ -126,8 +127,10 @@ def _parallel(fn, auftraege: list[tuple], kerne: int, ausgabe) -> list[dict]:
         erg = [fn(*a) for a in auftraege]
     else:
         threads = int(os.environ.get("HEIZUNG_THREADS", "0")) or max(1, parallel.kerne() // n)
-        with ProcessPoolExecutor(max_workers=n, initializer=setze_threads,
-                                 initargs=(threads,)) as pool:
+        # „spawn“ wie unter Windows: Mit „fork“ (Standard unter Linux) erben die Prozesse die
+        # offene Datenbankverbindung des Elternprozesses und stören sich gegenseitig.
+        with ProcessPoolExecutor(max_workers=n, initializer=setze_threads, initargs=(threads,),
+                                 mp_context=multiprocessing.get_context("spawn")) as pool:
             erg = list(pool.map(fn, *zip(*auftraege, strict=True)))
     for r in erg:
         for z in r.get("protokoll", []):
