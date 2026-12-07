@@ -27,9 +27,11 @@ import pandas as pd
 from . import db
 from .db import modelle as dbm
 from .entitaeten import RAEUME, RAUMNAMEN
+from .konfig import modell_ordner
 from .modell import profil as pf
 from .modell import raummodell as rm
 from .modell.diagnose import modell_aus_final
+from .modell.kenngroessen import abgeleitet
 from .modell.parallel import verteile
 from .modell.raumdaten import RaumDaten, lade_raumdaten, messungen
 from .modell.schaetzung import Modell
@@ -40,8 +42,6 @@ VERSATZ_MIN = 30  # Räume zeitversetzt
 
 
 def ordner() -> Path:
-    from .bewertung.bewerten import modell_ordner
-
     o = modell_ordner() / "anregung"
     o.mkdir(parents=True, exist_ok=True)
     return o
@@ -165,8 +165,6 @@ def _breite(p: dict) -> tuple[float | None, float | None, float | None]:
 def wahre_werte(k: str) -> dict[str, float]:
     """Werte des Modells, mit dem simuliert wurde (aktives Modell, ML-Werte), samt der
     abgeleiteten Größen; der Totbereich ist dort 0, wenn er nicht zum Modell gehört."""
-    from .modelltabelle import abgeleitet
-
     fin = dbm.lade_final(db.engine(), k)
     w = modell_aus_final(fin, ml=True).werte
     return {"u0": 0.0} | {n: float(v) for n, v in w.items() if isinstance(v, (int, float))}         | abgeleitet(fin["struktur"], w)

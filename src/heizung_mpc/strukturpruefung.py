@@ -37,6 +37,7 @@ from . import db
 from .bewertung import vorhersagetest as vt
 from .bewertung import walkforward as wf
 from .entitaeten import OHNE_STEIGLEITUNG, RAEUME, RAUMNAMEN
+from .konfig import modell_ordner
 from .modell import diagnose as dg
 from .modell import map_schaetzung as ms
 from .modell import prior
@@ -60,8 +61,6 @@ RAUSCHGRENZEN = {"q_w": (1e-6, 0.005), "q_h": (1e-4, 0.3), "q_a": (0.005, 1.0)}
 
 
 def ordner() -> Path:
-    from .bewertung.bewerten import modell_ordner
-
     o = modell_ordner() / "struktur"
     o.mkdir(parents=True, exist_ok=True)
     return o

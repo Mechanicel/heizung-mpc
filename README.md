@@ -95,6 +95,7 @@ src/heizung_mpc/
     modellbau.py      Stufen A–E für alle Räume (parallel), Endmodelle
     nacht.py          Verluste aus den Nächten (Versuch, standardmäßig aus)
     diagnose.py       Residuen mit simulierter Referenz, Informationsgehalt
+    kenngroessen.py   abgeleitete Größen eines Modells (Verluste, Zeitkonstanten)
     profil.py         Profil-Likelihood je Raum (Identifizierbarkeit)
     diagnoselauf.py   Diagnose der aktiven Modelle → Datenbank
     hausprofil.py     Prüfung des gemeinsamen Hausheizprofils (Profil-Likelihood, Gegenprobe

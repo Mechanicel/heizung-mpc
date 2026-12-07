@@ -3,7 +3,7 @@
 Ein lineares Modell liefert je Schritt F (Übergang) und d (Eingangsanteil):
     x⁻ = F x + d,   P⁻ = F P Fᵀ + Q
 Für einen späteren EKF (z. B. Heizkörperleistung ~ ΔT^1,3) ersetzt man nur die
-Vorhersage: x⁻ = f(x, Eingänge), F = ∂f/∂x am aktuellen x. `aktualisiere` und die
+Vorhersage: x⁻ = f(x, Eingänge), F = ∂f/∂x am aktuellen x. `aktualisiere_in` und die
 Likelihood bleiben gleich.
 
 Messung: skalare Beobachtung y = H x + v, v ~ N(0, r²).
@@ -135,8 +135,7 @@ def diskretisiere(a: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 @njit(cache=True, nogil=True)
 def vorhersage_in(x, p, f, g, b, ein, q, d, xt, t1, mit_p):
     """Vorhersageschritt an Ort und Stelle: x ← F x + G·(B·ein), P ← F P Fᵀ + Q.
-    Dieselben Summen in derselben Reihenfolge wie `vorhersage_linear` (identische Zahlen),
-    aber ohne neue Arrays je Minute. `d`, `xt`, `t1` sind Arbeitsfelder."""
+    Ohne neue Arrays je Minute; `d`, `xt`, `t1` sind Arbeitsfelder."""
     n = x.shape[0]
     m = ein.shape[0]
     for i in range(n):
@@ -173,7 +172,7 @@ def vorhersage_in(x, p, f, g, b, ein, q, d, xt, t1, mit_p):
 
 @njit(cache=True, nogil=True)
 def aktualisiere_in(x, p, h, y, r, ph, kv, ikh, t1, t2):
-    """Messupdate an Ort und Stelle (Joseph-Form), identische Zahlen wie `aktualisiere`.
+    """Messupdate an Ort und Stelle (Joseph-Form für numerische Stabilität).
     Gibt (Innovation, Innovationsvarianz) zurück."""
     n = x.shape[0]
     for i in range(n):
@@ -210,30 +209,6 @@ def aktualisiere_in(x, p, h, y, r, ph, kv, ikh, t1, t2):
         for j in range(n):
             p[i, j] = t2[i, j]
     return e, s
-
-
-@njit(cache=True, nogil=True)
-def vorhersage_linear(
-    x: np.ndarray, p: np.ndarray, f: np.ndarray, d: np.ndarray, q: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    return mv(f, x) + d, mm(mm(f, p), f.T.copy()) + q
-
-
-@njit(cache=True, nogil=True)
-def aktualisiere(
-    x: np.ndarray, p: np.ndarray, h: np.ndarray, y: float, r: float
-) -> tuple[np.ndarray, np.ndarray, float, float]:
-    """Messupdate. Gibt (x, P, Innovation, Innovationsvarianz) zurück."""
-    ph = mv(p, h)
-    s = np.dot(h, ph) + r * r
-    e = y - np.dot(h, x)
-    k = ph / s
-    x_neu = x + k * e
-    # Joseph-Form für numerische Stabilität
-    n = x.shape[0]
-    i_kh = np.eye(n) - np.outer(k, h)
-    p_neu = mm(mm(i_kh, p), i_kh.T.copy()) + np.outer(k, k) * (r * r)
-    return x_neu, p_neu, e, s
 
 
 @njit(cache=True, nogil=True)

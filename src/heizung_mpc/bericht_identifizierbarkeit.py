@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import db
 from .db import modelle as dbm
+from .konfig import modell_ordner
 from .modell import profil as pf
 from .modell.diagnose import auffaellig
 
@@ -199,8 +200,6 @@ def _info_abschnitt(diag: dict[str, dict]) -> list[str]:
 
 
 def schreibe_bericht(eng, raeume: list[str], ordner: Path | None = None) -> Path:
-    from .bewertung.bewerten import modell_ordner
-
     diag = {k: d for k in raeume if (d := dbm.lade_diagnose(eng, k, "diagnose"))}
     prof = {k: d for k in raeume if (d := dbm.lade_diagnose(eng, k, "profil"))}
     train = next((d["train"] for d in diag.values() if d.get("train")), None)

@@ -15,6 +15,7 @@ import math
 import numpy as np
 
 from . import raummodell as rm
+from .kenngroessen import abgeleitet
 from .raumdaten import TRAIN, RaumDaten, Zeitraum
 from .schaetzung import FitErgebnis, raum_fest, schaetze
 
@@ -75,8 +76,6 @@ def profile_raum(d: RaumDaten, struktur: str, werte: dict, zusatz: tuple,
                  train: Zeitraum = TRAIN, ausgabe=print) -> dict:
     """Profile aller Parameter, die in diesem Raum in der Struktur frei sind, dazu die
     abgeleiteten Größen und (WZ/AZ) das 2D-Profil Verlust × Steigleitung."""
-    from ..modelltabelle import abgeleitet  # Berechnung der abgeleiteten Größen
-
     basis = _fest_basis(werte, d.kuerzel)
     ref = _fit(d, struktur, werte, basis, zusatz, train)
     ll_ref = ref.ll

@@ -27,7 +27,7 @@ from . import prior
 from . import raummodell as rm
 from .parallel import abbilden, verteile
 from .raumdaten import VORLAUF, Zeitraum, lade_raumdaten
-from .schaetzung import FTOL, FitErgebnis, Modell, Parametrisierung, schaetze
+from .schaetzung import FTOL, Modell, Parametrisierung, schaetze
 
 
 def gemeinsam_standard(raeume: list[str]) -> dict[str, list[str]]:
@@ -224,7 +224,3 @@ def lhs_streuung(starts: list[dict], schwelle: float = 1.0) -> dict:
                            "anteil": float((w.max() - w.min()) / (hi - lo))}
     return {"n": len(starts), "n_gut": len(gut), "bestes": float(ziel.max()),
             "abstand": sorted(float(ziel.max() - z) for z in ziel), "streuung": streu}
-
-
-def fit_aus(d: dict) -> FitErgebnis:
-    return FitErgebnis.aus_dict(d)

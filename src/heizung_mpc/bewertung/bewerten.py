@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from .. import db
 from ..db import modelle as dbm
-from ..konfig import daten_ordner
+from ..konfig import modell_ordner
 from ..modell import raummodell as rm
 from ..modell.mehrschritt import kalibriere
 from ..modell.modellbau import kalibrier_text
@@ -22,11 +22,6 @@ from ..modell.raumdaten import TRAIN, lade_raumdaten, testtage
 from ..modell.schaetzung import Modell
 from . import vorhersagetest as vt
 from .bericht import bericht_vorhersage
-
-
-def modell_ordner() -> Path:
-    """Berichte und Plots zum Modell (die Modelle selbst liegen in der Datenbank)."""
-    return daten_ordner() / "modell"
 
 
 def _train_von(fin: dict) -> tuple[pd.Timestamp, pd.Timestamp]:

@@ -23,6 +23,7 @@ from . import db
 from .aktive_modelle import lade_rezepte
 from .bewertung import walkforward as wf
 from .entitaeten import RAEUME, RAUMNAMEN
+from .konfig import modell_ordner
 from .modell import map_schaetzung as ms
 from .modell import prior
 from .modell import raummodell as rm
@@ -30,7 +31,6 @@ from .modell.modellbau import _w_schaetze
 from .modell.parallel import verteile
 from .modell.raumdaten import SIGMA_MELDUNG, SIGMA_STUFE, TRAIN, lade_raumdaten
 from .modell.rezept import GEMEINSAM, Rezept
-from .modell.schaetzung import FitErgebnis
 
 V_MAP, V_MAP13 = "MAP", "MAP n=1,3"
 HK_EXP = 1.3
@@ -38,8 +38,6 @@ INFO = {p.name: p for p in rm.PARAMETER}
 
 
 def ordner() -> Path:
-    from .bewertung.bewerten import modell_ordner
-
     o = modell_ordner() / "map"
     o.mkdir(parents=True, exist_ok=True)
     return o
@@ -336,9 +334,4 @@ def lauf(eng, schritte: list[str], profil: str = "neu", kerne: int = 4, ausgabe=
         elif s != "bericht":
             raise ValueError(f"Unbekannter Schritt: {s}")
         ausgabe(f"Bericht: {bericht()}")
-
-
-def fits_als_ergebnis(name: str) -> dict[str, FitErgebnis]:
-    erg = _lade("map.json")
-    return {k: FitErgebnis.aus_dict(f) for k, f in erg[name]["fits"].items()}
 

@@ -27,6 +27,7 @@ from .aktive_modelle import lade_rezepte
 from .bewertung import walkforward as wf
 from .db import modelle as dbm
 from .entitaeten import RAEUME, RAUMNAMEN
+from .konfig import modell_ordner
 from .modell import hausprofil as hp
 from .modell import raummodell as rm
 from .modell.parallel import verteile
@@ -41,8 +42,6 @@ ZEITEN = {"p_start": "Pausenbeginn", "p_ende": "Pausenende (Anlauf beginnt)",
 
 
 def ordner() -> Path:
-    from .bewertung.bewerten import modell_ordner
-
     o = modell_ordner() / "rezept"
     o.mkdir(parents=True, exist_ok=True)
     return o

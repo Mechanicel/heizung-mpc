@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from ..db import modelle as dbm
-from ..konfig import TZ
+from ..konfig import TZ, modell_ordner
 from ..modell import raummodell as rm
 from ..modell.parallel import verteile
 from ..modell.raumdaten import lade_raumdaten
@@ -84,8 +84,6 @@ def _w_tag(k: str, rezept: dict, tag_iso: str) -> dict:
 
 
 def ordner() -> Path:
-    from .bewerten import modell_ordner
-
     return modell_ordner() / "walkforward"
 
 

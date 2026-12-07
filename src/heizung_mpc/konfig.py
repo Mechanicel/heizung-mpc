@@ -150,3 +150,8 @@ def nur_dev(was: str) -> None:
 def daten_ordner() -> Path:
     """Ablage für Daten, Berichte und Plots (DATA_DIR, Standard privat/data)."""
     return lade_konfig().data_dir
+
+
+def modell_ordner() -> Path:
+    """Berichte und Plots zum Modell (die Modelle selbst liegen in der Datenbank)."""
+    return daten_ordner() / "modell"
