@@ -37,10 +37,21 @@ def test_morgen_ereignisse_finden_den_anlauf() -> None:
     assert len(mo) == 3
     # Anstieg beginnt 03:40: erste steigende Meldung danach, höchstens 0,2 K / 0,4 K/h später
     assert ((mo["auf1"] > 220 / 60) & (mo["auf1"] <= 220 / 60 + 0.5 + 0.02)).all()
-    assert (mo["vor"] < 220 / 60).all()
+    assert (mo["ab_letzte"] < 220 / 60).all() and (mo["ab_spaet"] <= 1).all()
     # 0,2 K bei 0,4 K/h = 30 min zwischen zwei Meldungen
     np.testing.assert_allclose(mo["auf2"] - mo["auf1"], 0.5, atol=0.04)
     assert (mo["ruhe_bis"] <= 7.01).all()  # ab 07:00 wird geheizt
+
+
+def test_mittlere_kurve_zeigt_den_knick() -> None:
+    d = _daten(4)
+    assert len(hp.ruhe_fenster(d, 1.0, 5.0)) == 4
+    assert len(hp.ruhe_fenster(d, 12.0, 2.0)) == 0  # tagsüber wird geheizt
+    ku = hp.mittlere_kurven(d, {}, 1.0, 5.0)
+    st = hp.steigungen(ku["uhr"], ku["daten"], ku["start"], fenster_h=1.0)
+    vor = st[st["uhr"] < 3.0]["steigung"].mean()
+    nach = st[st["uhr"] >= 4.0]["steigung"].mean()
+    assert -0.25 < vor < -0.05 and 0.3 < nach < 0.5
 
 
 def test_ruhe_schliesst_heizen_und_fenster_aus() -> None:

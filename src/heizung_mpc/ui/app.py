@@ -165,11 +165,28 @@ def _seiten() -> tuple[tuple[str, str], ...]:
 
 
 def _berichte_seite() -> None:
-    """Berichte aus dem Datenordner (Markdown) in der Oberfläche lesen – nur Entwicklung/Labor."""
+    """Berichte aus dem Datenordner (Markdown, mit ihren Abbildungen) in der Oberfläche lesen –
+    nur Entwicklung/Labor. Die Abbildungen liegen neben dem Bericht und werden über
+    /berichte-dateien ausgeliefert (wie alle Seiten nur nach Anmeldung)."""
+    import re
+    from urllib.parse import quote
+
+    ordner = lade_konfig().data_dir / "modell"
+    ordner.mkdir(parents=True, exist_ok=True)
+    app.add_static_files("/berichte-dateien", str(ordner))
+
+    def mit_bildern(p: Path) -> str:
+        rel = p.parent.relative_to(ordner).as_posix()
+        basis = "/berichte-dateien" + ("" if rel == "." else "/" + quote(rel))
+        stand = int(p.stat().st_mtime)
+        return re.sub(r"!\[([^\]]*)\]\((?!https?:|/)([^)\s]+)\)",
+                      lambda m: f"![{m[1]}]({basis}/{quote(m[2])}?v={stand})",
+                      p.read_text(encoding="utf-8"))
+
     @ui.page("/berichte")
     def berichte_seite() -> None:
         _kopf("/berichte")
-        ordner = lade_konfig().data_dir / "modell"
+        ui.add_head_html("<style>.bericht img{max-width:100%;height:auto}</style>")
         dateien = sorted(ordner.rglob("*.md"), key=lambda p: p.stat().st_mtime,
                          reverse=True) if ordner.exists() else []
         with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-3"):
@@ -183,7 +200,7 @@ def _berichte_seite() -> None:
 
             @ui.refreshable
             def inhalt() -> None:
-                ui.markdown(Path(wahl.value).read_text(encoding="utf-8")).classes("text-sm")
+                ui.markdown(mit_bildern(Path(wahl.value))).classes("text-sm bericht")
 
             wahl.on_value_change(lambda _e: inhalt.refresh())
             inhalt()

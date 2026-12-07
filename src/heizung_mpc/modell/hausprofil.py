@@ -164,29 +164,30 @@ def _stunde(t: pd.Timestamp, tag: pd.Timestamp) -> float:
 
 
 def morgen_ereignisse(d: RaumDaten) -> pd.DataFrame:
-    """Je Tag: letzte Meldung vor dem Anstieg (`vor`), erste bis vierte steigende Meldung
-    (`auf1`…`auf4`), in Stunden nach Mitternacht. Gültig nur, wenn von 01:30 bis zur ersten
-    steigenden Meldung durchgehend Ruhe war (Ventil seit ≥ 60 min zu, Fenster zu). Spätere
-    Meldungen zählen, solange die Ruhe anhält. Der Anstieg beginnt zwischen `vor` und `auf1`."""
+    """Je Morgen mit durchgehender Ruhe von 01:30 bis mindestens 05:00 (Ventil seit ≥ 60 min
+    zu, Fenster zu), in Stunden nach Mitternacht: letzte fallende Meldung in der Ruhe
+    (`ab_letzte`: danach kühlt der Raum nicht mehr um eine ganze Stufe ab), erste und zweite
+    steigende Meldung in der Ruhe (`auf1`, `auf2`; leer, wenn der Raum bei geschlossenem
+    Ventil gar nicht steigt), Zahl der fallenden Meldungen 01:30–03:30 und 03:30–05:30."""
     r, ru = meldungen(d), ruhe(d)
     zeilen = []
     for tag in pd.date_range(d.index[0].normalize(), d.index[-1].normalize(), freq="D"):
         a = int(d.index.searchsorted(tag + pd.Timedelta(hours=1.5)))
+        m = int(d.index.searchsorted(tag + pd.Timedelta(hours=3.5)))
+        e5 = int(d.index.searchsorted(tag + pd.Timedelta(hours=5)))
         e = int(d.index.searchsorted(tag + pd.Timedelta(hours=9)))
-        if e - a < 300 or a == 0:
+        if e - a < 300 or a == 0 or not ru[a:e5].all():
             continue
-        auf = a + np.flatnonzero(r[a:e] == 1)
-        if len(auf) == 0 or not ru[a: auf[0] + 1].all():
-            continue
-        ende_ruhe = auf[0] + int(np.argmin(ru[auf[0]: e])) if not ru[auf[0]: e].all() else e
-        davor = np.flatnonzero(r[: auf[0]] != 0)
+        ende = a + int(np.argmin(ru[a:e])) if not ru[a:e].all() else e  # Ende der Ruhe
+        ab = a + np.flatnonzero(r[a:ende] == -1)
+        auf = a + np.flatnonzero(r[a:ende] == 1)
         z = {"tag": f"{tag:%Y-%m-%d}",
-             "vor": _stunde(d.index[davor[-1]], tag) if len(davor) else np.nan,
-             "ruhe_bis": _stunde(d.index[min(ende_ruhe, len(d.index) - 1)], tag),
-             "start_wert": float(d.fuehler[auf[0] - 1])}
-        gueltig = [i for i in auf if i < ende_ruhe][:4]
-        for j in range(4):
-            z[f"auf{j + 1}"] = _stunde(d.index[gueltig[j]], tag) if j < len(gueltig) else np.nan
+             "ruhe_bis": _stunde(d.index[min(ende, len(d.index) - 1)], tag),
+             "ab_letzte": _stunde(d.index[ab[-1]], tag) if len(ab) else np.nan,
+             "ab_frueh": int((ab < m).sum()),
+             "ab_spaet": int(((ab >= m) & (ab < m + 120)).sum())}
+        for j in range(2):
+            z[f"auf{j + 1}"] = _stunde(d.index[auf[j]], tag) if j < len(auf) else np.nan
         zeilen.append(z)
     return pd.DataFrame(zeilen)
 
@@ -229,24 +230,52 @@ def stufenrate(d: RaumDaten, bin_min: int = 30) -> pd.DataFrame:
     return g.reset_index(drop=True)
 
 
-def modell_morgen(d: RaumDaten, m, tage: list[str]) -> pd.DataFrame:
-    """Freier Lauf des Modells ab 01:00 je Morgen (tatsächliche Eingänge): Uhrzeit des
-    Tiefpunkts (`wende`) und wann die Vorhersage 0,1 / 0,3 / 0,5 K über dem Tiefpunkt liegt.
-    0,1 K über dem Tiefpunkt entspricht im Mittel der ersten steigenden Meldung, je weitere
-    0,2 K der nächsten."""
-    horizonte = np.arange(5, 8 * 60 + 1, 5)
-    zeilen = []
-    for tag in tage:
-        t0 = pd.Timestamp(tag, tz=d.index.tz) + pd.Timedelta(hours=1)
+def ruhe_fenster(d: RaumDaten, start_h: float, dauer_h: float) -> np.ndarray:
+    """Startindizes aller Tage, an denen ab `start_h` (Stunden nach Mitternacht) für
+    `dauer_h` Stunden durchgehend Ruhe herrscht."""
+    ru = ruhe(d)
+    n = int(dauer_h * 60)
+    starts = []
+    for tag in pd.date_range(d.index[0].normalize(), d.index[-1].normalize(), freq="D"):
+        t0 = tag + pd.Timedelta(hours=start_h)
         s = int(d.index.searchsorted(t0))
-        if s + horizonte[-1] >= len(d.index) or d.index[s] != t0:
-            continue
-        mu, _ = m.vorhersage(d, np.array([s]), False, horizonte)
-        y = mu[0]
-        i_min = int(np.nanargmin(y[: 6 * 12]))  # Tiefpunkt bis 07:00
-        z = {"tag": tag, "wende": 1.0 + horizonte[i_min] / 60.0}
-        for name, hub in (("plus01", 0.1), ("plus03", 0.3), ("plus05", 0.5)):
-            ueber = np.flatnonzero(y[i_min:] >= y[i_min] + hub)
-            z[name] = 1.0 + horizonte[i_min + ueber[0]] / 60.0 if len(ueber) else np.nan
-        zeilen.append(z)
+        if s + n < len(d.index) and d.index[s] == t0 and ru[s: s + n + 1].all():
+            starts.append(s)
+    return np.asarray(starts, dtype=np.int64)
+
+
+def mittlere_kurven(d: RaumDaten, modelle: dict, start_h: float, dauer_h: float,
+                    schritt: int = 5) -> dict:
+    """Mittlere Temperatur über alle Ruhe-Fenster (`ruhe_fenster`), alle `schritt` Minuten:
+    der Fühler und der freie Lauf jedes Modells ab dem Fensterbeginn (tatsächliche Eingänge,
+    Zustand aus dem Filter). Über mehrere Nächte gemittelt verschwinden die 0,2-K-Stufen
+    weitgehend, die Kurve zeigt direkt, wann die Abkühlung nachlässt oder einsetzt."""
+    starts = ruhe_fenster(d, start_h, dauer_h)
+    horizonte = np.arange(schritt, int(dauer_h * 60) + 1, schritt)
+    erg: dict = {"tage": [f"{d.index[s]:%Y-%m-%d}" for s in starts], "n": len(starts),
+                 "uhr": [float(start_h + h / 60.0) for h in horizonte], "modell": {}}
+    if len(starts) == 0:
+        return erg
+    f = np.column_stack([d.fuehler[starts + int(h)] for h in horizonte])
+    erg["start"] = float(np.nanmean(d.fuehler[starts]))
+    erg["daten"] = [float(x) for x in np.nanmean(f, axis=0)]
+    for name, m in modelle.items():
+        mu, _ = m.vorhersage(d, starts, False, horizonte)
+        erg["modell"][name] = [float(x) for x in np.nanmean(mu, axis=0)]
+    return erg
+
+
+def steigungen(uhr: list[float], kurve: list[float], start: float | None = None,
+               fenster_h: float = 0.5) -> pd.DataFrame:
+    """Steigung einer mittleren Kurve in K/h je `fenster_h`-Abschnitt, beginnend am
+    Fensteranfang. `start` = Wert am Fensteranfang (beim Modell unbekannt: dann wird die
+    erste Steigung aus den ersten beiden Punkten fortgesetzt)."""
+    t = np.r_[uhr[0] - (uhr[1] - uhr[0]), uhr]
+    y = np.r_[kurve[0] - (kurve[1] - kurve[0]) if start is None else start, kurve]
+    zeilen = []
+    h = t[0]
+    while h + fenster_h <= t[-1] + 1e-9:
+        y0, y1 = np.interp([h, h + fenster_h], t, y)
+        zeilen.append({"uhr": float(h), "steigung": float((y1 - y0) / fenster_h)})
+        h += fenster_h
     return pd.DataFrame(zeilen)
