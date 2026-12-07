@@ -25,6 +25,8 @@ def test_puls_vor_fasst_taktung_zusammen() -> None:
     assert nw.puls_vor(d, d.index[1100]) == (1000, 1030)
     assert nw.puls_vor(d, d.index[950]) == (900, 905)
     assert nw.puls_vor(d, d.index[100]) is None
+    # die Fallzeit liegt oft in der letzten Pulsminute: der Puls zählt trotzdem ganz
+    assert nw.puls_vor(d, d.index[1028]) == (1000, 1030)
 
 
 def test_ohne_tag_nimmt_messungen_und_startpunkte() -> None:

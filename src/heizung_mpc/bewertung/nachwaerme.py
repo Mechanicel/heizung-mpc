@@ -53,10 +53,12 @@ def ohne_tag(d: RaumDaten, tag: pd.Timestamp) -> RaumDaten:
     return dataclasses.replace(d, y=y, fit_ok=fit_ok)
 
 
-def puls_vor(d: RaumDaten, zeit: pd.Timestamp) -> tuple[int, int] | None:
-    """Letzter Heizpuls vor `zeit`: (erste Minute, erste Minute nach dem Puls). Pausen bis
-    10 min innerhalb des Pulses zählen mit (das Thermostat taktet)."""
-    i = int(d.index.searchsorted(zeit))
+def puls_vor(d: RaumDaten, zeit: pd.Timestamp, nachlauf: int = 20) -> tuple[int, int] | None:
+    """Heizpuls, der bei `zeit` endet oder ihr vorausgeht: (erste Minute, erste Minute nach
+    dem Puls). Die Fallzeit liegt meist in den letzten Minuten des Pulses; deshalb zählt auch
+    Heizen bis `nachlauf` Minuten danach noch zum Puls. Pausen bis 10 min innerhalb des
+    Pulses zählen mit (das Thermostat taktet)."""
+    i = int(d.index.searchsorted(zeit + pd.Timedelta(minutes=nachlauf)))
     an = np.flatnonzero(d.u[:i] > 0)
     if len(an) == 0:
         return None
