@@ -279,3 +279,28 @@ def steigungen(uhr: list[float], kurve: list[float], start: float | None = None,
         zeilen.append({"uhr": float(h), "steigung": float((y1 - y0) / fenster_h)})
         h += fenster_h
     return pd.DataFrame(zeilen)
+
+
+def modell_rate(d: RaumDaten, m, bin_min: int = 30) -> pd.DataFrame:
+    """Was das Modell in denselben Ruhe-Minuten als Änderung der Luft erwartet (K/h), je
+    Uhrzeit-Fenster gemittelt: Ableitung dT/dt = (A·x + B·Eingänge) am gefilterten Zustand
+    jeder Minute. Direkt vergleichbar mit `stufenrate` (gleiche Minuten, gleiche Fenster):
+    Stimmt das Hausheizprofil zu einer Uhrzeit nicht, weicht die erwartete Änderung dort
+    systematisch von der gemessenen ab."""
+    from . import raummodell as rm
+
+    (_ll, _n, xs, _ps, _i, _s), a_arr = m.lauf(d, np.zeros(len(d.u), bool), True)
+    a0, a1, b = m.kern()
+    ia = m.struktur.luft
+    v = rm.stellgroesse(m.werte["gamma"], m.u(d), a_arr)
+    a_st = m.a_steig(d, a_arr)
+    ein = np.column_stack([d.t_aussen, d.sonne, a_st, np.ones(len(v)), v, d.nachbarn()])
+    drift = (xs @ a0[ia] + v * (xs @ a1[ia]) + ein @ b[ia]) * 60.0  # K/h
+    ru = ruhe(d) & np.isfinite(drift)
+    fach = (d.minute_tag // bin_min).astype(int)
+    g = pd.DataFrame({"fach": fach[ru], "drift": drift[ru]}).groupby("fach")["drift"]
+    erg = pd.DataFrame({"rate": g.mean(), "minuten": g.size()}).reindex(
+        range(1440 // bin_min))
+    erg["uhr"] = erg.index * bin_min / 60.0
+    erg.loc[erg["minuten"].fillna(0) < 60, "rate"] = np.nan
+    return erg.reset_index(drop=True)

@@ -114,6 +114,7 @@ def _w_gegenprobe(k: str, rezepte: dict[str, dict], verluste: dict | None = None
         r = Rezept(**rz)
         werte, _ml, _c = trainiere_rezept(d, r, (BEGINN, TRAIN[1]))
         modelle[name] = Modell(rm.STRUKTUREN[r.struktur], werte)
+        erg.setdefault("modell_rate", {})[name] = hp.modell_rate(d, modelle[name]).to_dict("list")
         erg["a"][name] = [float(x) for x in rm.hausheizung(np.arange(0.0, 1440.0, 5.0), werte)]
     erg["kurven"] = {f: hp.mittlere_kurven(d, modelle, *FENSTER[f]) for f in FENSTER}
     return erg
@@ -346,27 +347,66 @@ def _abend_abschnitt(gp: dict, alt: dict, neu: dict) -> list[str]:
     return z
 
 
+def _zahl(x) -> float:
+    return float("nan") if x is None else float(x)
+
+
+def _raten_vergleich(gp_raum: dict, von: float, bis: float) -> tuple[pd.DataFrame, dict]:
+    """Gemessene Änderung (Fühlerstufen) und vom Modell erwartete Änderung je 30-min-Fenster
+    in denselben Ruhe-Minuten; dazu die mit der Beobachtungszeit gewichtete RMS-Abweichung."""
+    r = gp_raum["rate"]
+    zeilen = []
+    for h in np.arange(von, bis, 0.5):
+        i = round((h % 24) * 2)
+        z = {"uhr": float(h), "stunden": r["minuten"][i] / 60.0, "fuehler": _zahl(r["rate"][i])}
+        for name, mr in gp_raum.get("modell_rate", {}).items():
+            z[name] = _zahl(mr["rate"][i])
+        zeilen.append(z)
+    t = pd.DataFrame(zeilen)
+    ok = t["fuehler"].notna()
+    rms = {}
+    for name in gp_raum.get("modell_rate", {}):
+        sel = ok & t[name].notna()
+        if sel.any():
+            rms[name] = float(np.sqrt(np.average((t.loc[sel, name] - t.loc[sel, "fuehler"]) ** 2,
+                                                 weights=t.loc[sel, "stunden"])))
+    return t, rms
+
+
 def _raten_abschnitt(gp: dict) -> list[str]:
-    z = ["## Mittlere Änderung des Fühlers nach Uhrzeit (alle Räume, nur Ruhe-Minuten)", "",
-         ("(steigende − fallende Meldungen) · 0,2 K je Stunde Beobachtungszeit, in "
-          "30-min-Fenstern, über alle Tage. Schlafzimmer und Küche haben keine Steigleitung "
-          "und dienen als Vergleich. In Klammern die Beobachtungszeit in Stunden; „–“ = unter "
-          "einer Stunde."), ""]
-    for titel, von, bis in (("Morgen", 1.0, 8.0), ("Abend und Nacht", 20.0, 26.0)):
-        uhrzeiten = np.arange(von, bis, 0.5)
-        z += [f"**{titel}** (K/h)", "", "| Uhrzeit | " + " | ".join(RAEUME) + " |",
-              "|---|" + "---|" * len(RAEUME)]
-        for h in uhrzeiten:
-            i = round((h % 24) * 2)
-            zellen = []
-            for k in RAEUME:
-                r = gp[k]["rate"]
-                rate, minuten = r["rate"][i], r["minuten"][i]
-                zellen.append("–" if rate is None or not np.isfinite(rate)
-                              else f"{rate:+.2f} ({minuten / 60:.0f} h)")
-            z.append(f"| {uhr(h)} | " + " | ".join(zellen) + " |")
-        z.append("")
-    return z
+    z = ["## Änderung des Fühlers nach Uhrzeit: gemessen gegen beide Profile", "",
+         ("Gemessen: (steigende − fallende Meldungen) · 0,2 K je Stunde Beobachtungszeit, in "
+          "30-min-Fenstern, über alle Tage, nur Ruhe-Minuten. Modell: was es in genau diesen "
+          "Minuten als Änderung erwartet (Ableitung am gefilterten Zustand). Diese Auswertung "
+          "nutzt alle Nächte, auch solche, in denen die Ruhe unterbrochen war. Bei wenigen "
+          "Stunden Beobachtungszeit ist die gemessene Rate grob: Eine einzelne Meldung in "
+          "4 Stunden sind 0,05 K/h."), ""]
+    for titel, von, bis in (("Morgen", 1.0, 7.0), ("Abend und Nacht", 20.0, 26.0)):
+        for k in ("WZ", "AZ"):
+            t, rms = _raten_vergleich(gp[k], von, bis)
+            namen = list(rms)
+            z += [f"### {titel}, {RAUMNAMEN[k]}", "",
+                  "| ab Uhrzeit | Beobachtung (h) | Fühler (K/h) | "
+                  + " | ".join(f"{n} (K/h)" for n in namen) + " |",
+                  "|---|---|---|" + "---|" * len(namen)]
+            for _, r in t.iterrows():
+                if not np.isfinite(r["fuehler"]):
+                    continue
+                z.append(f"| {uhr(r['uhr'])} | {r['stunden']:.1f} | {r['fuehler']:+.2f} | "
+                         + " | ".join(f"{r[n]:+.2f}" for n in namen) + " |")
+            z += ["", "Abweichung Modell − Fühler über diese Fenster (RMS, gewichtet mit der "
+                      "Beobachtungszeit): " + ", ".join(f"{n} {v:.2f} K/h" for n, v in rms.items())
+                  + ".", ""]
+    z += ["### Vergleich: Räume ohne Steigleitung (nur gemessen, K/h)", "",
+          "| ab Uhrzeit | " + " | ".join(RAEUME) + " |", "|---|" + "---|" * len(RAEUME)]
+    for h in [*np.arange(1.0, 7.0, 0.5), *np.arange(20.0, 26.0, 0.5)]:
+        i = round((h % 24) * 2)
+        zellen = []
+        for k in RAEUME:
+            rate, minuten = _zahl(gp[k]["rate"]["rate"][i]), gp[k]["rate"]["minuten"][i]
+            zellen.append("–" if not np.isfinite(rate) else f"{rate:+.2f} ({minuten / 60:.0f} h)")
+        z.append(f"| {uhr(h)} | " + " | ".join(zellen) + " |")
+    return [*z, ""]
 
 
 def _kurzfassung(pr: dict | None, gp: dict | None, neu: dict, alt: dict) -> list[str]:
@@ -385,9 +425,16 @@ def _kurzfassung(pr: dict | None, gp: dict | None, neu: dict, alt: dict) -> list
                 ku = gp[k]["kurven"][fenster]
                 rms = _kurven_tabelle(ku)[1]
                 if rms:
-                    z.append(f"- **Gegenprobe {RAUMNAMEN[k]}, {titel}** ({ku['n']} Nächte): "
-                             "Abweichung der vorhergesagten von der gemessenen mittleren Kurve "
+                    z.append(f"- **Gegenprobe {RAUMNAMEN[k]}, {titel}** (mittlere Kurve über "
+                             f"{ku['n']} durchgehend ruhige Nächte): Abweichung "
                              + ", ".join(f"{n} {v:.3f} K" for n, v in rms.items()) + ".")
+        for titel, von, bis in (("Morgen 01:00–07:00", 1.0, 7.0), ("Abend 20:00–02:00", 20.0, 26.0)):
+            for k in ("WZ", "AZ"):
+                rms = _raten_vergleich(gp[k], von, bis)[1]
+                if rms:
+                    z.append(f"- **Gegenprobe {RAUMNAMEN[k]}, {titel}** (Änderung je Uhrzeit, "
+                             "alle Ruhe-Minuten): Abweichung "
+                             + ", ".join(f"{n} {v:.2f} K/h" for n, v in rms.items()) + ".")
     return [*z, ""]
 
 
