@@ -242,6 +242,14 @@ def fits(d: RaumDaten) -> dict[str, np.ndarray]:
         endwerte, ml, c = trainiere_rezept(d, r, train)
         erg |= {f"{name}/werte": _vektor(endwerte), f"{name}/werte_ml": _vektor(ml),
                 f"{name}/faktoren": np.array([c[k] for k in sorted(c)])}
+
+    # Struktur und Einstellungen wie die aktiven Rezepte (config/aktive_modelle.toml):
+    # Wände, Totzeit, Fühler-Versatz als Zusatz, im Nachtraining fest
+    r = Rezept("wie aktiv", "LHWT", ("fuehler_versatz",), start | {"fuehler_versatz": 0.05},
+               ("fuehler_versatz", "k_nw"), 0)
+    endwerte, ml, c = trainiere_rezept(d, r, train)
+    erg |= {"Rezept LHWT/werte": _vektor(endwerte), "Rezept LHWT/werte_ml": _vektor(ml),
+            "Rezept LHWT/faktoren": np.array([c[k] for k in sorted(c)])}
     return erg
 
 
