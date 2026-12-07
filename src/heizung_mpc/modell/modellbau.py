@@ -143,7 +143,10 @@ def _parallel(fn, auftraege: list[tuple], kerne: int, ausgabe) -> list[dict]:
 # dort beliebig (in WZ, KU, AZ lief er auf 0, obwohl die ML-Schätzung ihn klar fand).
 # k_nw (Nachbarwohnungen) ist ein physikalischer Wärmestrom und bleibt ebenfalls bei der
 # Maximum-Likelihood-Schätzung.
-NACHTRAINING_FEST = ("fuehler_versatz", "k_nw")
+# Die Rauschparameter gehören ebenfalls nicht ins Nachtraining: Das Ziel dort ist der Fehler
+# der mittleren Vorhersage, er sagt nichts über die Streuung. Freigegeben liefen sie an die
+# Grenzen (AZ q_h 0,47 → 2,0; q_a 0,028 → 0,001) und verfälschten die Intervalle.
+NACHTRAINING_FEST = ("fuehler_versatz", "k_nw", "q_h", "q_a", "q_w")
 # Stufe N (Verluste aus den Nächten festhalten) ist ein Versuch und standardmäßig aus:
 # Der Nacht-Fit wählt je Raum eine eigene Struktur (SZ/AZ: LH ohne Wände). Sein tau_la
 # beschreibt dort die gesamte Nachtabkühlung und passt nicht in ein Modell mit Wänden, in dem
