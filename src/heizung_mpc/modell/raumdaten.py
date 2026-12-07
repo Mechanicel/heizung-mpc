@@ -148,10 +148,13 @@ def messungen(fuehler: pd.Series, fit_ok: pd.Series, mit_richtung: bool = False)
 
 
 def _minuten(kuerzel: str, eng) -> pd.DataFrame | None:
-    from ..db import engine, rohwerte
+    from ..db import datenstand, engine, rohwerte
 
-    df = rohwerte.lade_minuten(eng or engine(), kuerzel)
-    return df if len(df) else None
+    if (o := datenstand.ordner()) is not None:  # eingefrorener Datenstand (Messläufe)
+        df = datenstand.lade_minuten(o, kuerzel)
+    else:
+        df = rohwerte.lade_minuten(eng or engine(), kuerzel)
+    return df if df is not None and len(df) else None
 
 
 def nachbar_temperatur(kuerzel: str, index: pd.DatetimeIndex, eigene: pd.Series,
@@ -201,9 +204,11 @@ def lade_raumdaten(kuerzel: str, eng=None) -> RaumDaten:
 
 def _kalibrier_abschnitte(kuerzel: str, idx: pd.DatetimeIndex, eng) -> dict:
     """Abschnittsnummer und Leerweg je Minute aus den Kalibrierungen des Thermostats."""
-    from ..db import engine, rohwerte
+    from ..db import datenstand, engine, rohwerte
 
-    kal = rohwerte.kalibrierungen(eng or engine(), kuerzel)
+    o = datenstand.ordner()
+    kal = (datenstand.kalibrierungen(o, kuerzel) if o is not None
+           else rohwerte.kalibrierungen(eng or engine(), kuerzel))
     if len(kal) == 0:
         return {}
     pos = np.searchsorted(kal.index, idx, side="right") - 1

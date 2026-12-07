@@ -73,7 +73,7 @@ Alles wird im Labor gerechnet (`heizung-lab run …`), Berichte liegen dort unte
   - Schritt 1 (MAP): 2 statt 12 Größen an einer Grenze, deutlich höhere Likelihood, 15–17 von 20 Latin-Hypercube-Starts beim selben Optimum; im Walk-Forward aber kein Unterschied zu „Basis“. Die Zahl der Außenwände erklärt die Verluste nur grob. Heizkörperexponent 1,3: besser nach Likelihood in WZ und SZ, im Walk-Forward kein klarer Gewinn.
   - Schritt 2: Die Regel mit drei Bedingungen endet bei zu kleinen Modellen (schlechter als „Basis“); mit drei Testtagen ist die Walk-Forward-Bedingung je Baustein nicht tragfähig. Die klassische Auswahl nur mit dem Test ergibt die Struktur von „Basis“ plus Totbereich (WZ, AZ) und Nachbarkopplung (WZ, KU), im Walk-Forward gleichauf mit „Basis“. Wandverlust und konstante Zusatzwärme werden nie gewählt.
   - Schritt 3: Nachtraining auf 30/60 min schlägt die reine Ein-Schritt-Schätzung (mit Änderung etwa −0,05 K); 60/120 min bringt nichts zusätzlich.
-  - Schritt 4: In der Simulation macht das Experiment mit pseudozufälligen Sollwerten (18–21 °C) die Parameter kaum schärfer, weil der Normalbetrieb mit Nachtabsenkung die Räume schon stärker bewegt. Wirksamer wären ein Fühler am Steigrohr und ein Ventilstufen-Test.
+  - Schritt 4: In der Simulation macht das Experiment mit pseudozufälligen Sollwerten (18–21 °C) die Parameter kaum schärfer, weil der Normalbetrieb mit Nachtabsenkung die Räume schon stärker bewegt. Wirksamer wäre ein Ventilstufen-Test (Schreibbetrieb, nur nach Freigabe). Ein Rohrfühler kommt nicht (Entscheidung des Nutzers, 07.12.).
 
 ## 5. Oberfläche
 - Vorschlag: NiceGUI (läuft auf FastAPI, Live-Kurven möglich, dieselbe App kann später als Dienst laufen). Alternativen kurz abwägen und dem Nutzer vorschlagen.

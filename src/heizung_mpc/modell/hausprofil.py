@@ -29,14 +29,18 @@ RUHE_MIN = 60  # Ventil und Fenster so lange zu, bevor eine Minute zählt
 # ---------------------------------------------------------------- a) Profil-Likelihood
 
 
-def gitter(name: str, ml: float) -> list[float]:
-    """Rasterpunkte um den Schätzwert (Uhrzeiten in Stunden, Zeitkonstanten in Minuten)."""
+def gitter(name: str, ml: float, punkte: int | None = None) -> list[float]:
+    """Rasterpunkte um den Schätzwert (Uhrzeiten in Stunden, Zeitkonstanten in Minuten).
+    Mit `punkte`: so viele gleichabständige Punkte über dieselbe Spanne (Uhrzeiten linear,
+    Zeitkonstanten logarithmisch), dazu der Schätzwert."""
     if name in ("p_start", "p_ende"):
         lo, hi = (21.5, 24.5) if name == "p_start" else (2.0, 5.5)
-        pts = ml + np.array([-1.2, -0.7, -0.35, -0.15, 0.0, 0.15, 0.35, 0.7, 1.2])
+        pts = ml + (np.linspace(-1.2, 1.2, punkte) if punkte else
+                    np.array([-1.2, -0.7, -0.35, -0.15, 0.0, 0.15, 0.35, 0.7, 1.2]))
     else:
         lo, hi = 5.0, 300.0
-        pts = ml * np.array([0.2, 0.4, 0.65, 1.0, 1.6, 2.6, 4.5, 8.0])
+        pts = ml * (np.geomspace(0.2, 8.0, punkte) if punkte else
+                    np.array([0.2, 0.4, 0.65, 1.0, 1.6, 2.6, 4.5, 8.0]))
     pts = np.unique(np.round(np.clip(pts, lo, hi), 4))
     return sorted({float(x) for x in pts} | {float(ml)})
 
@@ -71,16 +75,18 @@ def _punkt(daten: dict[str, RaumDaten], fits: dict[str, FitErgebnis], gem: dict[
 
 def profil_gemeinsam(raeume: list[str], fits: dict[str, FitErgebnis], gem: dict[str, float],
                      namen: tuple[str, ...], zusatzpunkte: dict[str, dict[str, float]],
-                     tage: int | None = None, kerne: int = 4, ausgabe=print) -> dict:
+                     tage: int | None = None, kerne: int = 4, ausgabe=print,
+                     punkte: int | None = None) -> dict:
     """Profile der gemeinsamen Parameter `namen`; dazu einzelne Punkte, an denen mehrere
-    Werte zugleich festgehalten werden (`zusatzpunkte`, z. B. das bisherige Profil)."""
+    Werte zugleich festgehalten werden (`zusatzpunkte`, z. B. das bisherige Profil).
+    `punkte`: Zahl der Rasterpunkte je Parameter (Standard: festes Raster, siehe `gitter`)."""
     daten = {k: lade_raumdaten(k) for k in raeume}
     ll_ref, f_ref, g_ref = _punkt(daten, fits, gem, {}, tage, kerne)
     ausgabe(f"  Referenz Σ log L = {ll_ref:.2f}: "
             + ", ".join(f"{n} = {v:.4g}" for n, v in g_ref.items()))
     erg: dict = {"ll_ref": ll_ref, "gem_ref": g_ref, "parameter": {}, "punkte": {}}
     for name in namen:
-        pts = gitter(name, g_ref[name])
+        pts = gitter(name, g_ref[name], punkte)
         ml = g_ref[name]
         lls = {ml: ll_ref}
         gems = {ml: g_ref}

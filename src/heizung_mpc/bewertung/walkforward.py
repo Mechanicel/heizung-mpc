@@ -175,9 +175,10 @@ def ordner() -> Path:
 
 
 def walkforward(eng, raeume: list[str], rezepte: dict[str, Rezept], kerne: int | None = None,
-                ausgabe=print) -> pd.DataFrame:
-    """Alle Räume × Testtage für eine Variante rechnen und als Parquet ablegen."""
-    tage = testtage(eng)
+                ausgabe=print, tage: list[pd.Timestamp] | None = None) -> pd.DataFrame:
+    """Alle Räume × Testtage für eine Variante rechnen und als Parquet ablegen.
+    `tage`: Testtage (Standard: alle ab dem ersten Testtag, siehe `testtage`)."""
+    tage = testtage(eng) if tage is None else tage
     name = next(iter(rezepte.values())).name
     ausgabe(f"Walk-Forward „{name}“: {len(tage)} Testtage "
             f"({', '.join(f'{t:%d.%m.}' for t in tage)}), {len(raeume)} Räume")

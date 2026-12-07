@@ -217,6 +217,34 @@ def _anregung(args) -> int:
     return 0
 
 
+def _messen(args) -> int:
+    """Referenzläufe für Laufzeit und Regressionstest auf eingefrorenem Datenstand; nur Labor."""
+    from pathlib import Path
+
+    from . import messung
+    from .konfig import nur_dev
+
+    nur_dev("Die Messläufe")
+    if args.was == "vergleich":
+        if len(args.dateien) != 2:
+            print("Fehler: --dateien A B", file=sys.stderr)
+            return 2
+        bericht = messung.vergleich(Path(args.dateien[0]), Path(args.dateien[1]))
+        ziel = messung.ordner() / (f"vergleich_{Path(args.dateien[0]).stem}_gegen_"
+                                   f"{Path(args.dateien[1]).stem}.md")
+        ziel.write_text(bericht, encoding="utf-8")
+        print(bericht)
+        print(f"Bericht: {ziel}")
+        return 0
+    eng = _engine()
+    if args.was == "einfrieren":
+        messung.einfrieren(eng, args.datenstand, ausgabe=_ausgabe)
+        return 0
+    messung.lauf(eng, args.was, args.datenstand, kerne=args.kerne, punkte=args.punkte,
+                 ausgabe=_ausgabe)
+    return 0
+
+
 def _diagnose(args) -> int:
     from .bericht_identifizierbarkeit import schreibe_bericht
     from .konfig import nur_dev
@@ -417,6 +445,14 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--schritte", nargs="+", default=["rechnen"], choices=("rechnen", "bericht"))
     p.add_argument("--raum", nargs="+", default=raeume)
     p.add_argument("--kerne", type=int, default=4)
+    p = befehl("messen", _messen, "Referenzläufe (Laufzeit, Regressionstest) auf einem "
+               "eingefrorenen Datenstand; nur Labor")
+    p.add_argument("was", choices=("einfrieren", "nachtraining", "walkforward", "modellbau",
+                                   "profil", "vergleich"))
+    p.add_argument("--datenstand", default="ref", help="Name des eingefrorenen Datenstands")
+    p.add_argument("--kerne", type=int, default=None)
+    p.add_argument("--punkte", type=int, default=20, help="Rasterpunkte der Profil-Likelihood")
+    p.add_argument("--dateien", nargs="*", default=[], help="zwei Messungen für `vergleich`")
     p = befehl("diagnose", _diagnose, "Diagnose der aktiven Modelle: Residuen, Profil-"
                "Likelihood, Informationsgehalt (kein neues Modell)")
     p.add_argument("--raum", nargs="+", default=raeume)
