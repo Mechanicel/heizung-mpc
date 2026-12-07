@@ -23,6 +23,14 @@ REL_KERN = 1e-9  # Filter, log L, Vorhersagen
 # Parameter (flache Richtungen verschieben Parameter, ohne die Zielfunktion zu ändern).
 REL_FIT_PARAMETER, ABS_FIT_LL, REL_FIT_ZIEL = 1e-3, 1e-3, 1e-5
 REL_UNSICHERHEIT = 0.05  # σ und Korrelation aus der numerischen Hesse-Matrix
+# Nachtraining und Rezepte (alles außer den reinen ML-Schätzungen): Zwischen Windows und Linux
+# endet der Optimierer in flachen Richtungen an anderen Parametern (einzelne bis Faktor 2),
+# der Endpunkt ist aber gleich gut. Gemessen am 07.12.2026 auf demselben Commit: Kern 6e-15,
+# log L der ML-Stufe bis 0,01 verschieden, RMS der 30/60-min-Vorhersage bis 3e-4 relativ,
+# Kalibrierfaktoren bis 3 %. Hier zählt deshalb die Güte des Endpunkts (ll_ml, rms) und die
+# Kalibrierung; die Parameter prüft der exakte Vergleich auf einem Rechner
+# (scripts/kennwerte.py vergleiche).
+ABS_NACHTRAINING_LL, REL_NACHTRAINING_ZIEL, REL_NACHTRAINING_FAKTOREN = 0.05, 1e-3, 0.05
 FITS = ("ML ", "Mehrschritt ", "Kalibrierung ", "Rezept")
 
 
@@ -54,6 +62,15 @@ def _toleranz(schluessel: str) -> tuple[float, float] | None:
     name = schluessel.split("/")[1]
     if name == "auswertungen":  # hängt an den letzten Stellen; nur im exakten Vergleich
         return None
+    if not schluessel.startswith("ML "):
+        if name in ("werte", "werte_ml"):
+            return None
+        if name == "ll_ml":
+            return 0.0, ABS_NACHTRAINING_LL
+        if name == "rms":
+            return REL_NACHTRAINING_ZIEL, 0.0
+        if name == "faktoren":
+            return REL_NACHTRAINING_FAKTOREN, 0.0
     if name == "ll":
         return 0.0, ABS_FIT_LL
     if name == "rms":
@@ -92,7 +109,7 @@ def test_kern_wie_sollwerte(werte, soll) -> None:
 
 def test_schaetzungen_wie_sollwerte(werte, soll) -> None:
     ist = kw.verdichte({k: v for k, v in werte.items() if k.startswith(FITS)})
-    assert len(ist) >= 15
+    assert len([k for k in ist if _toleranz(k) is not None]) >= 18
     fehler = [f for k in ist if (f := _abweichung(k, ist[k], soll[k]))]
     assert not fehler, "\n".join(fehler[:20])
 

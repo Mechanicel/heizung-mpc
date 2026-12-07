@@ -32,8 +32,8 @@ import numpy as np
 import pandas as pd
 
 from heizung_mpc.modell import raummodell as rm
-from heizung_mpc.modell.mehrschritt import kalibriere, mehrschritt_fit
-from heizung_mpc.modell.raumdaten import RaumDaten, messungen
+from heizung_mpc.modell.mehrschritt import kalibriere, mehrschritt_fit, startpunkte
+from heizung_mpc.modell.raumdaten import VORLAUF, RaumDaten, messungen
 from heizung_mpc.modell.schaetzung import Modell, schaetze
 
 TAGE = 3
@@ -200,6 +200,20 @@ def _rezept_training():
     return Rezept, trainiere_rezept
 
 
+def _guete(d: RaumDaten, train, struktur: str, ml: dict[str, float],
+           endwerte: dict[str, float]) -> dict[str, float]:
+    """Wie gut ein trainiertes Rezept ist: log L der ML-Werte und RMS der 30/60-min-Vorhersage
+    der Endwerte im Training. Zwischen Rechnern endet der Optimierer in flachen Richtungen an
+    anderen Parametern; diese beiden Zahlen bleiben dabei gleich."""
+    dd = d.ausschnitt(train[0] - VORLAUF, train[1])
+    st = startpunkte(dd, *train, schritt=15, hmax=int(H_KURZ.max()))
+    ziel = np.column_stack([dd.fuehler[st + h] for h in H_KURZ])
+    s = rm.STRUKTUREN[struktur]
+    mu, _ = Modell(s, endwerte).vorhersage(dd, st, False, H_KURZ)
+    return {"ll_ml": float(Modell(s, ml).log_likelihood(dd, dd.maske(*train))),
+            "rms": float(np.sqrt(np.nansum((mu - ziel) ** 2) / np.isfinite(ziel).sum()))}
+
+
 def fits(d: RaumDaten) -> dict[str, np.ndarray]:
     """Kurze Schätzungen: Maximum-Likelihood (mit und ohne Unsicherheiten), Nachtraining auf
     die Mehrschritt-Vorhersage, Kalibrierung, Training eines Rezepts."""
@@ -242,6 +256,7 @@ def fits(d: RaumDaten) -> dict[str, np.ndarray]:
         endwerte, ml, c = trainiere_rezept(d, r, train)
         erg |= {f"{name}/werte": _vektor(endwerte), f"{name}/werte_ml": _vektor(ml),
                 f"{name}/faktoren": np.array([c[k] for k in sorted(c)])}
+        erg |= {f"{name}/{k}": v for k, v in _guete(d, train, "LH", ml, endwerte).items()}
 
     # Struktur und Einstellungen wie die aktiven Rezepte (config/aktive_modelle.toml):
     # Wände, Totzeit, Fühler-Versatz als Zusatz, im Nachtraining fest
@@ -250,6 +265,7 @@ def fits(d: RaumDaten) -> dict[str, np.ndarray]:
     endwerte, ml, c = trainiere_rezept(d, r, train)
     erg |= {"Rezept LHWT/werte": _vektor(endwerte), "Rezept LHWT/werte_ml": _vektor(ml),
             "Rezept LHWT/faktoren": np.array([c[k] for k in sorted(c)])}
+    erg |= {f"Rezept LHWT/{k}": v for k, v in _guete(d, train, "LHWT", ml, endwerte).items()}
     return erg
 
 
