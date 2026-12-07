@@ -58,9 +58,10 @@ class Modell:
         return d.y - d.richtung * dv
 
     def u(self, d: RaumDaten) -> np.ndarray:
+        u = rm.totbereich(d.u, self.werte.get("u0", 0.0))
         if "totzeit" in self.struktur.parameter:
-            return rm.verzoegert(d.u, self.werte["totzeit"])
-        return d.u
+            return rm.verzoegert(u, self.werte["totzeit"])
+        return u
 
     def lauf(self, d: RaumDaten, maske: np.ndarray, speichern: bool):
         """Kalman-Filter über `d`. Rückgabe: (Ergebnis von `rm.kalman_lauf`, a(t))."""

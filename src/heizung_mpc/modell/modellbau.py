@@ -156,7 +156,7 @@ NACHT_VERLUSTE = os.environ.get("HEIZUNG_NACHT_VERLUSTE", "0") == "1"
 # feste Verluste je Raum aus Stufe N (gesetzt in `_modellbau`, gelten für alle späteren Stufen)
 _VERLUSTE: dict[str, dict[str, float]] = {}
 
-STUFEN_REIHE = ("N", "A", "B", "B2", "B3", "C", "C2", "D", "C3", "C4", "E")
+STUFEN_REIHE = ("N", "A", "B", "B2", "V", "B3", "C", "C2", "D", "C3", "C4", "E")
 
 
 class Speicher:
@@ -381,6 +381,14 @@ def _modellbau(sp: Speicher, lauf, raeume: list[str], tage: int | None, kerne: i
     prot["B2"] = _pruefe_erweiterung(
         b2, gew, "fuehler_versatz", lambda k, t: f"  {k}: Versatz {t['wert']:.3f} K, "
                                                  f"p = {t['p']:.2g} → {_ja(t)}", ausgabe)
+
+    # V: Totbereich des Ventils
+    v_ = _einzelstufe(sp, "V", "Stufe V: Totbereich des Ventils (u0)",
+                      [(k, gew[k].struktur, gew[k].werte | {"u0": 0.1}, {}, tage, True,
+                        (*zusatz_von(gew[k]), "u0")) for k in raeume], raeume, kerne, ausgabe)
+    prot["V"] = _pruefe_erweiterung(
+        v_, gew, "u0", lambda k, t: f"  {k}: Totbereich {t['wert'] * 100:.0f} %, "
+                                    f"p = {t['p']:.2g} → {_ja(t)}", ausgabe)
 
     # B3: Austausch mit den Nachbarräumen (gemessene Temperatur der anderen Räume)
     b3 = _einzelstufe(sp, "B3", "Stufe B3: Austausch mit den Nachbarräumen",

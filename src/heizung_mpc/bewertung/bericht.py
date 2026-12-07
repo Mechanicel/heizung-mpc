@@ -52,6 +52,10 @@ def modellbau_abschnitt(prot: dict, alle: pd.DataFrame) -> list[str]:
                  else f"{v['wert']:.1f} min, p = {v['p']:.2g} → {_ja(v)}") + " |")
     for k, v in prot["B2"].items():
         z.append(f"| B2 Fühler-Versatz {k} | {v['wert']:.3f} K, p = {v['p']:.2g} → {_ja(v)} |")
+    for k, v in prot.get("V", {}).items():
+        if v.get("geprueft", True):
+            z.append(f"| V Ventil-Totbereich {k} | {v['wert'] * 100:.0f} %, "
+                     f"p = {v['p']:.2g} → {_ja(v)} |")
     for k, v in prot.get("B3", {}).items():
         z.append(f"| B3 Nachbarräume {k} | k_nb = {v['wert']:.4f}/min, p = {v['p']:.2g} → "
                  + ("übernommen" if v["angenommen"] else

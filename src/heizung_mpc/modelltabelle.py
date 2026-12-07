@@ -175,6 +175,11 @@ ZEILEN: tuple[Zeile, ...] = (
           "Wirksame Öffnung = Öffnung^γ. Unter 1: kleine Öffnungen wirken stärker, über 1 "
           "(hier nicht erlaubt): schwächer. Am Rand 1 = Modell will schwächer als linear.",
           erwartung_text="identische Thermostate sollten ähnliche γ haben"),
+    Zeile(G_VENTIL, "u0", "Totbereich des Ventils", "%",
+          "Unterhalb dieser Öffnung fließt kein Wasser (Leerweg des Ventilstifts). Wirksame "
+          "Öffnung = (Öffnung − Totbereich) / (1 − Totbereich). Nur gezeigt, wenn der LR-Test "
+          "ihn verlangt.", faktor=100, stellen=0,
+          erwartung_text="identische Thermostate: ähnlich in allen Räumen"),
     Zeile(G_FUEHLER, "fuehler_versatz", "Fühler-Versatz zur Stufengrenze", "K",
           "Lage der echten Temperatur zur Stufengrenze, wenn der Fühler eine neue Stufe "
           "meldet (steigend: darunter, fallend: darüber).", stellen=3),
@@ -333,7 +338,7 @@ def _passende_stufe(eng: Engine, raum: str, werte_ml: dict) -> dict | None:
     with eng.connect() as c:
         zeilen = c.execute(text(
             "SELECT stufe, werte, sigma, korrelation FROM modelle WHERE raum = :r AND "
-            "stufe IN ('C4','C3','D','C2','C','B3','B2','B') AND sigma IS NOT NULL "
+            "stufe IN ('C4','C3','D','C2','C','B3','V','B2','B') AND sigma IS NOT NULL "
             "ORDER BY id DESC LIMIT 60"), {"r": raum}).all()
     for stufe, werte, sigma, korr in zeilen:
         if sigma and all(abs(werte.get(k, np.nan) - v) <= 1e-9 * max(1.0, abs(v))

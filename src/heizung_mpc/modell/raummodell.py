@@ -78,6 +78,9 @@ PARAMETER: tuple[Param, ...] = (
     Param("a_c2", -0.6, 0.6, False, 0.0, "–", "Tagesgang Hausheizung cos(12 h)"),
     Param("a_s2", -0.6, 0.6, False, 0.0, "–", "Tagesgang Hausheizung sin(12 h)"),
     Param("totzeit", 0.0, 20.0, False, 3.0, "min", "Totzeit Ventilbefehl → Heizkörper"),
+    # Totbereich des Ventils: unterhalb von u0 fließt nichts (TRVZB: Leerweg des Stifts),
+    # wirksam = max(0, u − u0) / (1 − u0); 0 = kein Totbereich
+    Param("u0", 0.0, 0.4, False, 0.1, "–", "Totbereich des Ventils (Anteil der Öffnung)"),
     # Steigleitung je Raum: eigener Anlauf/Verzögerung bei gemeinsamer Pause (optional)
     Param("steig_verz", -90.0, 120.0, False, 0.0, "min", "Verzögerung Steigleitung ggü. Pause"),
     Param("tau_steig", 3.0, 300.0, True, 30.0, "min", "Anlauf/Abklingen Steigleitung"),
@@ -165,6 +168,7 @@ def startwerte() -> dict[str, float]:
     w["fuehler_versatz"] = 0.0  # neutral, solange nicht geschätzt
     w["k_nb"] = 0.0
     w["k_nw"] = 0.0
+    w["u0"] = 0.0
     return w
 
 
@@ -220,6 +224,13 @@ def anfangs_kovarianz(s: Struktur) -> np.ndarray:
 
 
 # ---------------------------------------------------------------- numba-Kern
+
+
+def totbereich(u: np.ndarray, u0: float) -> np.ndarray:
+    """Wirksame Öffnung mit Totbereich: max(0, u − u0) / (1 − u0); u0 = 0 lässt u unverändert."""
+    if u0 <= 0:
+        return u
+    return np.clip(u - u0, 0.0, None) / (1.0 - u0)
 
 
 def verzoegert(u: np.ndarray, totzeit: float) -> np.ndarray:
