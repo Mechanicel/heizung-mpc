@@ -42,7 +42,7 @@ from .modell import diagnose as dg
 from .modell import map_schaetzung as ms
 from .modell import prior
 from .modell import raummodell as rm
-from .modell.modellbau import _parallel
+from .modell.parallel import verteile
 from .modell.raumdaten import TRAIN, lade_raumdaten
 from .modell.schaetzung import SIGNIFIKANZ, Modell, schaetze
 
@@ -188,7 +188,7 @@ def _urteil(alt: pd.DataFrame, neu: pd.DataFrame) -> dict:
 
 
 def _w_wahl(k: str, profil: dict, skala: float | None, tage: list[str], mit_wf: bool = True,
-            mit_residuen: bool = True, verluste: dict | None = None) -> dict:
+            mit_residuen: bool = True) -> dict:
     """Strukturauswahl eines Raums (ein Prozess je Raum). Ohne `mit_wf` entfällt die
     Walk-Forward-Bedingung, ohne `mit_residuen` auch die Residuen-Bedingung (beides nur
     zum Vergleich; dann entscheidet allein der Test, wie bei Bacher & Madsen)."""
@@ -244,14 +244,13 @@ def _w_wahl(k: str, profil: dict, skala: float | None, tage: list[str], mit_wf: 
 # ---------------------------------------------------------------- gemeinsame Stufen
 
 
-def _w_gemeinsam_wf(k: str, rezepte: dict[str, dict], tage: list[str],
-                    verluste: dict | None = None) -> dict:
+def _w_gemeinsam_wf(k: str, rezepte: dict[str, dict], tage: list[str]) -> dict:
     """Walk-Forward eines Raums für mehrere Rezepte (für die gemeinsamen Bausteine)."""
     d = lade_raumdaten(k)
     return {"k": k, "wide": {n: _walk(d, Rezept(**r), tage) for n, r in rezepte.items()}}
 
 
-def _acf2(k: str, struktur: str, werte: dict, verluste: dict | None = None) -> dict:
+def _acf2(k: str, struktur: str, werte: dict) -> dict:
     d = lade_raumdaten(k)
     return {"k": k, "acf2": residuen_abstand(d, Modell(rm.STRUKTUREN[struktur], werte), TRAIN)}
 
@@ -287,9 +286,9 @@ def gemeinsame_stufen(raeume: list[str], wahl: dict[str, dict], fits: dict[str, 
     erg: dict = {"steig_raeume": steig}
 
     def walk(rezepte: dict[str, dict[str, Rezept]]) -> dict[str, dict[str, pd.DataFrame]]:
-        res = _parallel(_w_gemeinsam_wf,
-                        [(k, {n: asdict(r[k]) for n, r in rezepte.items()}, tage)
-                         for k in raeume], kerne, lambda s: None)
+        res = verteile(_w_gemeinsam_wf,
+                       [(k, {n: asdict(r[k]) for n, r in rezepte.items()}, tage)
+                        for k in raeume], kerne, lambda s: None)
         return {n: {r["k"]: r["wide"][n] for r in res} for n in rezepte}
 
     def rezepte_von(m: dict, zusatz_fest=None, grenzen=None) -> dict[str, Rezept]:
@@ -301,8 +300,8 @@ def gemeinsame_stufen(raeume: list[str], wahl: dict[str, dict], fits: dict[str, 
         return aus
 
     def acf2(m: dict) -> float:
-        res = _parallel(_acf2, [(k, struktur_name(wahl[k]), m["fits"][k]["werte"])
-                                for k in raeume], kerne, lambda s: None)
+        res = verteile(_acf2, [(k, struktur_name(wahl[k]), m["fits"][k]["werte"])
+                               for k in raeume], kerne, lambda s: None)
         return float(sum(r["acf2"] for r in res))
 
     # 1) Steigleitung: je Raum (Ausgang) gegen einen gemeinsamen Wert
@@ -396,8 +395,8 @@ def waehle_vergleich(eng, art: str, kerne: int = 4, ausgabe=print,
     datei, mit_residuen, _name = VERGLEICHE[art]
     profil, skala = karte["gem_profil"], karte[V_MAP]["skala"]
     raeume = raeume or list(RAEUME)
-    res = {r["k"]: r for r in _parallel(_w_wahl, [(k, profil, skala, [], False, mit_residuen)
-                                                  for k in raeume], kerne, ausgabe)}
+    res = {r["k"]: r for r in verteile(_w_wahl, [(k, profil, skala, [], False, mit_residuen)
+                                                 for k in raeume], kerne, ausgabe)}
     erg = {"tage": [], "profil": profil, "skala": skala,
            "raeume": {k: {"modell": res[k]["modell"], "fit": res[k]["fit"],
                           "runden": res[k]["runden"]} for k in raeume}}
@@ -444,8 +443,8 @@ def waehle(eng, kerne: int = 4, ausgabe=print, raeume: list[str] | None = None) 
     tage = [t.isoformat() for t in wf.testtage(eng)]
     ausgabe(f"Strukturauswahl je Raum ({', '.join(raeume)}), Testtage: "
             + ", ".join(t[:10] for t in tage))
-    res = {r["k"]: r for r in _parallel(_w_wahl, [(k, profil, skala, tage) for k in raeume],
-                                        kerne, ausgabe)}
+    res = {r["k"]: r for r in verteile(_w_wahl, [(k, profil, skala, tage) for k in raeume],
+                                       kerne, ausgabe)}
     erg = {"profil": profil, "skala": skala, "tage": tage,
            "raeume": {k: {"modell": res[k]["modell"], "fit": res[k]["fit"],
                           "runden": res[k]["runden"]} for k in raeume}}

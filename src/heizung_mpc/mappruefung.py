@@ -27,7 +27,8 @@ from .entitaeten import RAEUME, RAUMNAMEN
 from .modell import map_schaetzung as ms
 from .modell import prior
 from .modell import raummodell as rm
-from .modell.modellbau import _parallel, _w_schaetze
+from .modell.modellbau import _w_schaetze
+from .modell.parallel import verteile
 from .modell.raumdaten import SIGMA_MELDUNG, SIGMA_STUFE, TRAIN, lade_raumdaten
 from .modell.schaetzung import FitErgebnis
 
@@ -60,7 +61,7 @@ def profil_werte(eng, profil: str) -> dict[str, float]:
     return {n: 0.0 for n in rm.TAGESGANG} | gem
 
 
-def _messungen(k: str, verluste: dict | None = None) -> dict:
+def _messungen(k: str) -> dict:
     """Wie viele Messungen sind Meldungen, wie viele „noch in der Stufe“ (Shi et al. 2015)?"""
     d = lade_raumdaten(k)
     m = d.maske(*TRAIN) & np.isfinite(d.y)
@@ -81,8 +82,8 @@ def schaetze_alles(eng, profil: str = "neu", kerne: int = 4, ausgabe=print) -> d
     zusatz = {k: tuple(rezepte[k].zusatz) for k in raeume}
     start = {k: dict(rezepte[k].start) | gem_profil for k in raeume}
     ausgabe("Maximum-Likelihood mit den bisherigen Grenzen (Vergleich) …")
-    res = _parallel(_w_schaetze, [(k, strukturen[k], start[k], gem_profil, None, True, zusatz[k])
-                                  for k in raeume], kerne, lambda s: None)
+    res = verteile(_w_schaetze, [(k, strukturen[k], start[k], gem_profil, None, True, zusatz[k])
+                                 for k in raeume], kerne, lambda s: None)
     ml = {r["k"]: r["fit"] for r in res}
     ausgabe("  Σ log L = " + f"{sum(f['ll'] for f in ml.values()):.1f}; am Rand: "
             + "; ".join(f"{k}: {', '.join(f['am_rand']) or '–'}" for k, f in ml.items()))
@@ -96,8 +97,8 @@ def schaetze_alles(eng, profil: str = "neu", kerne: int = 4, ausgabe=print) -> d
                                 dict.fromkeys(raeume, fest), TRAIN, kerne, ausgabe)
         ausgabe(f"  Σ log L = {sum(f['ll'] for f in erg[name]['fits'].values()):.1f}, "
                 f"Σ log Prior = {sum(erg[name]['log_prior'].values()):.1f}")
-    erg["messungen"] = {r["k"]: r for r in _parallel(_messungen, [(k,) for k in raeume], kerne,
-                                                     lambda s: None)}
+    erg["messungen"] = {r["k"]: r for r in verteile(_messungen, [(k,) for k in raeume], kerne,
+                                                    lambda s: None)}
     (ordner() / "map.json").write_text(json.dumps(erg), encoding="utf-8")
     return erg
 

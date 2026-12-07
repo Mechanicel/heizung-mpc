@@ -25,8 +25,7 @@ from scipy.stats import qmc
 from ..entitaeten import OHNE_STEIGLEITUNG
 from . import prior
 from . import raummodell as rm
-from .modellbau import _parallel
-from .parallel import abbilden
+from .parallel import abbilden, verteile
 from .raumdaten import VORLAUF, Zeitraum, lade_raumdaten
 from .schaetzung import FTOL, FitErgebnis, Modell, Parametrisierung, schaetze
 
@@ -53,7 +52,7 @@ def _zeitraum(train_iso: tuple[str, str]) -> Zeitraum:
 
 def _w_map(k: str, struktur: str, start: dict, fest: dict, train_iso: tuple[str, str],
            zusatz: tuple, skala: float | None, hesse: bool, powell: bool,
-           grenzen: dict | None = None, verluste: dict | None = None) -> dict:
+           grenzen: dict | None = None) -> dict:
     """Ein Raum: MAP-Fit mit weiten Grenzen und den Priors des Raums."""
     rm.setze_weite_grenzen(True)
     rm.GRENZEN_WEIT.update({n: (float(v[0]), float(v[1])) for n, v in (grenzen or {}).items()})
@@ -134,7 +133,7 @@ def map_alle(raeume: list[str], strukturen: dict[str, str], start: dict[str, dic
             auftraege = [(k, strukturen[k], werte[k] | gem_fuer(k, gem, gemeinsam),
                           fest[k] | gem_fuer(k, gem, gemeinsam), train_iso, zusatz[k], skala,
                           False, False, grenzen) for k in raeume]
-            res = {r["k"]: r for r in _parallel(_w_map, auftraege, kerne, lambda s: None)}
+            res = {r["k"]: r for r in verteile(_w_map, auftraege, kerne, lambda s: None)}
             werte = {k: res[k]["fit"]["werte"] for k in raeume}
             ziel = (sum(res[k]["fit"]["ll"] + res[k]["log_prior"] for k in raeume)
                     - prior.strafe_gemeinsam(gem))
@@ -151,7 +150,7 @@ def map_alle(raeume: list[str], strukturen: dict[str, str], start: dict[str, dic
         _ziel, werte, gem, skala = bestes
         auftraege = [(k, strukturen[k], werte[k], fest[k] | gem_fuer(k, gem, gemeinsam),
                       train_iso, zusatz[k], skala, True, False, grenzen) for k in raeume]
-        res = {r["k"]: r for r in _parallel(_w_map, auftraege, kerne, lambda s: None)}
+        res = {r["k"]: r for r in verteile(_w_map, auftraege, kerne, lambda s: None)}
         return {"fits": {k: res[k]["fit"] for k in raeume}, "gemeinsam": gem, "skala": skala,
                 "gemeinsam_raeume": gemeinsam,
                 "log_prior": {k: res[k]["log_prior"] for k in raeume},
@@ -199,7 +198,7 @@ def lhs_starts(raeume: list[str], strukturen: dict[str, str], basis: dict[str, d
         for pkt in lhs_punkte(strukturen[k], zusatz[k], fest[k], k, n, seed=100 + i):
             auftraege.append((k, strukturen[k], basis[k] | pkt, fest[k], train_iso, zusatz[k],
                               skala, False, True))
-    res = _parallel(_w_map, auftraege, kerne, lambda s: None)
+    res = verteile(_w_map, auftraege, kerne, lambda s: None)
     erg: dict[str, list] = {k: [] for k in raeume}
     for r in res:
         erg[r["k"]].append({"ll": r["fit"]["ll"], "log_prior": r["log_prior"],

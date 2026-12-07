@@ -19,7 +19,8 @@ import numpy as np
 import pandas as pd
 
 from . import parallel
-from .modellbau import _fit_gemeinsam, _parallel, _w_schaetze, zusatz_von
+from .modellbau import _fit_gemeinsam, _w_schaetze, zusatz_von
+from .parallel import verteile
 from .raumdaten import RaumDaten, lade_raumdaten, training
 from .schaetzung import FitErgebnis
 
@@ -63,7 +64,7 @@ def _punkt(daten: dict[str, RaumDaten], fits: dict[str, FitErgebnis], gem: dict[
             g = _fit_gemeinsam(daten, fits, g, frei, train) | fest
         auftraege = [(k, fits[k].struktur, fits[k].werte | g, g, tage, False, zusatz[k])
                      for k in raeume]
-        res = _parallel(_w_schaetze, auftraege, kerne, lambda s: None)
+        res = verteile(_w_schaetze, auftraege, kerne, lambda s: None)
         fits = {r["k"]: FitErgebnis.aus_dict(r["fit"]) for r in res}
         ll = float(sum(f.ll for f in fits.values()))
         if bestes is None or ll > bestes[0]:

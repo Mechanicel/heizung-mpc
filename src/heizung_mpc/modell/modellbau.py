@@ -37,7 +37,6 @@ from ..entitaeten import OHNE_STEIGLEITUNG
 from . import nacht, parallel
 from . import raummodell as rm
 from .mehrschritt import kalibriere, mehrschritt_fit
-from .parallel import setze_threads
 from .raumdaten import VORLAUF, RaumDaten, lade_raumdaten, training
 from .schaetzung import (
     FTOL,
@@ -70,7 +69,7 @@ def kalibrier_text(k: str, c: dict) -> str:
 # ---------------------------------------------------------------- Arbeiter (je Prozess)
 
 
-def _w_nacht(k: str, tage: int | None, verluste: dict | None = None) -> dict:
+def _w_nacht(k: str, tage: int | None) -> dict:
     """Stufe N: Verluste aus den Nächten, dazu die faire Abkühlprüfung des gewählten Modells."""
     prot: list[str] = []
     d = lade_raumdaten(k)
@@ -115,23 +114,13 @@ def _w_mehrschritt(k: str, struktur: str, werte: dict, fest: tuple, tage: int | 
     return {"k": k, "werte": w, "c": c, "info": info, "protokoll": prot}
 
 
-def _parallel(fn, auftraege: list[tuple], kerne: int, ausgabe) -> list[dict]:
-    """Aufträge in `kerne` Prozessen; in jedem Prozess teilen sich die übrigen Kerne die
-    unabhängigen Filterläufe (Ableitungen, Hesse-Matrix) per Threads."""
-    n = min(kerne, len(auftraege), int(os.environ.get("HEIZUNG_MAX_PROZESSE", "0")) or 10**6)
-    if _VERLUSTE:  # Verluste aus den Nächten (Stufe N) gelten für alle folgenden Stufen
+def _verteile(fn, auftraege: list[tuple], kerne: int, ausgabe) -> list[dict]:
+    """`parallel.verteile` für die Arbeiter dieses Moduls (`_w_vorwaerts`, `_w_schaetze`,
+    `_w_mehrschritt`): Die Verluste aus den Nächten (Stufe N) gelten für alle folgenden
+    Stufen und gehen als `verluste` an den Arbeiter."""
+    if _VERLUSTE:
         fn = partial(fn, verluste=_VERLUSTE)
-    if n <= 1:
-        setze_threads(parallel.kerne())  # ein Prozess: alle Kerne für die Threads
-        erg = [fn(*a) for a in auftraege]
-    else:
-        threads = int(os.environ.get("HEIZUNG_THREADS", "0")) or max(1, parallel.kerne() // n)
-        with parallel.prozesse(n, threads) as pool:
-            erg = list(pool.map(fn, *zip(*auftraege, strict=True)))
-    for r in erg:
-        for z in r.get("protokoll", []):
-            ausgabe(z)
-    return erg
+    return parallel.verteile(fn, auftraege, kerne, ausgabe)
 
 
 # ---------------------------------------------------------------- Zwischenspeicher
@@ -249,7 +238,7 @@ def gemeinsam_schaetzen(raeume: list[str], fits: dict[str, FitErgebnis],
         gem = _fit_gemeinsam(daten, fits, gem, namen, train)
         auftraege = [(k, fits[k].struktur, fits[k].werte | gem, gem, tage, False, zusatz[k])
                      for k in raeume]
-        res = _parallel(_w_schaetze, auftraege, kerne, lambda s: None)
+        res = _verteile(_w_schaetze, auftraege, kerne, lambda s: None)
         fits = {r["k"]: FitErgebnis.aus_dict(r["fit"]) for r in res}
         ll = sum(f.ll for f in fits.values())
         ausgabe(f"  Runde {runde}: Σ log L = {ll:.1f} ({time.perf_counter() - t0:.0f} s); "
@@ -262,7 +251,7 @@ def gemeinsam_schaetzen(raeume: list[str], fits: dict[str, FitErgebnis],
     _, fits, gem = bestes  # beste Runde behalten
     auftraege = [(k, fits[k].struktur, fits[k].werte, gem, tage, True, zusatz[k])
                  for k in raeume]
-    res = _parallel(_w_schaetze, auftraege, kerne, lambda s: None)
+    res = _verteile(_w_schaetze, auftraege, kerne, lambda s: None)
     fits = {r["k"]: FitErgebnis.aus_dict(r["fit"]) for r in res}
     return fits, gem
 
@@ -275,7 +264,7 @@ def _einzelstufe(sp: Speicher, stufe: str, titel: str, auftraege: list[tuple],
     """Ein Fit je Raum (Auftrag für `_w_schaetze`); Räume ohne Auftrag bekommen fit=None."""
 
     def rechne() -> dict[str, dict]:
-        erg = {r["k"]: r for r in _parallel(_w_schaetze, auftraege, kerne, ausgabe)}
+        erg = {r["k"]: r for r in _verteile(_w_schaetze, auftraege, kerne, ausgabe)}
         return {k: erg.get(k, {"k": k, "fit": None}) for k in raeume}
 
     return sp.lade_oder_rechne(stufe, raeume, titel, ausgabe, rechne)
@@ -353,8 +342,8 @@ def _modellbau(sp: Speicher, lauf, raeume: list[str], tage: int | None, kerne: i
     if NACHT_VERLUSTE:
         n_ = sp.lade_oder_rechne(
             "N", raeume, "Stufe N: Verluste aus den Nächten (00:30 bis Pausenende)", ausgabe,
-            lambda: {r["k"]: r for r in _parallel(_w_nacht, [(k, tage) for k in raeume],
-                                                  kerne, ausgabe)})
+            lambda: {r["k"]: r for r in parallel.verteile(
+                _w_nacht, [(k, tage) for k in raeume], kerne, ausgabe)})
         _VERLUSTE.update({k: n_[k]["verluste"] for k in raeume})
         prot["N"] = {k: {"tests": n_[k]["tests"], "gewaehlt": n_[k]["gewaehlt"],
                          "verluste": n_[k]["verluste"], "n_naechte": n_[k]["n_naechte"],
@@ -367,7 +356,7 @@ def _modellbau(sp: Speicher, lauf, raeume: list[str], tage: int | None, kerne: i
     # A: Vorwärtsauswahl
     a = sp.lade_oder_rechne(
         "A", raeume, "Stufe A: Vorwärtsauswahl je Raum", ausgabe,
-        lambda: {r["k"]: r for r in _parallel(_w_vorwaerts, [(k, tage) for k in raeume],
+        lambda: {r["k"]: r for r in _verteile(_w_vorwaerts, [(k, tage) for k in raeume],
                                               kerne, ausgabe)})
     prot["A"] = {k: {"tests": a[k]["tests"], "gewaehlt": a[k]["gewaehlt"]} for k in raeume}
     basis = {k: next(FitErgebnis.aus_dict(e) for e in a[k]["ergebnisse"]
@@ -482,7 +471,7 @@ def _modellbau(sp: Speicher, lauf, raeume: list[str], tage: int | None, kerne: i
     zusatz = {k: zusatz_von(fits_ml[k], gem_namen) for k in raeume}
     e = sp.lade_oder_rechne(
         "E", raeume, "Stufe E: Endabstimmung auf die 30/60-min-Vorhersage, Kalibrierung",
-        ausgabe, lambda: {r["k"]: r for r in _parallel(
+        ausgabe, lambda: {r["k"]: r for r in _verteile(
             _w_mehrschritt, [(k, fits_ml[k].struktur, fits_ml[k].werte | gem,
                               gem_namen + NACHTRAINING_FEST, tage, zusatz[k])
                              for k in raeume], kerne, ausgabe)})

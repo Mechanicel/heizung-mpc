@@ -27,7 +27,7 @@ from ..konfig import KONFIG_ORDNER, TZ
 from ..modell import blueprint as bp
 from ..modell import raummodell as rm
 from ..modell.mehrschritt import faktoren
-from ..modell.modellbau import _parallel
+from ..modell.parallel import verteile
 from ..modell.raumdaten import VAR_STUFE, RaumDaten, lade_raumdaten
 from ..modell.schaetzung import Modell
 from .walkforward import BEGINN, Rezept, trainiere_rezept
@@ -134,8 +134,7 @@ def werte_fall(d: RaumDaten, m: Modell, c: dict, zeit: pd.Timestamp) -> dict | N
     }
 
 
-def _w_fall(k: str, zeit_iso: str, rezepte: dict[str, dict], verluste: dict | None = None
-            ) -> dict:
+def _w_fall(k: str, zeit_iso: str, rezepte: dict[str, dict]) -> dict:
     d = lade_raumdaten(k)
     zeit = pd.Timestamp(zeit_iso)
     d_train = ohne_tag(d, zeit)
@@ -157,7 +156,7 @@ def rechne(rezepte: dict[str, dict[str, Rezept]], kerne: int = 4, ausgabe=print)
         return []
     auftraege = [(k, z.isoformat(), {n: asdict(r[k]) for n, r in rezepte.items() if k in r})
                  for k, z in faelle]
-    return _parallel(_w_fall, auftraege, kerne, ausgabe)
+    return verteile(_w_fall, auftraege, kerne, ausgabe)
 
 
 def bericht(erg: list[dict], ordner: Path, stand: str) -> Path:

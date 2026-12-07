@@ -30,7 +30,7 @@ from .db import modelle as dbm
 from .entitaeten import RAEUME, RAUMNAMEN
 from .modell import hausprofil as hp
 from .modell import raummodell as rm
-from .modell.modellbau import _parallel
+from .modell.parallel import verteile
 from .modell.raumdaten import TRAIN, lade_raumdaten
 from .modell.schaetzung import FitErgebnis, Modell
 
@@ -104,7 +104,7 @@ def varianten(eng) -> dict[str, dict[str, Rezept]]:
 FENSTER = {"morgen": (1.0, 5.0), "abend": (21.5, 4.5)}  # Beginn (h), Dauer (h)
 
 
-def _w_gegenprobe(k: str, rezepte: dict[str, dict], verluste: dict | None = None) -> dict:
+def _w_gegenprobe(k: str, rezepte: dict[str, dict]) -> dict:
     d = lade_raumdaten(k)
     mo, ab, rate = hp.morgen_ereignisse(d), hp.abend_ereignisse(d), hp.stufenrate(d)
     erg = {"k": k, "morgen": mo.to_dict("records"), "abend": ab.to_dict("records"),
@@ -126,7 +126,7 @@ def _w_gegenprobe(k: str, rezepte: dict[str, dict], verluste: dict | None = None
 def gegenprobe(eng, kerne: int = 4, ausgabe=print) -> dict:
     v = varianten(eng)
     auftraege = [(k, {n: asdict(v[n][k]) for n in (V_BASIS, V_PROFIL)}) for k in RAEUME]
-    erg = {r["k"]: r for r in _parallel(_w_gegenprobe, auftraege, kerne, ausgabe)}
+    erg = {r["k"]: r for r in verteile(_w_gegenprobe, auftraege, kerne, ausgabe)}
     (ordner() / "gegenprobe.json").write_text(json.dumps(erg), encoding="utf-8")
     ausgabe("Gegenprobe gerechnet: " + ", ".join(f"{k} {len(e['morgen'])} Morgen"
                                                  for k, e in erg.items()))

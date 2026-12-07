@@ -30,7 +30,7 @@ from .entitaeten import RAEUME, RAUMNAMEN
 from .modell import profil as pf
 from .modell import raummodell as rm
 from .modell.diagnose import modell_aus_final
-from .modell.modellbau import _parallel
+from .modell.parallel import verteile
 from .modell.raumdaten import RaumDaten, lade_raumdaten, messungen
 from .modell.schaetzung import Modell
 
@@ -113,7 +113,7 @@ def simuliere(d: RaumDaten, m: Modell, soll: np.ndarray, seed: int) -> RaumDaten
                      np.ones(n, bool), fuehler, df, rtg, d.t_nb)
 
 
-def _w_raum(k: str, verluste: dict | None = None) -> dict:
+def _w_raum(k: str) -> dict:
     prot: list[str] = []
     eng = db.engine()
     fin = dbm.lade_final(eng, k)
@@ -145,7 +145,7 @@ def _w_raum(k: str, verluste: dict | None = None) -> dict:
 
 
 def rechne(kerne: int = 4, ausgabe=print, raeume: list[str] | None = None) -> dict:
-    res = _parallel(_w_raum, [(k,) for k in (raeume or list(RAEUME))], kerne, ausgabe)
+    res = verteile(_w_raum, [(k,) for k in (raeume or list(RAEUME))], kerne, ausgabe)
     erg = {r["k"]: {n: v for n, v in r.items() if n != "protokoll"} for r in res}
     (ordner() / "anregung.json").write_text(json.dumps(erg), encoding="utf-8")
     return erg

@@ -106,6 +106,28 @@ def prozesse(n: int, threads: int) -> Iterator[ProcessPoolExecutor]:
         raise
 
 
+def verteile(fn: Callable[..., dict], auftraege: list[tuple], anzahl: int,
+             ausgabe: Callable[[str], None]) -> list[dict]:
+    """Aufträge in `anzahl` Prozessen rechnen (Ergebnisse in der Reihenfolge der Aufträge).
+
+    In jedem Prozess teilen sich die übrigen Kerne die unabhängigen Filterläufe (Ableitungen,
+    Hesse-Matrix) per Threads. Jeder Auftrag ist ein Tupel der Argumente für `fn`; `fn` muss
+    auf Modulebene stehen (wird an die Prozesse übergeben) und ein dict liefern. Zeilen unter
+    dem Schlüssel "protokoll" gehen danach in der Reihenfolge der Aufträge an `ausgabe`."""
+    n = min(anzahl, len(auftraege), int(os.environ.get("HEIZUNG_MAX_PROZESSE", "0")) or 10**6)
+    if n <= 1:
+        setze_threads(kerne())  # ein Prozess: alle Kerne für die Threads
+        erg = [fn(*a) for a in auftraege]
+    else:
+        threads = int(os.environ.get("HEIZUNG_THREADS", "0")) or max(1, kerne() // n)
+        with prozesse(n, threads) as pool:
+            erg = list(pool.map(fn, *zip(*auftraege, strict=True)))
+    for r in erg:
+        for z in r.get("protokoll", []):
+            ausgabe(z)
+    return erg
+
+
 def abbilden(f: Callable, punkte: Iterable, threads: int | None = None) -> list:
     """`f` auf alle Punkte anwenden (Reihenfolge der Ergebnisse bleibt erhalten)."""
     punkte = list(punkte)

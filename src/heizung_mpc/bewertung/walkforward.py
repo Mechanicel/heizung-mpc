@@ -25,7 +25,7 @@ from ..db import modelle as dbm
 from ..konfig import TZ
 from ..modell import raummodell as rm
 from ..modell.mehrschritt import kalibriere, mehrschritt_fit
-from ..modell.modellbau import _parallel
+from ..modell.parallel import verteile
 from ..modell.raumdaten import lade_raumdaten
 from ..modell.schaetzung import Modell, schaetze
 from . import vorhersagetest as vt
@@ -143,7 +143,7 @@ def _trainiere_map(d, r: Rezept, train: tuple[pd.Timestamp, pd.Timestamp]
         rm.setze_weite_grenzen(vorher)
 
 
-def _w_tag(k: str, rezept: dict, tag_iso: str, verluste: dict | None = None) -> dict:
+def _w_tag(k: str, rezept: dict, tag_iso: str) -> dict:
     """Ein Raum, ein Testtag: trainieren bis zum Vortag, bewerten am Testtag."""
     r = Rezept(**rezept)
     tag = pd.Timestamp(tag_iso)
@@ -183,7 +183,7 @@ def walkforward(eng, raeume: list[str], rezepte: dict[str, Rezept], kerne: int |
     ausgabe(f"Walk-Forward „{name}“: {len(tage)} Testtage "
             f"({', '.join(f'{t:%d.%m.}' for t in tage)}), {len(raeume)} Räume")
     auftraege = [(k, asdict(rezepte[k]), t.isoformat()) for t in tage for k in raeume]
-    erg = _parallel(_w_tag, auftraege, kerne or 8, ausgabe)
+    erg = verteile(_w_tag, auftraege, kerne or 8, ausgabe)
     alle = pd.concat([e["wide"] for e in erg if len(e["wide"])], ignore_index=True)
     ziel = ordner()
     ziel.mkdir(parents=True, exist_ok=True)

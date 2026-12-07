@@ -10,7 +10,7 @@ from .. import db
 from ..db import modelle as dbm
 from . import diagnose as dg
 from . import profil
-from .modellbau import _parallel
+from .parallel import verteile
 from .raumdaten import TRAIN, Zeitraum, lade_raumdaten
 
 
@@ -61,10 +61,10 @@ def diagnostiziere(eng, raeume: list[str], mit_profil: bool = True, kerne: int |
                    ausgabe=print) -> None:
     with db.lauf(eng, "diagnose", {"raeume": raeume, "profil": mit_profil}) as lauf:
         ausgabe("Residuen und Informationsgehalt …")
-        for r in _parallel(_w_residuen, [(k,) for k in raeume], kerne or len(raeume), ausgabe):
+        for r in verteile(_w_residuen, [(k,) for k in raeume], kerne or len(raeume), ausgabe):
             dbm.speichere_stufe(lauf.conn, lauf.id, r["k"], "diagnose", r, TRAIN)
         if mit_profil:
             ausgabe("Profil-Likelihood (je Raum ein Prozess, dauert) …")
-            for r in _parallel(_w_profil, [(k,) for k in raeume], kerne or len(raeume), ausgabe):
+            for r in verteile(_w_profil, [(k,) for k in raeume], kerne or len(raeume), ausgabe):
                 dbm.speichere_stufe(lauf.conn, lauf.id, r["k"], "profil", r, TRAIN)
         lauf.melde(f"{len(raeume)} Räume diagnostiziert")
