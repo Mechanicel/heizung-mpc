@@ -155,7 +155,8 @@ def map_alle(raeume: list[str], strukturen: dict[str, str], start: dict[str, dic
             ziel = (sum(res[k]["fit"]["ll"] + res[k]["log_prior"] for k in raeume)
                     - prior.strafe_gemeinsam(gem) - prior.strafe_tau_gemeinsam(tau_gem))
             ausgabe(f"  Runde {runde}: Σ(log L + log Prior) = {ziel:.1f}; "
-                    + ", ".join(f"{n} = {v * 60:.3f} K/h" for n, v in gem.items())
+                    + ", ".join(f"{n} = {v * 60:.3f} K/h" if n in prior.SD_UM_NULL
+                                else f"{n} = {v:.3g}" for n, v in gem.items())
                     + (f", Verlust-Maßstab {skala * 60:.4f} /h je Außenwand" if skala else "")
                     + (f", Heizkörper-Maßstab {skala_hk:.3g}" if skala_hk else "")
                     + (f", gemeinsame Abkühlzeit {tau_gem:.1f} min" if tau_gem else ""))

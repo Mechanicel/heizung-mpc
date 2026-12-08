@@ -65,10 +65,15 @@ _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus de
 
 
 def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
-    """Kombination auf „E1“: alle genannten Teile zusammen."""
+    """Kombination auf „E1“: alle genannten Teile zusammen. Mit der gemeinsamen
+    Zeitkonstante der Fühler („H0bg“) baut sie auf derselben Kombination mit einer
+    Zeitkonstante je Raum auf: Die Schätzung wechselt zwischen gemeinsamen Werten und Räumen
+    ab und bliebe sonst bei „kein träger Fühler“ hängen."""
     t = [_TEILE[n] for n in teile]
+    basis = ("+".join(("E1", *("H0b" if n == "H0bg" else n for n in teile)))
+             if "H0bg" in teile else "E1")
     return hp.Baustein(
-        "E1", "E1 + " + ", ".join(_TEXT[n] for n in teile),
+        basis, "E1 + " + ", ".join(_TEXT[n] for n in teile),
         zusatz=tuple(dict.fromkeys(z for x in t for z in x.get("zusatz", ()))),
         start={k: v for x in t for k, v in x.get("start", {}).items()},
         wasser=any(x.get("wasser", False) for x in t),
