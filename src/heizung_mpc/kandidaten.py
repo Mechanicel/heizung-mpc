@@ -18,6 +18,10 @@ Schritte (Ergebnisse unter <daten>/modell/heizkoerper/ und <daten>/modell/kandid
   map, walkforward, pulsantwort   wie in `heizkoerperpruefung`, für die genannten Kombinationen
   profil       Profile und Residuen der je Raum gewählten Kombination; dazu die Größen von H1
                und H0b in der Kombination mit beiden
+  totbereich   Totbereich nach einer Kalibrierung: Vorhersage aus den Kalibrierwerten,
+               Einschwingen, Vorhersagegüte in dieser Zeit (`totbereichnachlauf`)
+  obergrenze   Obergrenze der Stufe-1-Quote: ein exakt stimmendes Modell mit dem echten
+               Meldeverhalten des Fühlers (`bewertung/obergrenze`)
   nacht        laufende Bewertung: Walk-Forward der Kandidaten auf allen Testtagen, Stand je
                Raum als JSON (Seite „Kandidaten“ der Labor-Oberfläche)
   aktivieren   die gewählte Kombination je Raum im Labor aktiv schalten (eigene Rezeptdatei
@@ -250,6 +254,58 @@ def _w_profil(k: str, name: str, nur: tuple[str, ...] | None) -> dict:
     return hp._w_profil(k, name, nur) | {"name": name}
 
 
+# ---------------------------------------------------------------- Obergrenze der Stufe-1-Quote
+
+RAUSCH_FAKTOREN = (1.0, 0.5)  # geschätztes Prozessrauschen und halbe Standardabweichung
+
+
+def _w_obergrenze(k: str, name: str, start_iso: list[str], wiederholungen: int) -> dict:
+    """Ein Raum: Quote eines exakt stimmenden Modells (Werte der gemeinsamen Schätzung) auf
+    den Startpunkten der Stufe-1-Kennzahl, je Rauschstärke."""
+    from .bewertung import obergrenze as og
+    from .modell import raummodell as rm
+    from .modell.raumdaten import lade_raumdaten
+    from .modell.schaetzung import Modell
+
+    m = hp._lade("map", name)
+    modell = Modell(rm.STRUKTUREN[m["strukturen"][k]], hp._zahlen(m["fits"][k]["werte"]))
+    d = lade_raumdaten(k)
+    st = d.index.get_indexer(pd.DatetimeIndex(pd.to_datetime(start_iso, utc=True))
+                             .tz_convert(d.index.tz))
+    st = st[st >= 0]
+    erg = {str(f): og.zusammenfassung(og.quoten(d, og.mit_rauschen(modell, f), st,
+                                                wiederholungen, H))
+           for f in RAUSCH_FAKTOREN}
+    return {"k": k, "name": name, "ergebnis": erg, "protokoll": [
+        f"  {k} „{name}“: " + "; ".join(
+            f"Rauschen × {f}: {e['quote']:.0%} [{e['quote_von']:.0%}; {e['quote_bis']:.0%}]"
+            for f, e in erg.items()) + f" ({erg['1.0']['n']} Starts)"]}
+
+
+def obergrenze(kerne: int = 4, ausgabe=print, wiederholungen: int = 30) -> Path:
+    """Schritt 3: Obergrenze der Stufe-1-Quote je Raum mit der gewählten Kombination (bleibt
+    ein Raum bei „Basis“: mit der besten Kombination nach der Hauptkennzahl)."""
+    wahl = auswahl()
+    basis = tabelle(V_BASIS)
+    t = basis[basis["Änderung"] & basis[f"y{H}"].notna() & basis[f"m{H}"].notna()]
+    t = t[~hp.gestoert_maske(t, H)]
+    auftraege = []
+    for k, w in wahl.items():
+        name = w["gewaehlt"]
+        if name == V_BASIS:
+            da = [n for n in gerechnet() if not (raumeigen(n) and k not in OHNE_KONTAKT)]
+            name = min(da, key=lambda n, k=k: float(kennzahlen(n).loc[k, "haupt"]))
+        starts = [pd.Timestamp(x).isoformat() for x in t.loc[t["raum"] == k, "start"]]
+        auftraege.append((k, name, starts, wiederholungen))
+    res = verteile(_w_obergrenze, auftraege, kerne, ausgabe)
+    ist = {r["k"]: {"stufe1": float(kennzahlen(r["name"]).loc[r["k"], "stufe1"]),
+                    "haupt": float(kennzahlen(r["name"]).loc[r["k"], "haupt"])} for r in res}
+    ziel = ordner() / "obergrenze.json"
+    ziel.write_text(json.dumps({r["k"]: {"name": r["name"], **r["ergebnis"], "ist": ist[r["k"]]}
+                                for r in res}), encoding="utf-8")
+    return ziel
+
+
 # ---------------------------------------------------------------- laufende Bewertung
 
 
@@ -360,6 +416,12 @@ def lauf(eng, schritte: list[str], namen: list[str], kerne: int = 4, ausgabe=pri
             (ordner() / "stand.json").write_text(json.dumps(stand()), encoding="utf-8")
         elif s == "profil":
             profile(eng, kerne, ausgabe)
+        elif s == "totbereich":
+            from . import totbereichnachlauf
+
+            ausgabe(f"Totbereich: {totbereichnachlauf.rechne(kerne, ausgabe)}")
+        elif s == "obergrenze":
+            ausgabe(f"Obergrenze: {obergrenze(kerne, ausgabe)}")
         elif s == "nacht":
             ausgabe(f"Stand: {nacht(eng, kerne, ausgabe)}")
         elif s == "aktivieren":

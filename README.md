@@ -63,6 +63,9 @@ src/heizung_mpc/
   rezeptpruefung.py    Labor: neues Rezept prüfen (Hausheizprofil, Walk-Forward-Varianten)
   mappruefung.py       Labor: MAP mit Gebäude-Priors, mehrere Startpunkte
   heizkoerperpruefung.py  Labor: Heizkörper-Priors nach Größe (Basis 2, B1, B2), Bewertung
+  kandidaten.py        Labor: Bausteine je Raum kombinieren, Auswahl je Raum, laufende
+                       Bewertung, Aktivschalten im Labor (Bericht: kandidatenbericht.py)
+  totbereichnachlauf.py  Labor: Totbereich nach einer Kalibrierung neu schätzen
   strukturpruefung.py  Labor: Strukturauswahl nach Regel, Vergleich der Schätzkriterien
   anregung.py          Labor: Simulation eines Anregungsexperiments
   messung.py           Labor: Referenzläufe (Laufzeit, CPU, RAM) auf eingefrorenem Datenstand,
@@ -112,6 +115,7 @@ src/heizung_mpc/
     walkforward.py    rollierendes Testen, gepaarter Vergleich (Regel in PLAN.md)
     nachwaerme.py     Nachwärme-Prüffälle (Vorhersage ab Pulsbeginn und Pulsende)
     vorpruefung.py    Vorprüfungen ohne Modell (Verzug, Hub je Öffnung, Nachbarräume)
+    obergrenze.py     Obergrenze der Stufe-1-Quote: exakt stimmendes Modell, echter Fühler
     pulsantwort.py    Spitze nach jeder Heizphase: Vorhersage ab Pulsbeginn gegen die
                       Messung (Training je Tag ohne den Tag)
     regelguete.py     Regelgüte aus dem Minutenraster: Aufheizen, Halten, Überschwingen,

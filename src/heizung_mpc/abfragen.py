@@ -298,6 +298,24 @@ def vorhersage_verlauf(eng: Engine, raum: str, zeitpunkt: pd.Timestamp,
 # ---------------------------------------------------------------- Modell
 
 
+def kandidaten_stand() -> dict | None:
+    """Stand der laufenden Kandidaten-Bewertung im Labor (vom Lauf `kandidaten --schritte
+    nacht` abgelegt), dazu was im Labor aktiv geschaltet ist; None, wenn nichts vorliegt."""
+    import json
+
+    from .konfig import modell_ordner
+
+    ordner = modell_ordner() / "kandidaten"
+    datei = ordner / "stand.json"
+    if not datei.exists():
+        return None
+    stand = json.loads(datei.read_text(encoding="utf-8"))
+    aktiv = ordner / "aktiv_labor.json"
+    if aktiv.exists():
+        stand["aktiv_labor"] = json.loads(aktiv.read_text(encoding="utf-8")).get("aktiv", {})
+    return stand
+
+
 def tagesgang(gemeinsam: dict) -> pd.Series:
     """Faktor der Hausheizung über den Tag (1 = Mittel), je Stunde."""
     import numpy as np

@@ -141,6 +141,14 @@ heizung-lab logs                     # Ausgabe des Laufs
   mit), Rechnen im Labor auf diesem Commit. Prod deployt nur von `main`.
 - Berichte liegen unter `~/heizung-lab/privat/data/` und sind in der Lab-Oberfläche unter
   „Berichte“ lesbar (Port 8081, eigenes Login).
+- Laufende Kandidaten-Bewertung: `heizung-lab-kandidaten.timer` startet täglich um 05:45
+  `deploy/lab/kandidaten_nacht.sh`. Das Skript wartet auf die Datenkopie und einen freien
+  Platz und startet dann als gewöhnlichen Lab-Lauf auf `main`
+  `kandidaten --schritte nacht aktivieren`: Walk-Forward der Kandidaten je Raum gegen das
+  aktive Modell auf allen Testtagen (Seite „Kandidaten“ der Lab-Oberfläche) und Aktivschalten
+  der je Raum gewählten Kombination – nur im Labor, über eine eigene Rezeptdatei im
+  Datenordner. `config/aktive_modelle.toml` und Prod bleiben unberührt. Die Kandidaten
+  müssen im Labor einmal geschätzt sein (`kandidaten --schritte map walkforward auswahl`).
 
 ### Messläufe (Laufzeit und gleiche Ergebnisse)
 

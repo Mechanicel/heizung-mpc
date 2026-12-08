@@ -170,6 +170,10 @@ def _seiten() -> tuple[tuple[str, str], ...]:
     if _stoerfaktor_sichtbar():
         seiten += (("/stoerfaktor", "Störfaktor"),)
     if konfig.app_mode != "prod":
+        from .kandidaten_seite import sichtbar as kandidaten_sichtbar
+
+        if kandidaten_sichtbar():
+            seiten += (("/kandidaten", "Kandidaten"),)
         seiten += (("/berichte", "Berichte"),)
     if konfig.deploy_protokoll is not None:
         seiten += (("/deploy", "Deploy"),)
@@ -870,7 +874,10 @@ def starte(eng: Engine | None = None) -> None:
     stoerfaktor_einrichten(eng, _kopf)
     _auswertungsseiten_einrichten(eng)
     if konfig.app_mode != "prod":
+        from .kandidaten_seite import einrichten as kandidaten_einrichten
+
         _identifizierbarkeit_seite(eng)
+        kandidaten_einrichten(_kopf)
         _berichte_seite()
     if konfig.deploy_protokoll is not None:
         _deploy_seite(konfig)

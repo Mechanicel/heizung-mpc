@@ -53,5 +53,5 @@ for vorlage in "$PROD"/deploy/lab/systemd/*; do
 done
 sudo install -m 755 "$PROD/deploy/lab/heizung-lab" /usr/local/bin/heizung-lab
 sudo systemctl daemon-reload
-sudo systemctl enable --now heizung-lab-ui.service heizung-lab-daten.timer >/dev/null 2>&1
-echo "Labor eingerichtet: Oberfläche auf Port 8081, tägliche Datenkopie 05:15, Befehl heizung-lab"
+sudo systemctl enable --now heizung-lab-ui.service heizung-lab-daten.timer heizung-lab-kandidaten.timer >/dev/null 2>&1
+echo "Labor eingerichtet: Oberfläche auf Port 8081, tägliche Datenkopie 05:15, Kandidaten-Bewertung 05:45, Befehl heizung-lab"

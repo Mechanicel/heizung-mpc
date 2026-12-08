@@ -128,3 +128,50 @@ def test_auswahl_je_raum_nach_der_hauptkennzahl(monkeypatch) -> None:
     assert abs(wahl["WZ"]["haupt_basis"] - 0.20) < 1e-9
     assert abs(wahl["WZ"]["haupt"] - 0.05) < 1e-9
     assert kd.kandidaten_liste(wahl)[0] == "B2"
+
+
+def test_bericht_aus_einem_stand_ohne_weitere_ergebnisse(monkeypatch, tmp_path) -> None:
+    """Der Bericht entsteht auch, wenn nur der Walk-Forward gerechnet ist."""
+    from heizung_mpc import kandidatenbericht as kb
+
+    raeume = ("WZ", "SZ", "KU", "AZ")
+    tabellen = {"Basis": _wf(dict.fromkeys(raeume, 0.20), 0.20),
+                "B2": _wf(dict.fromkeys(raeume, 0.19), 0.20),
+                "E1": _wf({"WZ": 0.18, "SZ": 0.10, "KU": 0.12, "AZ": 0.25}, 0.20)}
+    monkeypatch.setattr(kd.wf, "lade", lambda name: tabellen[name])
+    monkeypatch.setattr(kd, "gerechnet", lambda namen=None: ["B2", "E1"])
+    monkeypatch.setattr(kd, "ordner", lambda: tmp_path)
+    monkeypatch.setattr(kd.db, "stand_zeile", lambda: "Stand: Test")
+    monkeypatch.setattr(kb.hp, "_lade", lambda art, name: None)
+    monkeypatch.setattr(kb.pa, "datei", lambda name: tmp_path / f"{name}.parquet")
+    monkeypatch.setattr(kb.tn, "lade", lambda: None)
+    monkeypatch.setattr(kb, "lade_raumdaten", lambda k: (_ for _ in ()).throw(RuntimeError()))
+    text = kb.schreibe().read_text(encoding="utf-8")
+    assert "## Auswahl je Raum (Regel 1)" in text and "## KU (Küche): Kandidaten" in text
+    assert "| SZ | E1 | 0,100 K | 0,200 K | 0,190 K |" in text
+    assert "E1 **←**" in text and "Zählung nicht möglich" in text
+    st = kd.stand()
+    assert st["auswahl"]["AZ"]["gewaehlt"] == "B2" and len(st["testtage"]) == 2
+    zeile = next(z for z in st["zeilen"] if z["name"] == "E1" and z["raum"] == "KU")
+    assert zeile["erfuellt"] and abs(zeile["ungestoert_diff"] + 0.08) < 1e-9
+    assert abs(zeile["b2_ungestoert_diff"] + 0.07) < 1e-9
+
+
+def test_seite_zeigt_basis_zuerst_und_markiert_die_wahl(monkeypatch) -> None:
+    import pytest
+
+    pytest.importorskip("nicegui")
+    from heizung_mpc.ui import kandidaten_seite as ks
+
+    raeume = ("WZ", "SZ", "KU", "AZ")
+    tabellen = {"Basis": _wf(dict.fromkeys(raeume, 0.20), 0.20),
+                "B2": _wf(dict.fromkeys(raeume, 0.19), 0.20),
+                "E1": _wf({"WZ": 0.18, "SZ": 0.10, "KU": 0.12, "AZ": 0.25}, 0.20)}
+    monkeypatch.setattr(kd.wf, "lade", lambda name: tabellen[name])
+    monkeypatch.setattr(kd, "gerechnet", lambda namen=None: ["B2", "E1"])
+    monkeypatch.setattr(kd.db, "stand_zeile", lambda: "Stand: Test")
+    zeilen = ks.raum_zeilen(kd.stand(), "KU")
+    assert [z["name"] for z in zeilen] == ["Basis (aktiv)", "E1 ← gewählt", "B2"]
+    assert zeilen[1]["haupt"] == "0,120" and zeilen[1]["regel"] == "erfüllt"
+    assert zeilen[1]["gegen"].startswith("-0,080 [") and zeilen[0]["starts"] == "180"
+    assert ks.raum_zeilen(kd.stand(), "Bad") == []

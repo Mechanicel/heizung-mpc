@@ -1,0 +1,13 @@
+[Unit]
+Description=Heizungs-MPC Labor: nächtliche Bewertung der Kandidaten je Raum (nach der Datenkopie)
+After=docker.service heizung-lab-daten.service
+
+[Service]
+Type=oneshot
+User=@BENUTZER@
+WorkingDirectory=@PROJEKT@
+ExecStart=@PROJEKT@/deploy/lab/kandidaten_nacht.sh
+TimeoutStartSec=4h
+Nice=15
+CPUWeight=15
+IOWeight=15
