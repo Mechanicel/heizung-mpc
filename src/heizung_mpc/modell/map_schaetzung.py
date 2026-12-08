@@ -52,7 +52,8 @@ def _zeitraum(train_iso: tuple[str, str]) -> Zeitraum:
 
 def _w_map(k: str, struktur: str, start: dict, fest: dict, train_iso: tuple[str, str],
            zusatz: tuple, skala: float | None, hesse: bool, powell: bool,
-           grenzen: dict | None = None) -> dict:
+           grenzen: dict | None = None, skala_hk: float | None = None,
+           tau_hk_gem: float | None = None) -> dict:
     """Ein Raum: MAP-Fit mit weiten Grenzen und den Priors des Raums."""
     rm.setze_weite_grenzen(True)
     rm.GRENZEN_WEIT.update({n: (float(v[0]), float(v[1])) for n, v in (grenzen or {}).items()})
@@ -61,7 +62,8 @@ def _w_map(k: str, struktur: str, start: dict, fest: dict, train_iso: tuple[str,
     fest = fest | prior.raum_fest_aus_gebaeude(geb)
     # Priors nur für Größen, die in diesem Raum geschätzt werden: Der Prior einer gemeinsamen
     # Größe zählt einmal für alle Räume (`prior.strafe_gemeinsam`), nicht je Raum.
-    pr = [p for p in prior.priors_raum(struktur, geb, skala, tuple(zusatz))
+    pr = [p for p in prior.priors_raum(struktur, geb, skala, tuple(zusatz), skala_hk=skala_hk,
+                                       tau_hk_gem=tau_hk_gem)
           if p.groesse not in fest]
     st = prior.strafe(struktur, pr)
     e = schaetze(lade_raumdaten(k), struktur, start=start | fest, fest=fest, hesse=hesse,
@@ -103,13 +105,17 @@ def map_alle(raeume: list[str], strukturen: dict[str, str], start: dict[str, dic
              zusatz: dict[str, tuple], fest: dict[str, dict], train: Zeitraum,
              kerne: int = 4, ausgabe=print, runden: int = 4,
              gemeinsam: dict[str, list[str]] | None = None,
-             skala: float | None = None, grenzen: dict | None = None) -> dict:
+             skala: float | None = None, grenzen: dict | None = None,
+             hk: tuple[str, ...] = ()) -> dict:
     """MAP für alle Räume. `fest[k]`: Werte, die im Raum k fest bleiben (Hausheizprofil,
     ggf. `hk_exp`, abgeschaltete Bausteine). `gemeinsam`: Größe → Räume, für die ein
     gemeinsamer Wert geschätzt wird (Standard: `gemeinsam_standard`). `skala`: Maßstab des
     Verlust-Priors; ohne Angabe wird er aus den Räumen nachgeführt.
     Rückgabe: Fits je Raum (mit Unsicherheiten), gemeinsame Werte, Maßstab, log Prior und
-    Priors je Raum. `grenzen`: einzelne weite Grenzen ersetzen (z. B. Rauschgrenzen)."""
+    Priors je Raum. `grenzen`: einzelne weite Grenzen ersetzen (z. B. Rauschgrenzen).
+    `hk`: Heizkörper-Priors (PLAN.md): "groesse" = `r_h` nach Größe mit gemeinsamem Maßstab,
+    "tau_gemeinsam" = gemeinsame Abkühlzeit mit schmaler Abweichung je Raum. Maßstab und
+    gemeinsame Abkühlzeit werden wie der Verlust-Maßstab aus den Räumen nachgeführt."""
     with rm.weite_grenzen(grenzen):
         geb = prior.gebaeude()
         gemeinsam = gemeinsam_standard(raeume) if gemeinsam is None else gemeinsam
@@ -122,6 +128,12 @@ def map_alle(raeume: list[str], strukturen: dict[str, str], start: dict[str, dic
         skala_fest = skala is not None
         if not skala_fest and geb:
             skala = prior.skala_aus_raeumen(strukturen, werte, geb)
+
+        def hk_werte() -> tuple[float | None, float | None]:
+            return (prior.skala_hk_aus_raeumen(werte, geb) if "groesse" in hk else None,
+                    prior.tau_hk_gemeinsam(werte) if "tau_gemeinsam" in hk else None)
+
+        skala_hk, tau_gem = hk_werte()
         ziel_alt = -np.inf
         bestes = None
         for runde in range(1, (runden if gem else 1) + 1):
@@ -129,32 +141,38 @@ def map_alle(raeume: list[str], strukturen: dict[str, str], start: dict[str, dic
                 gem = _fit_gemeinsam(daten, strukturen, werte, gem, gemeinsam, train)
             auftraege = [(k, strukturen[k], werte[k] | gem_fuer(k, gem, gemeinsam),
                           fest[k] | gem_fuer(k, gem, gemeinsam), train_iso, zusatz[k], skala,
-                          False, False, grenzen) for k in raeume]
+                          False, False, grenzen, skala_hk, tau_gem) for k in raeume]
             res = {r["k"]: r for r in verteile(_w_map, auftraege, kerne, lambda s: None)}
             werte = {k: res[k]["fit"]["werte"] for k in raeume}
             ziel = (sum(res[k]["fit"]["ll"] + res[k]["log_prior"] for k in raeume)
-                    - prior.strafe_gemeinsam(gem))
+                    - prior.strafe_gemeinsam(gem) - prior.strafe_tau_gemeinsam(tau_gem))
             ausgabe(f"  Runde {runde}: Σ(log L + log Prior) = {ziel:.1f}; "
                     + ", ".join(f"{n} = {v * 60:.3f} K/h" for n, v in gem.items())
-                    + (f", Verlust-Maßstab {skala * 60:.4f} /h je Außenwand" if skala else ""))
+                    + (f", Verlust-Maßstab {skala * 60:.4f} /h je Außenwand" if skala else "")
+                    + (f", Heizkörper-Maßstab {skala_hk:.3g}" if skala_hk else "")
+                    + (f", gemeinsame Abkühlzeit {tau_gem:.1f} min" if tau_gem else ""))
             if bestes is None or ziel > bestes[0]:
-                bestes = (ziel, werte, gem, skala)
+                bestes = (ziel, werte, gem, skala, skala_hk, tau_gem)
             if ziel - ziel_alt < 0.5:
                 break
             ziel_alt = ziel
             if geb and not skala_fest:
                 skala = prior.skala_aus_raeumen(strukturen, werte, geb)
-        _ziel, werte, gem, skala = bestes
+            skala_hk, tau_gem = hk_werte()
+        _ziel, werte, gem, skala, skala_hk, tau_gem = bestes
         auftraege = [(k, strukturen[k], werte[k], fest[k] | gem_fuer(k, gem, gemeinsam),
-                      train_iso, zusatz[k], skala, True, False, grenzen) for k in raeume]
+                      train_iso, zusatz[k], skala, True, False, grenzen, skala_hk, tau_gem)
+                     for k in raeume]
         res = {r["k"]: r for r in verteile(_w_map, auftraege, kerne, lambda s: None)}
         return {"fits": {k: res[k]["fit"] for k in raeume}, "gemeinsam": gem, "skala": skala,
+                "skala_hk": skala_hk, "tau_hk_gem": tau_gem,
                 "gemeinsam_raeume": gemeinsam,
                 "log_prior": {k: res[k]["log_prior"] for k in raeume},
                 "priors": {k: res[k]["priors"] for k in raeume},
-                "log_prior_gemeinsam": -prior.strafe_gemeinsam(gem),
+                "log_prior_gemeinsam": (-prior.strafe_gemeinsam(gem)
+                                        - prior.strafe_tau_gemeinsam(tau_gem)),
                 "ziel": (sum(res[k]["fit"]["ll"] + res[k]["log_prior"] for k in raeume)
-                         - prior.strafe_gemeinsam(gem))}
+                         - prior.strafe_gemeinsam(gem) - prior.strafe_tau_gemeinsam(tau_gem))}
 
 
 # ---------------------------------------------------------------- mehrere Startpunkte

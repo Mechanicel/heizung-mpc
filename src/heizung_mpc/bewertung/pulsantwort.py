@@ -161,8 +161,18 @@ def ordner() -> Path:
     return modell_ordner() / "pulsantwort"
 
 
-def rechne(eng, rezepte: dict[str, Rezept], kerne: int = 4, ausgabe=print) -> pd.DataFrame:
-    """Alle Räume × Tage rechnen; eine Zeile je Heizereignis, abgelegt als Parquet."""
+def datei(name: str | None = None) -> Path:
+    """Ablage der Ereignisse: ohne Namen die der aktiven Rezepte, sonst je Variante."""
+    if not name:
+        return ordner() / "ereignisse.parquet"
+    sauber = "".join(c if c.isalnum() else "_" for c in name).strip("_").lower()
+    return ordner() / f"ereignisse_{sauber}.parquet"
+
+
+def rechne(eng, rezepte: dict[str, Rezept], kerne: int = 4, ausgabe=print,
+           name: str | None = None) -> pd.DataFrame:
+    """Alle Räume × Tage rechnen; eine Zeile je Heizereignis, abgelegt als Parquet (`name`:
+    eigene Datei je Variante)."""
     auftraege = [(k, asdict(r), t.isoformat())
                  for k, r in rezepte.items() for t in tage(lade_raumdaten(k, eng=eng))]
     ausgabe(f"Pulsantwort: {len(rezepte)} Räume, {len(auftraege)} Trainings (je Tag ohne den "
@@ -170,7 +180,7 @@ def rechne(eng, rezepte: dict[str, Rezept], kerne: int = 4, ausgabe=print) -> pd
     erg = verteile(_w_tag, auftraege, kerne, ausgabe)
     alle = pd.DataFrame([z for e in erg for z in e["zeilen"]])
     ordner().mkdir(parents=True, exist_ok=True)
-    alle.to_parquet(ordner() / "ereignisse.parquet")
+    alle.to_parquet(datei(name))
     return alle
 
 

@@ -9,6 +9,10 @@ Priors aus den Gebäudedaten (private Konfiguration `gebaeude.toml`):
 - Sonne: EIN Faktor für alle Räume × relative Fensterfläche (`f_fenster` je Raum, fest).
 - Steigleitung: ein Wert für alle Räume mit Steigleitung, sonst 0.
 - Abkühlzeit des Heizkörpers 20–60 min.
+- Heizkörper nach Größe (wahlweise, PLAN.md „Heizkörper-Priors“): Kapazitätsverhältnis `r_h`
+  log-normal um c × relative Größe / Raumvolumen; der Maßstab c ist gemeinsam und wird aus
+  den Räumen bestimmt. Dazu wahlweise eine gemeinsame Abkühlzeit für alle Räume mit schmaler
+  Abweichung je Raum (gleiche Bauart).
 Alle übrigen Zeitkonstanten, Kapazitätsverhältnisse und Rauschgrößen bekommen einen schwachen
 Prior (eine Größenordnung um den Startwert), damit sie ohne enge Grenzen nicht davonlaufen.
 
@@ -31,6 +35,12 @@ ZUSCHLAG_OHNE_VERSCHALUNG = 1.5  # Annahme: blanke Außenwand verliert das 1,5-F
 SD_VERLUST = math.log(2.0)  # „breit“: Faktor 2 = eine Standardabweichung
 SD_SCHWACH = math.log(10.0)  # eine Größenordnung = eine Standardabweichung
 HK_ABKUEHL = (20.0, 60.0)  # min: ±2 Standardabweichungen
+# Heizkörper nach Größe. ANNAHME zur Breite: drei etwa gleich große Unsicherheiten
+# (Größenangabe rund ±25 %, Bauart rund ±30 %, wirksame Luftkapazität mit Möbeln rund ±25 %)
+# ergeben zusammen etwa Faktor 1,5 je Standardabweichung.
+SD_HK_GROESSE = math.log(1.5)
+# gemeinsame Abkühlzeit (gleiche Bauart): je Raum nur wenig Abweichung durch den Einbau
+SD_TAU_SCHMAL = math.log(1.15)
 SCHWACH = ("tau_lade", "r_h", "tau_la", "tau_lw", "r_w", "tau_wa", "q_h", "q_a", "q_w")
 # Größen, die null sein können: Prior um null (Normalverteilung), Standardabweichung in
 # K/min. ANNAHME zur Größenordnung: Sonne bis etwa 0,5 K/h je Fenstereinheit, Steigleitung
@@ -78,16 +88,69 @@ def k_verlust(struktur: str, w: dict[str, float]) -> float:
     return k
 
 
+def hk_gewicht(g: dict | None) -> float | None:
+    """Relative Heizkörpergröße je Kubikmeter Raum aus den Gebäudedaten (`heizkoerper_relativ`
+    / `volumen_m3`) oder None, wenn eine Angabe fehlt."""
+    if not g or "heizkoerper_relativ" not in g or "volumen_m3" not in g:
+        return None
+    return float(g["heizkoerper_relativ"]) / float(g["volumen_m3"])
+
+
+def skala_hk_aus_raeumen(werte: dict[str, dict[str, float]], geb: dict[str, dict]
+                         ) -> float | None:
+    """Gemeinsamer Maßstab c des Heizkörper-Priors: geometrisches Mittel von r_h / (Größe /
+    Volumen) über die Räume mit Angaben (das ist der beste Wert von c bei gegebenen r_h)."""
+    logs = [math.log(w["r_h"] / hk_gewicht(geb.get(k))) for k, w in werte.items()
+            if "r_h" in w and hk_gewicht(geb.get(k))]
+    return math.exp(sum(logs) / len(logs)) if logs else None
+
+
+def _tau_prior() -> tuple[float, float]:
+    """(log Median, Standardabweichung des log) des Priors 20–60 min."""
+    lo, hi = HK_ABKUEHL
+    return math.log(math.sqrt(lo * hi)), math.log(hi / lo) / 4.0
+
+
+def tau_hk_gemeinsam(werte: dict[str, dict[str, float]]) -> float | None:
+    """Gemeinsame Abkühlzeit bei gegebenen Raumwerten: wo die schmalen Abweichungen der Räume
+    und der Prior 20–60 min zusammen am wahrscheinlichsten sind (gewichtetes Mittel der
+    Logarithmen)."""
+    logs = [math.log(w["tau_hk"]) for w in werte.values() if "tau_hk" in w]
+    if not logs:
+        return None
+    m0, s0 = _tau_prior()
+    return math.exp((sum(logs) / SD_TAU_SCHMAL**2 + m0 / s0**2)
+                    / (len(logs) / SD_TAU_SCHMAL**2 + 1.0 / s0**2))
+
+
+def strafe_tau_gemeinsam(tau_gem: float | None) -> float:
+    """−log Prior der gemeinsamen Abkühlzeit (einmal für alle Räume)."""
+    if not tau_gem:
+        return 0.0
+    m0, s0 = _tau_prior()
+    return 0.5 * ((math.log(tau_gem) - m0) / s0) ** 2
+
+
 def priors_raum(struktur: str, g: dict | None, skala_verlust: float | None,
-                zusatz: tuple[str, ...] = ()) -> list[Prior]:
+                zusatz: tuple[str, ...] = (), skala_hk: float | None = None,
+                tau_hk_gem: float | None = None) -> list[Prior]:
     """Priors eines Raums. `skala_verlust` = gemeinsamer Maßstab (1/min je Außenwand);
-    ohne Gebäudedaten oder Maßstab entfällt der Verlust-Prior."""
+    ohne Gebäudedaten oder Maßstab entfällt der Verlust-Prior. Mit `skala_hk` (Maßstab c)
+    und Größenangabe ersetzt der Prior nach Größe den schwachen Prior von `r_h`; mit
+    `tau_hk_gem` gilt für die Abkühlzeit die schmale Abweichung vom gemeinsamen Wert."""
     s = rm.STRUKTUREN[struktur]
     namen = (*s.parameter, *zusatz)
     start = {p.name: p.start for p in rm.PARAMETER}
+    nach_groesse = "r_h" in namen and bool(skala_hk) and hk_gewicht(g) is not None
     pr = [Prior(n, start[n], SD_SCHWACH, "schwach (Größenordnung um den Startwert)")
-          for n in SCHWACH if n in namen]
-    if "tau_hk" in namen:
+          for n in SCHWACH if n in namen and not (n == "r_h" and nach_groesse)]
+    if nach_groesse:
+        pr.append(Prior("r_h", skala_hk * hk_gewicht(g), SD_HK_GROESSE,
+                        "gemeinsamer Maßstab × Heizkörpergröße / Raumvolumen"))
+    if "tau_hk" in namen and tau_hk_gem:
+        pr.append(Prior("tau_hk", tau_hk_gem, SD_TAU_SCHMAL,
+                        "gemeinsame Abkühlzeit, schmale Abweichung je Raum"))
+    elif "tau_hk" in namen:
         lo, hi = HK_ABKUEHL
         pr.append(Prior("tau_hk", math.sqrt(lo * hi), math.log(hi / lo) / 4.0,
                         "Abkühlzeit Heizkörper 20–60 min"))

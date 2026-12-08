@@ -249,6 +249,17 @@ def _pulsantwort(args) -> int:
     return 0
 
 
+def _heizkoerper_pruefung(args) -> int:
+    """Heizkörper-Priors nach Größe: MAP, Walk-Forward, Pulsantwort, Profil; nur Labor."""
+    from . import heizkoerperpruefung
+    from .konfig import nur_dev
+
+    nur_dev("Die Heizkörper-Prüfung")
+    heizkoerperpruefung.lauf(_engine(), args.schritte, args.varianten, kerne=args.kerne,
+                             ausgabe=_ausgabe)
+    return 0
+
+
 def _messen(args) -> int:
     """Referenzläufe für Laufzeit und Regressionstest auf eingefrorenem Datenstand; nur Labor."""
     from pathlib import Path
@@ -489,6 +500,13 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--raum", nargs="+", default=raeume)
     p.add_argument("--kerne", type=int, default=4)
     p.add_argument("--nur-bericht", action="store_true", help="nichts rechnen, Bericht neu")
+    p = befehl("heizkoerper-pruefung", _heizkoerper_pruefung, "Heizkörper-Priors nach Größe "
+               "(Basis 2, B1, B2) schätzen und bewerten; nur Labor")
+    p.add_argument("--schritte", nargs="+", default=["bericht"],
+                   choices=("map", "walkforward", "pulsantwort", "profil", "residuen", "bericht"))
+    p.add_argument("--varianten", nargs="+", default=["Basis 2", "B1", "B2"],
+                   help="Basis 2, B1, B2 oder „ohne“ (die bessere von B1/B2 ohne Totbereich)")
+    p.add_argument("--kerne", type=int, default=4)
     p = befehl("messen", _messen, "Referenzläufe (Laufzeit, Regressionstest) auf einem "
                "eingefrorenen Datenstand; nur Labor")
     p.add_argument("was", choices=("einfrieren", "nachtraining", "walkforward", "modellbau",

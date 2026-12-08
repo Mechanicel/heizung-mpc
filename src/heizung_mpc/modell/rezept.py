@@ -85,8 +85,11 @@ def _trainiere_map(d, r: Rezept, train: tuple[pd.Timestamp, pd.Timestamp]
         fest = {n: r.start[n] for n in (*GEMEINSAM, *r.fest) if n in r.start}
         fest |= prior.raum_fest_aus_gebaeude(geb)
         zusatz = tuple(r.zusatz)
+        # Maßstäbe der Priors stehen wie der Verlust-Maßstab in den Startwerten (aus der
+        # gemeinsamen MAP-Schätzung aller Räume); fehlen sie, gelten die Priors aus Schritt 1
         st = prior.strafe(r.struktur, [p for p in prior.priors_raum(
-            r.struktur, geb, r.start.get("prior_skala_verlust"), zusatz)
+            r.struktur, geb, r.start.get("prior_skala_verlust"), zusatz,
+            skala_hk=r.start.get("prior_skala_hk"), tau_hk_gem=r.start.get("prior_tau_hk_gem"))
             if p.groesse not in fest])
         still = lambda s: None
         fit = schaetze(d, r.struktur, start=dict(r.start) | fest, fest=fest, hesse=False,

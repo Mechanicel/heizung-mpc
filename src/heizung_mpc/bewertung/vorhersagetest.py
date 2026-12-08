@@ -37,8 +37,9 @@ def vergleich(d: RaumDaten, m: Modell, c: dict[str, list[float]], von: pd.Timest
     Die Halbbreite nutzt den Kalibrierfaktor der Situation (ruhig / mit Änderung).
     Mit `zusaetzlich` außerdem: Vorhersage ohne Kenntnis der künftigen Ventilbefehle
     (`mh…` = Ventil bleibt wie beim Start, `mz…` = Ventil ab dem Start zu) und je Horizont,
-    ob bis zum Ziel Kochen erkannt wird (`kochen…`) bzw. das Fenster aufgeht (`fenster…`),
-    und ob in den 90 min vor dem Start gekocht wurde (`kochen_vor`)."""
+    ob bis zum Ziel Kochen erkannt wird (`kochen…`), das Fenster aufgeht (`fenster…`) oder
+    Lüften vermutet wird (`lueften…`, für die Räume ohne Fensterkontakt), und ob in den
+    90 min vor dem Start gekocht wurde (`kochen_vor`)."""
     st = startpunkte(d, von, bis, schritt=10, realistisch=realistisch)
     if len(st) == 0:
         return pd.DataFrame()
@@ -69,12 +70,14 @@ def vergleich(d: RaumDaten, m: Modell, c: dict[str, list[float]], von: pd.Timest
         n = len(d.u)
         kochen = np.r_[0, np.cumsum(_spalte(df, "kochen"))]
         fenster = np.r_[0, np.cumsum(_spalte(df, "fenster_offen"))]
+        lueften = np.r_[0, np.cumsum(_spalte(df, "lueften_vermutet"))]
         for k, h in enumerate(HORIZONTE):
             erg[f"mh{h}"] = mh[:, k]
             erg[f"mz{h}"] = mz[:, k]
             bis_ziel = np.minimum(st + int(h) + 1, n)
             erg[f"kochen{h}"] = kochen[bis_ziel] - kochen[st + 1] > 0
             erg[f"fenster{h}"] = fenster[bis_ziel] - fenster[st + 1] > 0
+            erg[f"lueften{h}"] = lueften[bis_ziel] - lueften[st + 1] > 0
         erg["kochen_vor"] = kochen[st + 1] - kochen[np.maximum(st - 90, 0)] > 0
     erg["pers"] = d.fuehler[st]
     erg["soll"] = df["soll"].where(~df["thermostat_aus"].fillna(False)).to_numpy()[st]

@@ -61,6 +61,7 @@ src/heizung_mpc/
   bericht_identifizierbarkeit.py  Bericht zu Residuen, Profil-Likelihood, Informationsgehalt
   rezeptpruefung.py    Labor: neues Rezept prüfen (Hausheizprofil, Walk-Forward-Varianten)
   mappruefung.py       Labor: MAP mit Gebäude-Priors, mehrere Startpunkte
+  heizkoerperpruefung.py  Labor: Heizkörper-Priors nach Größe (Basis 2, B1, B2), Bewertung
   strukturpruefung.py  Labor: Strukturauswahl nach Regel, Vergleich der Schätzkriterien
   anregung.py          Labor: Simulation eines Anregungsexperiments
   messung.py           Labor: Referenzläufe (Laufzeit, CPU, RAM) auf eingefrorenem Datenstand,
