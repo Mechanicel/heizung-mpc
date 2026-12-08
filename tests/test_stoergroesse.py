@@ -44,7 +44,13 @@ def test_stoergroesse_wird_wiedergefunden() -> None:
     stoerung[600:900] = 1.0 / 60.0  # fünf Stunden lang 1 K/h zusätzlich
     d, m = _daten(stoerung)
     v = sg.verlauf(d, m)
-    assert list(v.columns) == ["gefiltert", "sd_gefiltert", "geglaettet", "sd_geglaettet"]
+    assert list(v.columns) == ["gefiltert", "sd_gefiltert", "geglaettet", "sd_geglaettet",
+                               "wand"]
+    # Detektor: dasselbe Modell mit festem Rauschen der Störgröße
+    det = sg.detektor_modell(Modell(rm.STRUKTUREN["LHW"], m.werte))
+    assert det.struktur.name == "LHWd" and det.werte["q_d"] == sg.Q_DETEKTOR
+    assert sg.detektor_modell(Modell(rm.STRUKTUREN["LHWT2sdr"], m.werte | {
+        "tau_d": 100.0})).struktur.name == "LHWT2sd"
     # in der Mitte der Störung liegt die geglättete Schätzung nahe 1 K/h, davor nahe 0
     assert abs(v["geglaettet"].iloc[700:850].mean() - 1.0) < 0.25
     assert abs(v["geglaettet"].iloc[200:500].mean()) < 0.25

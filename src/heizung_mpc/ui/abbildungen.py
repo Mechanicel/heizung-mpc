@@ -265,8 +265,10 @@ def acf_figur(diag: dict[str, dict], phase: str = "alle") -> go.Figure:
 # ---------------------------------------------------------------- Störfaktor
 
 
-def stoer_raster_figur(tab: pd.DataFrame, titel: str, einheit: str = "K/h") -> go.Figure:
-    """Farbraster (Zeilen × Spalten, z. B. Datum × Uhrzeit) mit 0 in der Mitte der Skala."""
+def stoer_raster_figur(tab: pd.DataFrame, titel: str, einheit: str = "K/h",
+                       markiert: pd.DataFrame | None = None) -> go.Figure:
+    """Farbraster (Zeilen × Spalten, z. B. Datum × Uhrzeit) mit 0 in der Mitte der Skala.
+    `markiert`: gleiche Form, True = Zelle mit bekanntem Ereignis (als Kreuz eingezeichnet)."""
     z = tab.to_numpy(dtype=float)
     grenze = max(float(np.nanpercentile(np.abs(z), 98)) if np.isfinite(z).any() else 0.0, 0.2)
     fig = go.Figure(go.Heatmap(
@@ -274,10 +276,20 @@ def stoer_raster_figur(tab: pd.DataFrame, titel: str, einheit: str = "K/h") -> g
         colorscale="RdBu_r", zmid=0.0, zmin=-grenze, zmax=grenze,
         colorbar={"title": einheit}, hoverongaps=False,
         hovertemplate="%{y} %{x}: %{z:.2f} " + einheit + "<extra></extra>"))
+    if markiert is not None:
+        m = markiert.reindex(index=tab.index, columns=tab.columns).fillna(False)
+        zeilen, spalten = np.nonzero(m.to_numpy(dtype=bool))
+        if len(zeilen):
+            fig.add_trace(go.Scatter(
+                x=[str(tab.columns[j]) for j in spalten], y=[str(tab.index[i]) for i in zeilen],
+                mode="markers", name="bekanntes Ereignis", hoverinfo="skip",
+                marker={"symbol": "x-thin", "size": 7, "color": "rgba(0,0,0,0.55)",
+                        "line": {"width": 1, "color": "rgba(0,0,0,0.55)"}}))
     fig.update_layout(title=titel, height=140 + 24 * max(len(tab), 4),
                       margin={"l": 70, "r": 20, "t": 50, "b": 40},
                       yaxis={"autorange": "reversed", "type": "category"},
-                      xaxis={"type": "category"})
+                      xaxis={"type": "category"}, showlegend=markiert is not None,
+                      legend={"orientation": "h", "y": -0.15})
     return fig
 
 
@@ -357,4 +369,19 @@ def stoer_kurven_figur(zeit, kurven: dict[str, np.ndarray], titel: str) -> go.Fi
     fig.update_layout(title=titel, height=360, xaxis_title="Minuten nach dem Heizende",
                       yaxis_title="Änderung seit Heizbeginn (K/h)",
                       margin={"l": 60, "r": 20, "t": 50, "b": 40})
+    return fig
+
+
+def stoer_rueckprall_figur(rp: pd.DataFrame) -> go.Figure:
+    """Rückprall-Test: je positiver Phase ihre Fläche und die negative Fläche danach (K)."""
+    fig = go.Figure()
+    if len(rp):
+        x = list(rp["zeit"])
+        fig.add_trace(go.Bar(x=x, y=list(rp["positiv"]), name="positive Phase",
+                             marker_color="#c0392b"))
+        fig.add_trace(go.Bar(x=x, y=list(-rp["negativ"]), name="negativ in den 6 h danach",
+                             marker_color="#2e6da4"))
+    fig.update_layout(barmode="relative", height=340, yaxis_title="Fläche (K)",
+                      xaxis={"type": "category"}, margin={"l": 60, "r": 20, "t": 20, "b": 80},
+                      legend={"orientation": "h", "y": 1.1})
     return fig

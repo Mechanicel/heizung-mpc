@@ -26,6 +26,9 @@ Schritte je Variante (Ergebnisse unter <daten>/modell/heizkoerper/):
   stoerung     (nur C1/C2) Selbstkontrollen des Störgrößen-Zustands
   stoerfaktor  Störgröße je Minute der besten C-Variante in die Datenbank (für die Seite
                „Störfaktor“ der Oberfläche)
+  detektor     Detektor-Reihen (Störgröße mit festem, gleichem Rauschen) auf dem besten
+               Modell aus Schritt 3 und auf B2: Ablage, Rückprall-Test, Auswertungen mit und
+               ohne bekannte Ereignisse
   bericht      Bericht neu schreiben
 
 Es wird nichts aktiviert.
@@ -583,6 +586,125 @@ def stoerfaktor_ablegen(eng, kerne: int = 4, ausgabe=print) -> None:
     ausgabe(f"Störfaktor „{name}“: {n} Minuten in der Datenbank")
 
 
+V_DETEKTOR = "Detektor"
+
+
+def _w_detektor(k: str, name: str) -> dict:
+    """Ein Raum: Detektor-Reihe auf dem Modell der Variante `name` (ab Trainingsbeginn), dazu
+    bekannte Ereignisse, Rückprall-Phasen und die Eingänge für die Zusammenhänge."""
+    from . import stoerfaktor as sf
+
+    m = _lade("map", name)
+    modell = sg.detektor_modell(
+        Modell(rm.STRUKTUREN[m["strukturen"][k]], _zahlen(m["fits"][k]["werte"])))
+    d = lade_raumdaten(k)
+    v = sg.verlauf(d, modell)
+    v["a"] = modell.a_verlauf(d)
+    v["aussen"], v["sonne"] = d.t_aussen, d.sonne
+    v["bewoelkung"] = (d.df["bewoelkung"].to_numpy(dtype=float) if "bewoelkung" in d.df
+                       else np.nan)
+    ereignisse = sf.bekannte_ereignisse(d.df)
+    for art in (*sf.EREIGNISSE, "bekannt"):
+        v[art] = ereignisse[art].to_numpy()
+    v = v[v.index >= BEGINN]
+    rp = sf.rueckprall(v["geglaettet"].to_numpy(),
+                       v["wand"].to_numpy() if "wand" in v else None)
+    if len(rp):
+        bekannt = v["bekannt"].to_numpy()
+        rp["bekannt"] = [bool(bekannt[a:e].any()) for a, e in zip(rp["beginn"], rp["ende"],
+                                                                  strict=True)]
+        rp["zeit"] = [str(v.index[a])[:16] for a in rp["beginn"]]
+    return {"k": k, "reihe": v, "rueckprall": rp, "struktur": modell.struktur.name,
+            "heizleistung_voll": sg.heizleistung_voll(modell)}
+
+
+def detektor(eng, kerne: int = 4, ausgabe=print) -> None:
+    """Detektor-Reihen auf dem besten Modell aus Schritt 3 und (zum Vergleich) auf B2 rechnen,
+    ablegen und auswerten (PLAN.md „Unerklärte Wärme erklären“, Schritt 4)."""
+    from . import stoerfaktor as sf
+    from .bewertung import vorpruefung as vp
+
+    bestes, erfuellt = beste_h()
+    ausgabe(f"Detektor auf „{bestes}“" + ("" if erfuellt else " (keine Variante aus Schritt 3 "
+                                           "erfüllt die Regel)") + " und auf „B2“ …")
+    aus: dict = {"bestes": bestes, "regel_erfuellt": erfuellt, "q_d": sg.Q_DETEKTOR,
+                 "stand": db.stand_zeile(), "raeume": {}}
+    reihen: dict[str, dict[str, pd.DataFrame]] = {}
+    for basis, variante in ((bestes, V_DETEKTOR), (V_B2, f"{V_DETEKTOR} B2")):
+        m = _lade("map", basis)
+        res = verteile(_w_detektor, [(k, basis) for k in m["fits"]], kerne, lambda s: None)
+        reihen[variante] = {r["k"]: r["reihe"] for r in res}
+        n = sf.speichere(eng, variante, reihen[variante], {
+            "aufbauend_auf": basis, "regel_erfuellt": erfuellt, "detektor": True,
+            "heizleistung_voll": {r["k"]: r["heizleistung_voll"] for r in res},
+            "stand": db.stand_zeile()}, standard=variante == V_DETEKTOR)
+        ausgabe(f"  „{variante}“: {n} Minuten in der Datenbank")
+        if variante != V_DETEKTOR:
+            continue
+        erstes = next(iter(reihen[variante].values()))
+        wind = sf.wind(eng, erstes.index)
+        aus["wind_vorhanden"] = bool(wind.notna().any())
+        for r in res:
+            k, v, rp = r["k"], r["reihe"], r["rueckprall"]
+            v = v.assign(wind=wind.reindex(v.index).to_numpy(),
+                         tag=[str(t.date()) for t in v.index])
+            zehntel = v.iloc[::10]  # für die Zusammenhänge reicht jede zehnte Minute
+            ohne = zehntel[~zehntel["bekannt"]]
+            zus = {}
+            for groesse in ("aussen", "a", "sonne", "bewoelkung", "wind"):
+                if v[groesse].notna().sum() < 100 or v[groesse].nunique() < 3:
+                    continue
+                zus[groesse] = {"alle": vp.bootstrap(zehntel,
+                                                     vp.rang_korrelation(groesse, "geglaettet"),
+                                                     ziehungen=500),
+                                "ohne": vp.bootstrap(ohne,
+                                                     vp.rang_korrelation(groesse, "geglaettet"),
+                                                     ziehungen=500)}
+            g = v["geglaettet"]
+            rp_ohne = rp[~rp["bekannt"]] if len(rp) else rp
+            aus["raeume"][k] = {
+                "struktur": r["struktur"], "streuung": sf.streuung(g, v["bekannt"]),
+                "sd_geglaettet": float(v["sd_geglaettet"].mean()),
+                "anteil_bekannt": float(v["bekannt"].mean()),
+                "je_ereignis": {art: {"minuten": int(v[art].sum()),
+                                      "mittel": float(g[v[art]].mean()) if v[art].any()
+                                      else float("nan"),
+                                      "groesster": float(g[v[art]].abs().max()) if v[art].any()
+                                      else float("nan")} for art in sf.EREIGNISSE},
+                "zusammenhang": zus,
+                "rueckprall": {
+                    "phasen": len(rp), "phasen_ohne": len(rp_ohne),
+                    "verhaeltnis_median": float(rp["verhaeltnis"].median()) if len(rp)
+                    else float("nan"),
+                    "verhaeltnis_median_ohne": float(rp_ohne["verhaeltnis"].median())
+                    if len(rp_ohne) else float("nan"),
+                    "positiv_summe": float(rp["positiv"].sum()) if len(rp) else 0.0,
+                    "negativ_summe": float(rp["negativ"].sum()) if len(rp) else 0.0,
+                    "wand_median": float(rp["wand_aenderung"].median())
+                    if len(rp) and "wand_aenderung" in rp else float("nan"),
+                    "liste": rp.drop(columns=["beginn", "ende"]).to_dict("records")
+                    if len(rp) else []}}
+    # Raumvergleich und erklärter Anteil (Streuung auf dem besten Modell gegen die auf B2)
+    best, b2 = reihen[V_DETEKTOR], reihen[f"{V_DETEKTOR} B2"]
+    breit = pd.DataFrame({k: v["geglaettet"] for k, v in best.items()})
+    bekannt_irgendwo = pd.DataFrame({k: v["bekannt"] for k, v in best.items()}).any(axis=1)
+    for name, tab in (("alle", breit), ("ohne", breit[~bekannt_irgendwo])):
+        rv = sf.raumvergleich(tab)
+        aus[f"raumvergleich_{name}"] = {
+            "korrelation": rv["korrelation"].round(3).to_dict(), "minuten": rv["minuten"],
+            "anteil_mind_3": rv["anteil_mind_3"], "anteil_genau_1": rv["anteil_genau_1"],
+            "anteil_keiner": rv["anteil_je_anzahl"].get(0, float("nan"))}
+    for k in best:
+        ohne = ~best[k]["bekannt"].to_numpy()
+        aus["raeume"][k]["erklaert"] = {
+            "streuung_b2": float(b2[k]["geglaettet"].std()),
+            "streuung_b2_ohne": float(b2[k]["geglaettet"][ohne].std()),
+            "anteil": 1.0 - float(best[k]["geglaettet"].var() / b2[k]["geglaettet"].var()),
+            "anteil_ohne": 1.0 - float(best[k]["geglaettet"][ohne].var()
+                                       / b2[k]["geglaettet"][ohne].var())}
+    _datei("detektor", V_DETEKTOR).write_text(json.dumps(aus), encoding="utf-8")
+
+
 def beste_c() -> str:
     """Die C-Variante mit der kleineren Abweichung „mit Änderung“ (60 min) unter denen, die
     gegen ihre Grundlage „nicht schlechter“ sind; erfüllt keine die Regel, die mit der
@@ -964,6 +1086,102 @@ def bericht(namen: list[str] | None = None) -> Path:
         t += [("Zur Auflösung: Der Fühler meldet in 0,2-K-Stufen. Eine zusätzliche Wärme wird "
                "erst sichtbar, wenn die Temperatur die nächste Stufe erreicht; ein Ereignis "
                "verschmiert dadurch auf grob 15 bis 30 Minuten."), ""]
+    det = _lade("detektor", V_DETEKTOR)
+    if det:
+        from . import stoerfaktor as sf
+
+        def iv(x) -> str:
+            wert, lo, hi, _tage = x
+            if lo is None or not math.isfinite(lo):
+                return _z(wert, 2, "", True)
+            return f"{_z(wert, 2, '', True)} [{_z(lo, 2, '', True)}; {_z(hi, 2, '', True)}]"
+
+        t += ["## Störfaktor als Detektor", "",
+              (f"Detektor-Reihe auf „{det['bestes']}“"
+               + ("" if det["regel_erfuellt"] else " (keine Variante aus Schritt 3 erfüllt die "
+                  "Regel; das ist die Grundlage aus Schritt 1)")
+               + f": Störgröße als Random Walk mit festem Rauschen {60 * det['q_d']:.2f} K/h je "
+               "√min in allen Räumen, alle anderen Größen wie im Modell. Nur zur Analyse. Alle "
+               "Werte in K/h, geglättet, ab Trainingsbeginn. „ohne“: ohne Minuten mit bekannten "
+               "Ereignissen (Leck/Ausfall, Kalibrierung, Lüften, Kochen)."), ""]
+        zeilen = []
+        for k in raeume:
+            r = det["raeume"].get(k)
+            if not r:
+                continue
+            s, e = r["streuung"], r["erklaert"]
+            zeilen.append([k, r["struktur"], _z(100 * r["anteil_bekannt"], 0, " %"),
+                           _z(s["streuung"], 2), _z(s["streuung_ohne"], 2),
+                           _z(s["mittel_ohne"], 2, "", True), _z(r["sd_geglaettet"], 2),
+                           _z(e["streuung_b2"], 2), _z(e["streuung_b2_ohne"], 2),
+                           _z(100 * e["anteil"], 0, " %"), _z(100 * e["anteil_ohne"], 0, " %")])
+        t += _tab(["Raum", "Struktur", "Zeit mit bekannten Ereignissen", "Streuung",
+                   "Streuung ohne", "Mittel ohne", "Unsicherheit", "Streuung auf B2",
+                   "auf B2 ohne", "erklärt (Varianz)", "erklärt ohne"], zeilen)
+        t += [("„erklärt“: um so viel ist die Varianz der Detektor-Reihe auf dem besten Modell "
+               "kleiner als auf B2 – der Teil der unerklärten Wärme, den die Bausteine aus "
+               "Schritt 1 und 3 erklären."), "",
+              "### Was der Detektor bei bekannten Ereignissen zeigt", "",
+              "Mittel und größter Betrag der Störgröße während der Ereignisse (Minuten).", ""]
+        zeilen = []
+        for k in raeume:
+            r = det["raeume"].get(k)
+            if not r:
+                continue
+            zeilen.append([k, *(f"{_z(x['mittel'], 2, '', True)} / {_z(x['groesster'], 2)} "
+                                f"({x['minuten']})" for x in (r["je_ereignis"][a]
+                                                              for a in sf.EREIGNISSE))])
+        t += _tab(["Raum", *sf.EREIGNISSE], zeilen)
+        t += ["### Rückprall-Test", "",
+              (f"Positive Phasen (über {sf.SCHWELLE_PHASE} K/h, mindestens {sf.PHASE_MIN} min) "
+               f"und die negative Fläche in den {sf.RUECKPRALL_FENSTER // 60} h danach. Liegt "
+               "das Verhältnis negativ/positiv im Median zwischen 0,7 und 1,3, gilt der "
+               "Rückprall nach der Regel als Artefakt (Störgröße und Wandspeicher teilen sich "
+               "die Wärme)."), ""]
+        zeilen = []
+        for k in raeume:
+            r = det["raeume"].get(k, {}).get("rueckprall")
+            if not r:
+                continue
+            artefakt = lambda v: ("ja" if isinstance(v, float) and 0.7 <= v <= 1.3 else
+                                  "–" if not isinstance(v, float) or not math.isfinite(v)
+                                  else "nein")
+            zeilen.append([k, str(r["phasen"]), _z(r["positiv_summe"], 1, " K"),
+                           _z(r["negativ_summe"], 1, " K"), _z(r["verhaeltnis_median"], 2),
+                           artefakt(r["verhaeltnis_median"]), str(r["phasen_ohne"]),
+                           _z(r["verhaeltnis_median_ohne"], 2),
+                           artefakt(r["verhaeltnis_median_ohne"]),
+                           _z(r["wand_median"], 2, " K", True)])
+        t += _tab(["Raum", "Phasen", "positive Fläche", "negative Fläche danach",
+                   "Verhältnis (Median)", "Artefakt", "Phasen ohne bekannte Ereignisse",
+                   "Verhältnis ohne", "Artefakt ohne", "Wandspeicher über die Phase (Median)"],
+                  zeilen)
+        t += ["### Zusammenhänge (Rangkorrelation, 90-%-Intervall über Tage)", "",
+              ("Alle Minuten / ohne bekannte Ereignisse. "
+               + ("" if det.get("wind_vorhanden") else "Wind ist im Verlauf nicht vorhanden.")),
+              ""]
+        groessen_z = [("aussen", "Außentemperatur"), ("a", "a(t)"), ("sonne", "Sonne"),
+                      ("bewoelkung", "Bewölkung"), ("wind", "Wind")]
+        zeilen = []
+        for k in raeume:
+            z = det["raeume"].get(k, {}).get("zusammenhang", {})
+            zeilen.append([k, *(f"{iv(z[g]['alle'])} / {iv(z[g]['ohne'])}" if g in z else "–"
+                                for g, _name in groessen_z)])
+        t += _tab(["Raum", *(n for _g, n in groessen_z)], zeilen)
+        t += ["### Vergleich der Räume", ""]
+        for name, text_ in (("alle", "alle Minuten"), ("ohne", "ohne bekannte Ereignisse")):
+            rv = det.get(f"raumvergleich_{name}")
+            if not rv:
+                continue
+            kor = rv["korrelation"]
+            paare_text = ", ".join(f"{a}/{b} {_z(kor[a][b], 2, '', True)}"
+                                   for i, a in enumerate(raeume) for b in raeume[i + 1:]
+                                   if a in kor and b in kor[a])
+            t += [(f"- **{text_}** ({rv['minuten']} Minuten): erhöht (über {sf.ERHOEHT} K/h) in "
+                   f"mindestens drei Räumen {_z(100 * rv['anteil_mind_3'], 0, ' %')}, in genau "
+                   f"einem {_z(100 * rv['anteil_genau_1'], 0, ' %')}, in keinem "
+                   f"{_z(100 * rv['anteil_keiner'], 0, ' %')}. Korrelation: {paare_text}.")]
+        t += [""]
     datei = ordner() / "bericht_heizkoerper.md"
     datei.write_text("\n".join(t) + "\n", encoding="utf-8")
     return datei
@@ -1005,6 +1223,8 @@ def lauf(eng, schritte: list[str], namen: list[str], kerne: int = 4, ausgabe=pri
             stoerung(namen, kerne, ausgabe)
         elif s == "stoerfaktor":
             stoerfaktor_ablegen(eng, kerne, ausgabe)
+        elif s == "detektor":
+            detektor(eng, kerne, ausgabe)
         elif s == "bericht":
             ausgabe(f"Bericht: {bericht()}")
         else:

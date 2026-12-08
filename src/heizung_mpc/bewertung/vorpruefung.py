@@ -149,13 +149,21 @@ def nach_heizen(d: RaumDaten, reihen: dict[str, np.ndarray], vor: int = 30, nach
     Reihe je Minute (z. B. Fühler, Störgröße). Je Reihe der Mittelwert der Änderung seit dem
     Heizbeginn; ab dem nächsten Heizen wird nicht mehr gemittelt."""
     soll = d.df["soll"].to_numpy(dtype=float) if "soll" in d.df else np.full(len(d.u), np.nan)
+    return nach_heizen_felder(d.u, soll, d.fit_ok, reihen, int(d.index.searchsorted(BEGINN)),
+                              vor, nach)
+
+
+def nach_heizen_felder(u: np.ndarray, soll: np.ndarray, ok: np.ndarray,
+                       reihen: dict[str, np.ndarray], ab: int = 0, vor: int = 30,
+                       nach: int = 180) -> dict:
+    """Wie `nach_heizen`, auf einfachen Feldern je Minute: wirksame Öffnung `u`, Soll, `ok`
+    (Minute ohne bekanntes Ereignis) und die Reihen."""
     sprung = np.r_[False, np.diff(soll) >= SOLL_SPRUNG]
-    ab = int(d.index.searchsorted(BEGINN))
     zeit = np.arange(-vor, nach + 1)
     sammlung: dict[str, dict[str, list]] = {
         a: {n: [] for n in reihen} for a in ("Soll-Sprung", "Puls des Reglers")}
-    for a, e, bis in ereignisse(d.u, ab, len(d.u)):
-        if e - vor < 0 or e + nach >= len(d.u) or (~d.fit_ok[a:min(bis, e + nach) + 1]).any():
+    for a, e, bis in ereignisse(u, ab, len(u)):
+        if e - vor < 0 or e + nach >= len(u) or (~ok[a:min(bis, e + nach) + 1]).any():
             continue
         art = "Soll-Sprung" if sprung[max(a - SPRUNG_FENSTER, 0):a + 1].any() \
             else "Puls des Reglers"

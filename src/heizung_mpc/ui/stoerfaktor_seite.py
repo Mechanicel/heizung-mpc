@@ -17,12 +17,17 @@ from sqlalchemy import Engine
 
 from .. import abfragen
 from .. import stoerfaktor as sf
+from ..bewertung.vorpruefung import nach_heizen_felder
 from ..db import rohwerte
 from ..entitaeten import RAEUME, RAUMNAMEN
 from ..konfig import TZ
-from ..modell.stoergroesse import um_heizende
 from . import anmeldung as anm
-from .abbildungen import stoer_kurven_figur, stoer_raster_figur, stoer_tag_figur
+from .abbildungen import (
+    stoer_kurven_figur,
+    stoer_raster_figur,
+    stoer_rueckprall_figur,
+    stoer_tag_figur,
+)
 
 PFAD = "/stoerfaktor"
 
@@ -45,6 +50,21 @@ def _z(v, stellen: int = 2, vz: bool = True) -> str:
     return f"{v:{'+' if vz else ''}.{stellen}f}".replace(".", ",")
 
 
+def raum_daten(alle: pd.DataFrame, minuten: pd.DataFrame, ohne: bool) -> dict:
+    """Aufbereitung für einen Raum (ohne Oberfläche, damit prüfbar): Reihe, bekannte
+    Ereignisse, die für die Kennzahlen gültige Reihe (`ohne`: ohne Minuten mit bekannten
+    Ereignissen), wirksame Öffnung und Soll je Minute."""
+    s = alle.sort_index()
+    m = minuten.reindex(s.index)
+    ereignisse = sf.bekannte_ereignisse(m)
+    bekannt = ereignisse["bekannt"]
+    werte = s["geglaettet"].where(~bekannt) if ohne else s["geglaettet"]
+    u = (m["ventil"] / 100).where(m["heizt"].fillna(False).astype(bool), 0.0).fillna(0.0)
+    return {"reihe": s, "minuten": m, "ereignisse": ereignisse, "bekannt": bekannt,
+            "werte": werte, "u": u.to_numpy(dtype=float),
+            "soll": m["soll"].to_numpy(dtype=float)}
+
+
 def einrichten(eng: Engine, kopf: Callable[[str], None]) -> None:
     @ui.page(PFAD)
     def stoerfaktor_seite(raum: str = "WZ", datum: str = "") -> None:
@@ -52,99 +72,124 @@ def einrichten(eng: Engine, kopf: Callable[[str], None]) -> None:
         if not sichtbar(eng):
             ui.label("Noch kein Störfaktor gerechnet.").classes("p-6 text-slate-600")
             return
-        alle = sf.lade(eng)
-        meta = sf.meta(eng)
-        raeume = [k for k in RAEUME if k in set(alle["raum"])]
-        letzter = alle.index.max().date()
-        try:
-            gewaehlt = date.fromisoformat(datum) if datum else letzter
-        except ValueError:
-            gewaehlt = letzter
-        zustand = {"raum": raum if raum in raeume else raeume[0], "datum": gewaehlt}
-        breit = alle.pivot_table(index=alle.index, columns="raum", values="geglaettet")
-        breit = breit[raeume]
-        minuten = {k: rohwerte.lade_minuten(eng, k, alle.index.min(),
-                                            alle.index.max() + pd.Timedelta(minutes=1))
-                   for k in raeume}
+        namen = sf.varianten(eng)
+        zustand: dict = {"variante": namen[0], "raum": raum, "datum": None, "ohne": False}
+        geladen: dict = {}
+
+        def lade() -> None:
+            """Reihen der gewählten Variante und das Minutenraster dazu (einmal je Variante)."""
+            v = zustand["variante"]
+            if v not in geladen:
+                alle = sf.lade(eng, variante=v)
+                raeume = [k for k in RAEUME if k in set(alle["raum"])]
+                minuten = {k: rohwerte.lade_minuten(
+                    eng, k, alle.index.min(), alle.index.max() + pd.Timedelta(minutes=1))
+                    for k in raeume}
+                geladen[v] = {"alle": alle, "raeume": raeume, "minuten": minuten,
+                              "meta": sf.meta(eng, v)}
+            g = geladen[v]
+            if zustand["raum"] not in g["raeume"]:
+                zustand["raum"] = g["raeume"][0]
+            if zustand["datum"] is None:
+                try:
+                    zustand["datum"] = date.fromisoformat(datum) if datum else None
+                except ValueError:
+                    zustand["datum"] = None
+                zustand["datum"] = zustand["datum"] or g["alle"].index.max().date()
+
+        def je_raum(k: str) -> dict:
+            g = geladen[zustand["variante"]]
+            return raum_daten(g["alle"][g["alle"]["raum"] == k], g["minuten"][k],
+                              zustand["ohne"])
+
+        @ui.refreshable
+        def kopfzeile() -> None:
+            meta = geladen[zustand["variante"]]["meta"]
+            ui.label(
+                f"Variante „{zustand['variante']}“, aufgebaut auf "
+                f"„{meta.get('aufbauend_auf', '–')}“. {meta.get('stand', '')}. Positiv: Der Raum "
+                "bekommt mehr Wärme, als das Modell erklärt; negativ: weniger. „Gefiltert“ kennt "
+                "nur die Vergangenheit (so viel weiß ein Regler), „geglättet“ auch die Zukunft "
+                "(für die Analyse). Der Fühler meldet in 0,2-K-Stufen: Ein Ereignis verschmiert "
+                "auf grob 15 bis 30 min."
+                + (" Detektor: Das Rauschen der Störgröße ist in allen Räumen gleich und fest; "
+                   "die Reihe dient nur der Analyse." if meta.get("detektor") else "")
+            ).classes("text-sm text-slate-600")
+            if meta.get("regel_erfuellt") is False and not meta.get("detektor"):
+                ui.label("Achtung: Keine Variante mit Heizkörper-Priors hat die Regel erfüllt. "
+                         "Die Störgröße kann deshalb Fehler des Heizkörpers im Modell aufsaugen."
+                         ).classes("text-sm text-red-700")
 
         @ui.refreshable
         def raum_teil() -> None:
             k = zustand["raum"]
-            s = alle[alle["raum"] == k]
+            rd = je_raum(k)
+            s, werte = rd["reihe"], rd["werte"]
             ui.label(f"{RAUMNAMEN[k]}: Uhrzeit × Datum (geglättet, Mittel je halbe Stunde)"
                      ).classes("text-base font-semibold")
-            _plotly(stoer_raster_figur(sf.raster(s["geglaettet"]), ""))
+            markiert = sf.raster(rd["bekannt"].astype(float)) >= 0.5
+            _plotly(stoer_raster_figur(sf.raster(werte), "", markiert=markiert))
+            st = sf.streuung(s["geglaettet"], rd["bekannt"])
+            m = rd["minuten"]
+            zus = sf.zusammenhang(werte, {"a(t)": s["a"], "Außentemperatur": m["aussen"],
+                                          "Sonne": m["sonne"], "Bewölkung": m["bewoelkung"]})
+            voll = (geladen[zustand["variante"]]["meta"].get("heizleistung_voll") or {}).get(k)
+            ui.label(
+                f"Bekannte Ereignisse (Leck/Ausfall, Kalibrierung, Lüften, Kochen): "
+                f"{100 * rd['bekannt'].mean():.0f} % der Zeit, im Raster als Kreuz. Streuung über "
+                f"alle Minuten {_z(st['streuung'], 2, False)} K/h, ohne bekannte Ereignisse "
+                f"{_z(st['streuung_ohne'], 2, False)} K/h (Mittel {_z(st['mittel_ohne'])} K/h)"
+                + (f"; die Heizkörperleistung bei Ventil 100 % ist {_z(voll, 1, False)} K/h laut "
+                   "Modell" if voll else "")
+                + ". Zusammenhang (Korrelation"
+                + (", ohne bekannte Ereignisse" if zustand["ohne"] else ", alle Minuten")
+                + f") mit a(t) {_z(zus['a(t)'])}, Außentemperatur "
+                f"{_z(zus['Außentemperatur'])}, Sonne {_z(zus['Sonne'])}, Bewölkung "
+                f"{_z(zus['Bewölkung'])}. Bei so wenigen Tagen sind das Hinweise, keine Belege."
+            ).classes("text-sm")
             ui.label("Mittel je Wochentag und Stunde").classes("text-base font-semibold")
-            wt = sf.je_wochentag(s["geglaettet"])
+            wt = sf.je_wochentag(werte)
             ui.label("Tage je Wochentag: " + ", ".join(
                 f"{t} {int(n)}" for t, n in wt["Tage"].items())
-                + ". Bei so wenigen Tagen ist das ein Tagesbild, kein Muster.").classes(
-                "text-slate-500 text-sm")
+                + ". Das ist ein Tagesbild, kein Muster.").classes("text-slate-500 text-sm")
             _plotly(stoer_raster_figur(wt.drop(columns="Tage"), ""))
-            m = minuten[k]
-            zus = sf.zusammenhang(s["geglaettet"], {"a(t)": s["a"], "Außentemperatur":
-                                                    m["aussen"], "Sonne": m["sonne"]})
-            voll = (meta.get("heizleistung_voll") or {}).get(k)
-            streu = float(s["geglaettet"].std())
-            ui.label(
-                f"Mittel {_z(s['geglaettet'].mean())} K/h, Streuung {_z(streu, 2, False)} K/h"
-                + (f" (das sind {100 * streu / voll:.0f} % der Heizkörperleistung bei Ventil "
-                   f"100 %, {_z(voll, 1, False)} K/h laut Modell)" if voll else "")
-                + f". Zusammenhang (Korrelation) mit a(t) {_z(zus['a(t)'])}, mit der "
-                f"Außentemperatur {_z(zus['Außentemperatur'])}, mit der Sonne "
-                f"{_z(zus['Sonne'])}. Folgt die Störgröße stark a(t), fehlt etwas bei "
-                "Steigleitung oder Hausheizprofil.").classes("text-sm")
+            ui.label("Rückprall-Test").classes("text-base font-semibold")
+            rp = sf.rueckprall(s["geglaettet"].to_numpy())
+            if len(rp):
+                bekannt = rd["bekannt"].to_numpy()
+                rp["bekannt"] = [bool(bekannt[a:e].any())
+                                 for a, e in zip(rp["beginn"], rp["ende"], strict=True)]
+                rp["zeit"] = [f"{s.index[a]:%d.%m. %H:%M}" + (" *" if b else "")
+                              for a, b in zip(rp["beginn"], rp["bekannt"], strict=True)]
+                frei = rp[~rp["bekannt"]]
+                ui.label(
+                    f"{len(rp)} positive Phasen (über {sf.SCHWELLE_PHASE} K/h, mindestens "
+                    f"{sf.PHASE_MIN} min), davon {len(frei)} ohne bekanntes Ereignis. "
+                    "Verhältnis negative Fläche danach / positive Fläche im Median: "
+                    f"{_z(rp['verhaeltnis'].median(), 2, False)} (alle), "
+                    f"{_z(frei['verhaeltnis'].median(), 2, False)} (ohne bekannte Ereignisse). "
+                    "Zwischen 0,7 und 1,3 gilt der Rückprall als Artefakt: Störgröße und "
+                    "Wandspeicher teilen sich dieselbe Wärme. * = mit bekanntem Ereignis."
+                ).classes("text-sm")
+                _plotly(stoer_rueckprall_figur(rp))
+            else:
+                ui.label("Keine positive Phase gefunden.").classes("text-sm text-slate-600")
 
         @ui.refreshable
         def tag_teil() -> None:
+            g = geladen[zustand["variante"]]
             k, tag = zustand["raum"], zustand["datum"]
             von = pd.Timestamp(tag, tz=TZ)
-            s = alle[(alle["raum"] == k) & (alle.index >= von)
-                     & (alle.index < von + pd.Timedelta(days=1))]
+            a = g["alle"]
+            s = a[(a["raum"] == k) & (a.index >= von) & (a.index < von + pd.Timedelta(days=1))]
             _plotly(stoer_tag_figur(s, abfragen.tag(eng, k, tag), k, tag))
 
-        def setze(raum_neu: str | None = None, tage: int = 0, datum_neu: str | None = None):
-            if raum_neu:
-                zustand["raum"] = raum_neu
-                raum_teil.refresh()
-            if datum_neu:
-                zustand["datum"] = date.fromisoformat(datum_neu)
-            zustand["datum"] += timedelta(days=tage)
-            datum_feld.value = zustand["datum"].isoformat()
-            tag_teil.refresh()
-
-        with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-3"):
-            ui.label("Störfaktor: unbekannte Zusatzwärme auf die Raumluft").classes(
-                "text-lg font-semibold")
-            regel = meta.get("regel_erfuellt")
-            ui.label(
-                f"Variante „{meta.get('variante', '–')}“, aufgebaut auf "
-                f"„{meta.get('aufbauend_auf', '–')}“. {meta.get('stand', '')}. Positiv: Der Raum "
-                "bekommt mehr Wärme, als das Modell aus Heizkörper, Hausheizung, Sonne und "
-                "Verlusten erklärt; negativ: weniger. „Gefiltert“ kennt nur die Vergangenheit "
-                "(so viel weiß ein Regler), „geglättet“ auch die Zukunft (für die Analyse). Der "
-                "Fühler meldet in 0,2-K-Stufen: Ein Ereignis verschmiert auf grob 15 bis 30 min."
-            ).classes("text-sm text-slate-600")
-            if regel is False:
-                ui.label("Achtung: Keine Variante mit Heizkörper-Priors hat die Regel erfüllt. "
-                         "Die Störgröße kann deshalb Fehler des Heizkörpers im Modell aufsaugen."
-                         ).classes("text-sm text-red-700")
-            ui.label("Diese Reihe verrät, wann jemand zuhause ist. Keine Bilder oder Auszüge "
-                     "weitergeben oder ins Repo legen.").classes("text-sm text-slate-500")
-            with ui.row().classes("items-end gap-4"):
-                ui.select({k: RAUMNAMEN[k] for k in raeume}, value=zustand["raum"],
-                          label="Raum", on_change=lambda e: setze(raum_neu=e.value)
-                          ).classes("w-48")
-                ui.button("◀", on_click=lambda: setze(tage=-1)).props("flat")
-                datum_feld = ui.input("Tag", value=zustand["datum"].isoformat()).props(
-                    "type=date")
-                datum_feld.on("change", lambda e: setze(datum_neu=datum_feld.value)
-                              if datum_feld.value else None)
-                ui.button("▶", on_click=lambda: setze(tage=1)).props("flat")
-            raum_teil()
-            ui.label("Tagesansicht").classes("text-base font-semibold mt-2")
-            tag_teil()
-
+        @ui.refreshable
+        def vergleich_teil() -> None:
+            g = geladen[zustand["variante"]]
+            raeume = g["raeume"]
+            je = {k: je_raum(k) for k in raeume}
+            breit = pd.DataFrame({k: je[k]["werte"] for k in raeume})
             ui.label("Vergleich der Räume").classes("text-base font-semibold mt-2")
             rv = sf.raumvergleich(breit)
             korr = rv["korrelation"]
@@ -160,17 +205,73 @@ def einrichten(eng: Engine, kopf: Callable[[str], None]) -> None:
                 f"{100 * rv['anteil_je_anzahl'].get(0, 0.0):.0f} %. Gleichzeitig in allen Räumen "
                 "spricht für Haus oder Hausheizung, nur in einem Raum für Menschen oder Geräte."
             ).classes("text-sm")
-
-            ui.label("Selbstkontrolle: Verlauf um das Ende der Heizphasen").classes(
-                "text-base font-semibold mt-2")
+            ui.label("Selbstkontrolle: Verlauf nach dem Heizende, getrennt nach Auslöser"
+                     ).classes("text-base font-semibold mt-2")
             kurven, zeit = {}, np.arange(0)
             for k in raeume:
-                s, m = alle[alle["raum"] == k], minuten[k]
-                u = (m["ventil"] / 100).where(m["heizt"].fillna(False).astype(bool), 0.0)
-                u = u.reindex(s.index).fillna(0.0).to_numpy()
-                zeit, mittel, n = um_heizende(s["geglaettet"].to_numpy(), u)
-                kurven[f"{k} ({n} Heizphasen)"] = mittel
+                rd = je[k]
+                # Heizphasen mit bekannten Ereignissen im Fenster zählen nie mit
+                v = nach_heizen_felder(rd["u"], rd["soll"], ~rd["bekannt"].to_numpy(),
+                                       {"Störgröße": rd["reihe"]["geglaettet"].to_numpy()})
+                zeit = np.array(v["zeit"])
+                for art in ("Soll-Sprung", "Puls des Reglers"):
+                    if v[art]["n"]:
+                        kurven[f"{k} {art} ({v[art]['n']})"] = np.array(v[art]["Störgröße"])
             _plotly(stoer_kurven_figur(zeit, kurven, ""))
-            ui.label("Springt die Störgröße regelmäßig nach dem Heizen nach oben, stimmt der "
-                     "Heizkörper im Modell nicht (zu wenig oder zu späte Wärme) – dann ist es "
-                     "keine Störung von außen.").classes("text-sm text-slate-600")
+            ui.label("Der Regler heizt gerade dann, wenn der Raum unerwartet abkühlt; nach "
+                     "seinen Pulsen kehrt die Störgröße deshalb schon von selbst zum Mittel "
+                     "zurück. Steigt sie auch nach einem Soll-Sprung aus dem Zeitplan, stimmt "
+                     "der Heizkörper im Modell nicht (zu wenig oder zu späte Wärme)."
+                     ).classes("text-sm text-slate-600")
+
+        def alles_neu() -> None:
+            lade()
+            for teil in (kopfzeile, raum_teil, tag_teil, vergleich_teil):
+                teil.refresh()
+
+        def setze(raum_neu: str | None = None, tage: int = 0, datum_neu: str | None = None):
+            if raum_neu:
+                zustand["raum"] = raum_neu
+                raum_teil.refresh()
+            if datum_neu:
+                zustand["datum"] = date.fromisoformat(datum_neu)
+            zustand["datum"] += timedelta(days=tage)
+            datum_feld.value = zustand["datum"].isoformat()
+            tag_teil.refresh()
+
+        def setze_variante(name: str) -> None:
+            zustand["variante"] = name
+            alles_neu()
+
+        def setze_ohne(wert: bool) -> None:
+            zustand["ohne"] = bool(wert)
+            raum_teil.refresh()
+            vergleich_teil.refresh()
+
+        lade()
+        with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-3"):
+            ui.label("Störfaktor: unbekannte Zusatzwärme auf die Raumluft").classes(
+                "text-lg font-semibold")
+            kopfzeile()
+            ui.label("Diese Reihe verrät, wann jemand zuhause ist. Keine Bilder oder Auszüge "
+                     "weitergeben oder ins Repo legen.").classes("text-sm text-slate-500")
+            with ui.row().classes("items-end gap-4"):
+                ui.select(namen, value=zustand["variante"], label="Variante",
+                          on_change=lambda e: setze_variante(e.value)).classes("w-48")
+                ui.select({k: RAUMNAMEN[k] for k in geladen[zustand["variante"]]["raeume"]},
+                          value=zustand["raum"], label="Raum",
+                          on_change=lambda e: setze(raum_neu=e.value)).classes("w-48")
+                ui.switch("ohne bekannte Ereignisse",
+                          on_change=lambda e: setze_ohne(e.value))
+                ui.button("◀", on_click=lambda: setze(tage=-1)).props("flat")
+                datum_feld = ui.input("Tag", value=zustand["datum"].isoformat()).props(
+                    "type=date")
+                datum_feld.on("change", lambda e: setze(datum_neu=datum_feld.value)
+                              if datum_feld.value else None)
+                ui.button("▶", on_click=lambda: setze(tage=1)).props("flat")
+            raum_teil()
+            ui.label("Tagesansicht").classes("text-base font-semibold mt-2")
+            ui.label("Bekannte Ereignisse sind im obersten Feld farbig hinterlegt (Legende)."
+                     ).classes("text-slate-500 text-sm")
+            tag_teil()
+            vergleich_teil()

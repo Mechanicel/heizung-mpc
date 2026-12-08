@@ -88,3 +88,24 @@ def test_neues_endmodell_ist_versuch_bis_zur_aktivierung(test_engine) -> None:
     assert dbm.lade_final(test_engine, "WZ")["id"] == zweites
     assert "versuch" not in dbm.lade_final(test_engine, "WZ")["zusatz"]
     assert dbm.lade_final(test_engine, "WZ", versuch=True) is None
+
+
+def test_stoerfaktor_mehrere_varianten(test_engine) -> None:
+    """Zwei Varianten nebeneinander: Ablegen ersetzt nur die eigene Variante."""
+    from heizung_mpc import stoerfaktor as sf
+
+    idx = pd.date_range("2030-01-07", periods=3, freq="min", tz="Europe/Berlin")
+
+    def reihe(wert: float) -> dict[str, pd.DataFrame]:
+        return {"WZ": pd.DataFrame({s: wert for s in sf.SPALTEN}, index=idx)}
+
+    assert not sf.vorhanden(test_engine)
+    sf.speichere(test_engine, "C2", reihe(1.0), {"aufbauend_auf": "B2"})
+    sf.speichere(test_engine, "Detektor", reihe(2.0), {"detektor": True})
+    sf.speichere(test_engine, "C2", reihe(3.0), {"aufbauend_auf": "B2"}, standard=False)
+    assert sf.vorhanden(test_engine)
+    assert sf.varianten(test_engine) == ["Detektor", "C2"]  # Standard zuerst
+    assert sf.lade(test_engine)["geglaettet"].tolist() == [2.0, 2.0, 2.0]
+    assert sf.lade(test_engine, variante="C2")["geglaettet"].tolist() == [3.0, 3.0, 3.0]
+    assert sf.meta(test_engine)["detektor"] is True
+    assert sf.meta(test_engine, "C2")["aufbauend_auf"] == "B2"

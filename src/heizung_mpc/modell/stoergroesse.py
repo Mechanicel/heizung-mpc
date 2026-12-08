@@ -41,6 +41,20 @@ def glaette(xs: np.ndarray, ps: np.ndarray, fk: np.ndarray, dk: np.ndarray, q: n
     return xg, pg
 
 
+# Detektor (PLAN.md „Unerklärte Wärme erklären“, Schritt 4): Rauschen der Störgröße fest und in
+# allen Räumen gleich, 0,13 K/h je √min. Damit wandert sie in 45 min um etwa 0,9 K/h: Ein
+# Sprung von 1 K/h wird in 30 bis 60 min sichtbar, ohne dass die Reihe jeder Fühlerstufe folgt.
+Q_DETEKTOR = 0.13 / 60.0
+
+
+def detektor_modell(m: Modell) -> Modell:
+    """Dasselbe Modell mit Störgröße als Random Walk und festem Rauschen `Q_DETEKTOR`; alle
+    anderen Größen bleiben. Nur zur Analyse, nicht für die Vorhersage."""
+    name = rm.struktur_name(m.struktur.name.removesuffix("dr").removesuffix("d")
+                            if "d" in m.struktur.zustaende else m.struktur.name, stoer="d")
+    return Modell(rm.STRUKTUREN[name], m.werte | {"q_d": Q_DETEKTOR})
+
+
 def verlauf(d: RaumDaten, m: Modell) -> pd.DataFrame:
     """Störgröße je Minute in K/h: gefiltert und geglättet, je mit Standardabweichung."""
     s = m.struktur
@@ -49,12 +63,15 @@ def verlauf(d: RaumDaten, m: Modell) -> pd.DataFrame:
     i_d = s.zustaende.index("d")
     xs, ps, fk, dk = m.filter_mit_uebergaengen(d)
     xg, pg = glaette(xs, ps, fk, dk, rm.rauschen(s, m.werte))
-    return pd.DataFrame({
+    erg = pd.DataFrame({
         "gefiltert": 60.0 * xs[:, i_d],
         "sd_gefiltert": 60.0 * np.sqrt(np.clip(ps[:, i_d, i_d], 0.0, None)),
         "geglaettet": 60.0 * xg[:, i_d],
         "sd_geglaettet": 60.0 * np.sqrt(np.clip(pg[:, i_d, i_d], 0.0, None)),
     }, index=d.index)
+    if "w" in s.zustaende:  # geschätzter Wandspeicher (°C), für den Rückprall-Test
+        erg["wand"] = xg[:, s.zustaende.index("w")]
+    return erg
 
 
 def heizleistung_voll(m: Modell, t_raum: float = 20.0) -> float:

@@ -529,7 +529,7 @@ def _parser() -> argparse.ArgumentParser:
                "(Basis 2, B1, B2) schätzen und bewerten; nur Labor")
     p.add_argument("--schritte", nargs="+", default=["bericht"],
                    choices=("map", "walkforward", "pulsantwort", "profil", "residuen",
-                            "abschnitte", "stoerung", "stoerfaktor", "bericht"))
+                            "abschnitte", "stoerung", "stoerfaktor", "detektor", "bericht"))
     p.add_argument("--varianten", nargs="+", default=["Basis 2", "B1", "B2"],
                    help="Basis 2, B1, B2 oder „ohne“ (die bessere von B1/B2 ohne Totbereich)")
     p.add_argument("--kerne", type=int, default=4)
