@@ -916,7 +916,10 @@ def bericht(namen: list[str] | None = None) -> Path:
         t += ["## Pulsantwort (lange Pulse, ab Pulsbeginn)", "",
               ("Höhenfehler = höchster vorhergesagter Wert minus höchste Meldung. Zeitfehler = "
                "Minute der vorhergesagten Spitze minus Minute der gemessenen (positiv: im "
-               "Modell später). Je Mittel und mittlerer Betrag."), ""]
+               "Modell später). Je Mittel und mittlerer Betrag. „auf dem Raster“: Der Fühler "
+               "erreicht seine höchste Stufe schon an der Stufengrenze, die stufenlose "
+               "Vorhersage ihren Höchstwert später; für diese Spalten liegt auch die "
+               "Vorhersage auf dem 0,2-K-Raster (soweit schon so gerechnet)."), ""]
         zeilen = []
         for n in mit_pa:
             kz = pa.kennzahlen(pd.read_parquet(pa.datei(n)))
@@ -928,11 +931,15 @@ def bericht(namen: list[str] | None = None) -> Path:
                                _z(100 * z.gleiche_stufe, 0, " %"),
                                _z(getattr(z, "zeitfehler_mittel", np.nan), 0, " min", True),
                                _z(getattr(z, "zeitfehler_betrag", np.nan), 0, " min"),
+                               _z(getattr(z, "zeitfehler_raster_mittel", np.nan), 0, " min",
+                                  True),
+                               _z(getattr(z, "zeitfehler_raster_betrag", np.nan), 0, " min"),
                                _z(z.spitze_spaeter_min, 0, " min", True),
                                _z(z.betrag_ende, 2, " K")])
         t += _tab(["Variante", "Raum", "Ereignisse", "Höhenfehler (Mittel)",
                    "Höhenfehler (Betrag)", "≤ 1 Stufe", "dieselbe Stufe", "Zeitfehler (Mittel)",
-                   "Zeitfehler (Betrag)", "Zeitfehler (Median)", "ab Pulsende (Betrag)"], zeilen)
+                   "Zeitfehler (Betrag)", "auf dem Raster (Mittel)", "auf dem Raster (Betrag)",
+                   "Zeitfehler (Median)", "ab Pulsende (Betrag)"], zeilen)
 
     mit_neu = [n for n in namen if (_lade("map", n) or {}).get("neue")]
     if mit_neu:

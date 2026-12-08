@@ -164,7 +164,12 @@ def simulierte_daten(d: RaumDaten, m: Modell, seed: int) -> RaumDaten:
     # Meldung liegt an der Stufengrenze: steigend um den Versatz zu hoch gemeldet (Rundung)
     fuehler = pd.Series(np.round(luft / 0.2) * 0.2, index=d.index)
     y, sig, rtg = messungen(fuehler, pd.Series(d.fit_ok, index=d.index), mit_richtung=True)
-    return dataclasses.replace(d, y=y, sigma=sig, richtung=rtg, fuehler=fuehler.to_numpy())
+    # auch im Minutenraster ersetzen: Modelle, die Lüften oder den Kalibrier-Stoß abbilden,
+    # lesen ihre zusätzlichen Messungen von dort (`RaumDaten.messung`)
+    df = (d.df.assign(fuehler_korr=fuehler.to_numpy())
+          if "fuehler_korr" in d.df.columns and len(d.df) == len(d.u) else d.df)
+    return dataclasses.replace(d, y=y, sigma=sig, richtung=rtg, fuehler=fuehler.to_numpy(),
+                               df=df)
 
 
 def referenz_simulation(d: RaumDaten, m: Modell, train: Zeitraum = TRAIN, n: int = 20) -> dict:

@@ -13,6 +13,10 @@ für einzelne Prüffälle (`nachwaerme.py`).
   dem Filterstand bis zum Start.
 - **Ab Pulsbeginn:** Vorhersage vor dem Heizen mit den tatsächlichen Ventilbefehlen – so
   müsste ein Regler planen. **Ab Pulsende:** nur die Nachwärme bei geschlossenem Ventil.
+- **Zeitfehler auf dem Raster:** Der Fühler erreicht seine höchste Stufe, sobald die
+  Temperatur die Stufengrenze überschreitet – früher als der stufenlose Höchstwert der
+  Vorhersage. Für den fairen Vergleich der Lage wird deshalb auch die Vorhersage auf das
+  0,2-K-Raster gelegt und die erste Minute ihrer höchsten Stufe genommen.
 - **Fehler der Spitze:** höchster vorhergesagter Wert minus höchste Fühlermeldung im Fenster.
   Der Fühler meldet in 0,2-K-Stufen: Ein Fehler bis 0,1 K heißt „dieselbe Stufe“, bis 0,3 K
   „höchstens eine Stufe daneben“.
@@ -95,6 +99,9 @@ def werte_ereignis(d: RaumDaten, m: Modell, start: int, ende: int, bis: int,
         "spitze_nach_min": int(hor_s[i_ist]) - (ende - start),  # Minuten nach dem Pulsende
         "fehler_beginn": float(mu_s[i_mod]) - spitze,
         "spitze_modell_nach_min": int(hor_s[i_mod]) - (ende - start),
+        # Vorhersage auf dem 0,2-K-Raster des Fühlers: erste Minute der höchsten Stufe
+        "spitze_modell_raster_nach_min": int(hor_s[int(np.nanargmax(
+            np.round(mu_s / 0.2)))]) - (ende - start),
         "mae_beginn": float(np.nanmean(np.abs(mu_s - ist_s))),
         "fehler_bleibt": t_start - spitze,
     }
@@ -227,6 +234,11 @@ def kennzahlen(alle: pd.DataFrame) -> pd.DataFrame:
                                             - s["spitze_nach_min"]).mean()),
                 "zeitfehler_betrag": float((s["spitze_modell_nach_min"]
                                             - s["spitze_nach_min"]).abs().mean()),
+                **({"zeitfehler_raster_mittel": float(
+                    (s["spitze_modell_raster_nach_min"] - s["spitze_nach_min"]).mean()),
+                    "zeitfehler_raster_betrag": float(
+                    (s["spitze_modell_raster_nach_min"] - s["spitze_nach_min"]).abs().mean())}
+                   if "spitze_modell_raster_nach_min" in s else {}),
             })
     return pd.DataFrame(zeilen)
 

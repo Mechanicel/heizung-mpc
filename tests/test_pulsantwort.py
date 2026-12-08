@@ -53,6 +53,8 @@ def test_ereignis_auf_synthetischen_daten(kw) -> None:
     assert np.isfinite(z["fehler_beginn"]) and np.isfinite(z["mae_beginn"])
     assert z["hub"] >= 0 and z["fehler_bleibt"] == pytest.approx(-z["hub"])
     assert "fehler_blueprint_ende" not in z  # ohne die Verläufe des heutigen Modells
+    # auf dem Raster erreicht die Vorhersage ihre höchste Stufe nie später als stufenlos
+    assert z["spitze_modell_raster_nach_min"] <= z["spitze_modell_nach_min"]
 
 
 def test_kennzahlen_je_raum_und_klasse() -> None:
