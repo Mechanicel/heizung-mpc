@@ -46,6 +46,6 @@ def test_engine(test_db_url):
     yield eng
     with eng.begin() as c:  # Tabellen leeren, Schema bleibt
         c.execute(text("TRUNCATE bewertungen, vorhersagen, modelle, minuten, rohwerte, "
-                       "export_stand, entitaeten, einstellungen, laeufe RESTART IDENTITY "
-                       "CASCADE"))
+                       "export_stand, entitaeten, einstellungen, laeufe, stoerfaktor "
+                       "RESTART IDENTITY CASCADE"))
     eng.dispose()

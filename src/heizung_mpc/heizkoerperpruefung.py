@@ -18,6 +18,8 @@ Schritte je Variante (Ergebnisse unter <daten>/modell/heizkoerper/):
   profil       Profil von log L + log Prior für tau_hk, r_h, k_steig, Totzeit, q_a
   residuen     Residuen je Phase gegen die Referenz aus Simulationen des Modells
   stoerung     (nur C1/C2) Selbstkontrollen des Störgrößen-Zustands
+  stoerfaktor  Störgröße je Minute der besten C-Variante in die Datenbank (für die Seite
+               „Störfaktor“ der Oberfläche)
   bericht      Bericht neu schreiben
 
 Es wird nichts aktiviert.
@@ -362,6 +364,31 @@ def stoerung(namen: list[str], kerne: int = 4, ausgabe=print) -> None:
             json.dumps({r["k"]: r for r in res}), encoding="utf-8")
 
 
+def _w_reihe(k: str, name: str) -> dict:
+    """Ein Raum: Störgröße je Minute ab Trainingsbeginn, dazu a(t) und die Bezugsleistung."""
+    m = _lade("map", name)
+    modell = Modell(rm.STRUKTUREN[m["strukturen"][k]], _zahlen(m["fits"][k]["werte"]))
+    d = lade_raumdaten(k)
+    v = sg.verlauf(d, modell)
+    v["a"] = modell.a_verlauf(d)
+    return {"k": k, "reihe": v[v.index >= BEGINN],
+            "heizleistung_voll": sg.heizleistung_voll(modell)}
+
+
+def stoerfaktor_ablegen(eng, kerne: int = 4, ausgabe=print) -> None:
+    """Störgröße je Raum und Minute der besten C-Variante in die Tabelle `stoerfaktor`."""
+    from . import stoerfaktor as sf
+
+    name = beste_c()
+    m = _lade("map", name)
+    res = verteile(_w_reihe, [(k, name) for k in m["fits"]], kerne, lambda s: None)
+    n = sf.speichere(eng, name, {r["k"]: r["reihe"] for r in res}, {
+        "aufbauend_auf": m["aufbauend_auf"], "regel_erfuellt": m.get("regel_erfuellt"),
+        "heizleistung_voll": {r["k"]: r["heizleistung_voll"] for r in res},
+        "stand": db.stand_zeile()})
+    ausgabe(f"Störfaktor „{name}“: {n} Minuten in der Datenbank")
+
+
 def beste_c() -> str:
     """Die C-Variante mit der kleineren Abweichung „mit Änderung“ (60 min) unter denen, die
     gegen ihre Grundlage „nicht schlechter“ sind; erfüllt keine die Regel, die mit der
@@ -658,6 +685,8 @@ def lauf(eng, schritte: list[str], namen: list[str], kerne: int = 4, ausgabe=pri
             residuen(namen, kerne, ausgabe)
         elif s == "stoerung":
             stoerung(namen, kerne, ausgabe)
+        elif s == "stoerfaktor":
+            stoerfaktor_ablegen(eng, kerne, ausgabe)
         elif s == "bericht":
             ausgabe(f"Bericht: {bericht()}")
         else:

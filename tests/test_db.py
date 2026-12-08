@@ -12,7 +12,8 @@ pytestmark = pytest.mark.db
 def test_schema_vollstaendig(test_engine) -> None:
     tabellen = set(inspect(test_engine).get_table_names())
     assert {"rohwerte", "entitaeten", "export_stand", "minuten", "modelle", "vorhersagen",
-            "bewertungen", "laeufe", "einstellungen", "alembic_version"} <= tabellen
+            "bewertungen", "laeufe", "einstellungen", "stoerfaktor",
+            "alembic_version"} <= tabellen
 
 
 def test_lauf_protokoll_und_sperre(test_engine) -> None:

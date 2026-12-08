@@ -152,11 +152,23 @@ def _setup_felder() -> str:
 # ---------------------------------------------------------------- gemeinsame Teile
 
 
+_navigation: dict = {"eng": None}  # die Engine der laufenden Oberfläche (für `_seiten`)
+
+
+def _stoerfaktor_sichtbar() -> bool:
+    """Die Seite „Störfaktor“ erscheint nur mit gesetztem Passwort und vorhandenen Werten."""
+    from .stoerfaktor_seite import sichtbar
+
+    return _navigation["eng"] is not None and sichtbar(_navigation["eng"])
+
+
 def _seiten() -> tuple[tuple[str, str], ...]:
     """Navigation: in der Prod-Instanz ohne Versuchsseiten, mit Deploy-Status falls vorhanden."""
     konfig = lade_konfig()
     seiten = tuple(s for s in SEITEN
                    if not (konfig.app_mode == "prod" and s[0] == "/identifizierbarkeit"))
+    if _stoerfaktor_sichtbar():
+        seiten += (("/stoerfaktor", "Störfaktor"),)
     if konfig.app_mode != "prod":
         seiten += (("/berichte", "Berichte"),)
     if konfig.deploy_protokoll is not None:
@@ -852,6 +864,10 @@ def starte(eng: Engine | None = None) -> None:
     eng = eng or engine()
     _anmeldung_einrichten(eng, konfig)
     _seiten_einrichten(eng)
+    from .stoerfaktor_seite import einrichten as stoerfaktor_einrichten
+
+    _navigation["eng"] = eng
+    stoerfaktor_einrichten(eng, _kopf)
     _auswertungsseiten_einrichten(eng)
     if konfig.app_mode != "prod":
         _identifizierbarkeit_seite(eng)
