@@ -160,7 +160,7 @@ def simulierte_daten(d: RaumDaten, m: Modell, seed: int) -> RaumDaten:
     rausch = np.random.default_rng(seed).normal(size=(len(d.u), len(q)))
     luft = rm.simuliere_rauschen(a0, a1, b, s.luft, m.werte["gamma"], m.u(d), a_arr,
                                  m.a_steig(d, a_arr), d.t_aussen, d.sonne, d.nachbarn(),
-                                 np.full(len(q), d.t0), q, rausch, m.hk_exp)
+                                 rm.anfangszustand(s, d.t0), q, rausch, m.hk_exp)
     # Meldung liegt an der Stufengrenze: steigend um den Versatz zu hoch gemeldet (Rundung)
     fuehler = pd.Series(np.round(luft / 0.2) * 0.2, index=d.index)
     y, sig, rtg = messungen(fuehler, pd.Series(d.fit_ok, index=d.index), mit_richtung=True)

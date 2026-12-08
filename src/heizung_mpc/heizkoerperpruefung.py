@@ -323,7 +323,11 @@ def _w_residuen(k: str, name: str) -> dict:
     d = lade_raumdaten(k)
     befunde = {b.phase: vars(b) for b in dg.phasenbefunde(
         dg.standardisierte_residuen(d, modell, TRAIN))}
-    return {"k": k, "befunde": befunde, "referenz": dg.referenz_simulation(d, modell, TRAIN)}
+    # Random Walk (…d): Frei simuliert läuft die Störgröße ohne Messungen beliebig weit weg;
+    # eine Referenz aus solchen Läufen sagt nichts. Dann nur die Befunde.
+    frei_laufend = modell.struktur.name.endswith("d")
+    return {"k": k, "befunde": befunde,
+            "referenz": {} if frei_laufend else dg.referenz_simulation(d, modell, TRAIN)}
 
 
 def _w_stoerung(k: str, name: str) -> dict:
@@ -595,7 +599,8 @@ def bericht(namen: list[str] | None = None) -> Path:
         t += ["## Residuen nach dem Heizen (Training)", "",
               ("Mittel und Streuung der standardisierten Residuen je Phase; in eckigen Klammern "
                "die Spanne aus Simulationen des Modells selbst. Mittel über 0: Der Raum ist "
-               "wärmer als vorhergesagt."), ""]
+               "wärmer als vorhergesagt. Für C1 gibt es keine Spanne: Ein frei simulierter "
+               "Random Walk läuft ohne Messungen beliebig weit weg."), ""]
         zeilen = []
         for n in mit_res:
             rs = _lade("residuen", n)
