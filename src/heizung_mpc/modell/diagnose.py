@@ -158,7 +158,7 @@ def simulierte_daten(d: RaumDaten, m: Modell, seed: int) -> RaumDaten:
     a_arr = m.a_verlauf(d)
     q = rm.rauschen(s, m.werte)
     rausch = np.random.default_rng(seed).normal(size=(len(d.u), len(q)))
-    luft = rm.simuliere_rauschen(a0, a1, b, s.luft, m.werte["gamma"], m.u(d), a_arr,
+    luft = rm.simuliere_rauschen(a0, a1, b, s.mess, m.werte["gamma"], m.u(d), a_arr,
                                  m.a_steig(d, a_arr), m.t_aussen(d), d.sonne, d.nachbarn(),
                                  rm.anfangszustand(s, d.t0), q, rausch, m.hk_exp)
     # Meldung liegt an der Stufengrenze: steigend um den Versatz zu hoch gemeldet (Rundung)

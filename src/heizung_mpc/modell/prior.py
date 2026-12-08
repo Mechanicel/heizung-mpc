@@ -44,7 +44,7 @@ SD_HK_GROESSE = math.log(1.5)
 # gemeinsame Abkühlzeit (gleiche Bauart): je Raum nur wenig Abweichung durch den Einbau
 SD_TAU_SCHMAL = math.log(1.15)
 SCHWACH = ("tau_lade", "r_h", "tau_la", "tau_lw", "r_w", "tau_wa", "q_h", "q_a", "q_w",
-           "q_d", "tau_d")
+           "q_d", "tau_d", "tau_wk", "r_x", "s_n", "s_m", "tau_s")
 # Größen, die null sein können: Prior um null (Normalverteilung), Standardabweichung in
 # K/min. ANNAHME zur Größenordnung: Sonne bis etwa 0,5 K/h je Fenstereinheit, Steigleitung
 # bis etwa 1 K/h, konstante Zusatzwärme bis etwa 0,5 K/h. Ohne Information aus den Daten

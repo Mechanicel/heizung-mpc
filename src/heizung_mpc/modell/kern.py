@@ -1,4 +1,4 @@
-"""Rechenkern mit fester Zahl der Zustände (1 bis 4) für das lineare Raummodell.
+"""Rechenkern mit fester Zahl der Zustände (1 bis 6) für das lineare Raummodell.
 
 Die allgemeinen Kerne in `raummodell` (`_kalman_kern`, `vorhersagen_mehrere`) rechnen mit
 Schleifen über die Zahl der Zustände, die erst zur Laufzeit feststeht. Hier steht dieselbe
@@ -11,7 +11,7 @@ Ergebnisse sind Bit für Bit gleich (geprüft in tests/test_kern.py). Wer dort d
 ändert, muss sie hier genauso ändern, sonst schlägt der Test fehl.
 
 Nicht abgedeckt (dafür bleiben die allgemeinen Kerne): der nichtlineare Heizkörper
-(`hk_exp` ≠ 1), mehr als vier Zustände und Vorhersagen mit eigener Stellgröße oder mit
+(`hk_exp` ≠ 1), mehr als sechs Zustände und Vorhersagen mit eigener Stellgröße oder mit
 Nachbarkopplung.
 
 Dieses Modul ruft bewusst keine übersetzten Funktionen aus anderen Dateien auf: numba merkt
@@ -26,7 +26,8 @@ import numpy as np
 from numba import njit
 
 LOG_2PI = float(np.log(2 * np.pi))
-MAX_ZUSTAENDE = 4  # der vierte ist der Störgrößen-Zustand (Strukturen …d, …dr)
+# Heizkörper, Luft, Wand, dazu wahlweise Wasserspeicher, Fühler und Störgröße
+MAX_ZUSTAENDE = 6
 
 
 def _baue(nz: int):

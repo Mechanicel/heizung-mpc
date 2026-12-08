@@ -20,6 +20,10 @@ Strukturen:
     …d     + Störgrößen-Zustand d (unbekannte Zusatzwärme auf die Luft, K/min, ohne
            Eingangsdaten): T_a' += d, d' = 0 (Random Walk über sein Rauschen q_d)
     …dr    wie …d, aber d kehrt zu 0 zurück: d' = −d/τ_d
+    …2     Heizkörper mit zwei Speichern: Das Ventil lädt das Wasser (T_x), das Wasser den
+           Körper (T_h), der Körper gibt an die Luft ab
+    …s     Trägheit des Fühlers: Die Messung ist T_s mit T_s' = (T_a − T_s)/τ_s
+Die Anhänge lassen sich verbinden (Reihenfolge 2, s, d/dr), z. B. LHWT2s oder LHWT2dr.
 
 Für einen späteren EKF (z. B. Heizkörperleistung ~ ΔT^1,3) wird nur die Vorhersage
 in `kalman_lauf` ersetzt (siehe kalman.py).
@@ -117,6 +121,15 @@ PARAMETER: tuple[Param, ...] = (
     # geschätzt: Kalibrier-Stoß (Ventil fährt ganz auf, ohne dass HA es zeigt) und Lüften
     Param("kal_dauer", 0.0, 30.0, False, 3.0, "min", "Dauer des Kalibrier-Stoßes bei 100 %"),
     Param("k_fenster", 0.0, 0.05, False, 0.005, "1/min", "Zusatzverlust bei offenem Fenster"),
+    # Heizkörper-Dynamik (PLAN.md „Unerklärte Wärme erklären“, Schritt 3), nur wenn
+    # ausdrücklich geschätzt
+    Param("tau_wk", 0.3, 120.0, True, 5.0, "min", "Kopplung Wasser → Heizkörper (Wasserseite)"),
+    Param("r_x", 0.02, 50.0, True, 0.5, "–", "Wärmekapazität Wasser / Heizkörper"),
+    Param("f_str", 0.0, 0.8, False, 0.2, "–", "Anteil der Heizkörperwärme direkt auf die Wand"),
+    Param("s_n", 0.3, 8.0, True, 1.5, "–", "S-Kurve des Ventils: Steilheit"),
+    Param("s_m", 0.02, 50.0, True, 1.0, "–", "S-Kurve des Ventils: Lage"),
+    Param("tz_fluss", 0.0, 10.0, False, 0.5, "min", "Totzeit-Zuschlag je (1/Öffnung − 1)"),
+    Param("tau_s", 0.3, 60.0, True, 5.0, "min", "Trägheit des Fühlers"),
     Param("q_d", 1e-6, 0.01, True, 3e-4, "K/min/√min", "Rauschen Störgröße"),
     Param("tau_d", 10.0, 1e4, True, 240.0, "min", "Rückkehr der Störgröße zu 0"),
 )
@@ -130,13 +143,18 @@ _GEMEINSAM = ("g_sonne", "k_steig", "gamma", *HAUSHEIZUNG)
 class Struktur:
     name: str
     text: str
-    zustaende: tuple[str, ...]  # "h", "a", "w", "d"
+    zustaende: tuple[str, ...]  # "h", "a", "w", dazu "x" (Wasser), "s" (Fühler), "d"
     parameter: tuple[str, ...]
     vorgaenger: str | None  # geschachteltes kleineres Modell (für den LR-Test)
 
     @property
     def luft(self) -> int:
         return self.zustaende.index("a")
+
+    @property
+    def mess(self) -> int:
+        """Zustand, den der Fühler meldet: die Luft oder, mit Trägheit, der Fühler selbst."""
+        return self.zustaende.index("s") if "s" in self.zustaende else self.luft
 
 
 STRUKTUREN: dict[str, Struktur] = {
@@ -166,16 +184,46 @@ STRUKTUREN: dict[str, Struktur] = {
                   "q_h", "q_a", "q_w"), None),
     )
 }
-# Störgrößen-Zustand als vierter Zustand, auf den Strukturen der aktiven Rezepte:
-# …d = Random Walk, …dr = mit Rückkehr zu 0 (PLAN.md „Störgrößen-Zustand“, C1 und C2)
+def struktur_name(basis: str, wasser: bool = False, fuehler: bool = False, stoer: str = "") -> str:
+    """Name der Struktur mit den Anhängen: 2 = Wasserspeicher, s = Trägheit des Fühlers,
+    d/dr = Störgrößen-Zustand. `basis` darf selbst schon Anhänge tragen."""
+    kern_name = basis
+    for anhang in ("dr", "d"):
+        if kern_name.endswith(anhang) and kern_name[:-len(anhang)] in STRUKTUREN:
+            stoer = stoer or anhang
+            kern_name = kern_name[:-len(anhang)]
+            break
+    if kern_name.endswith("s") and kern_name[:-1] in STRUKTUREN:
+        fuehler, kern_name = True, kern_name[:-1]
+    if kern_name.endswith("2") and kern_name[:-1] in STRUKTUREN:
+        wasser, kern_name = True, kern_name[:-1]
+    return kern_name + ("2" if wasser else "") + ("s" if fuehler else "") + stoer
+
+
+# Erweiterungen auf den Strukturen der aktiven Rezepte: Wasserspeicher des Heizkörpers (2),
+# Trägheit des Fühlers (s), Störgrößen-Zustand als Random Walk (d) oder mit Rückkehr zu 0
+# (dr; PLAN.md „Störgrößen-Zustand“ und „Unerklärte Wärme erklären“)
 for _basis in ("LHW", "LHWT"):
     _b = STRUKTUREN[_basis]
-    STRUKTUREN[_basis + "d"] = Struktur(
-        _basis + "d", f"wie {_basis}, mit Störgrößen-Zustand (Random Walk)",
-        (*_b.zustaende, "d"), (*_b.parameter, "q_d"), _basis)
-    STRUKTUREN[_basis + "dr"] = Struktur(
-        _basis + "dr", f"wie {_basis}, mit Störgrößen-Zustand, der zu 0 zurückkehrt",
-        (*_b.zustaende, "d"), (*_b.parameter, "q_d", "tau_d"), _basis + "d")
+    for _wasser in (False, True):
+        for _fuehler in (False, True):
+            for _stoer in ("", "d", "dr"):
+                if not (_wasser or _fuehler or _stoer):
+                    continue
+                _name = _basis + ("2" if _wasser else "") + ("s" if _fuehler else "") + _stoer
+                _teile = [t for t, an in (("Wasserspeicher im Heizkörper", _wasser),
+                                          ("Trägheit des Fühlers", _fuehler),
+                                          ("Störgrößen-Zustand (Random Walk)", _stoer == "d"),
+                                          ("Störgrößen-Zustand, der zu 0 zurückkehrt",
+                                           _stoer == "dr")) if an]
+                _vor = _name[:-1]  # ohne den letzten Anhang (…dr → …d)
+                STRUKTUREN[_name] = Struktur(
+                    _name, f"wie {_basis}, mit " + ", ".join(_teile),
+                    (*_b.zustaende, *(("x",) if _wasser else ()), *(("s",) if _fuehler else ()),
+                     *(("d",) if _stoer else ())),
+                    (*_b.parameter, *(("tau_wk", "r_x") if _wasser else ()),
+                     *(("tau_s",) if _fuehler else ()), *(("q_d",) if _stoer else ()),
+                     *(("tau_d",) if _stoer == "dr" else ())), _vor)
 # Hinweis: L ist der Grenzfall von LH mit unendlich schnellem Heizkörper (Randlage);
 # der χ²-Test ist dort nur näherungsweise gültig. Gleiches gilt für Parameter am Rand.
 
@@ -190,6 +238,8 @@ GRENZEN_WEIT: dict[str, tuple[float, float]] = {
     "k_nb": (0.0, 0.3), "k_nw": (0.0, 0.2), "k_fest": (0.0, 0.05),
     "q_h": (1e-4, 10.0), "q_a": (1e-4, 1.0), "q_w": (1e-6, 1.0),
     "q_d": (1e-7, 0.05), "tau_d": (5.0, 1e5), "k_fenster": (0.0, 0.2),
+    "tau_wk": (0.1, 600.0), "r_x": (0.005, 200.0), "s_n": (0.2, 20.0), "s_m": (0.005, 200.0),
+    "tz_fluss": (0.0, 30.0), "tau_s": (0.1, 240.0),
 }
 _weit = False
 
@@ -261,7 +311,8 @@ def ableitung_wert_nach_z(name: str, wert: float) -> float:
 
 # nur vorhanden, wenn ausdrücklich geschätzt
 OPTIONAL = ("steig_verz", "tau_steig", *(f"u0_d{j}" for j in range(MAX_ABSCHNITTE)),
-            "q_d", "tau_d", "kal_dauer", "k_fenster")
+            "q_d", "tau_d", "kal_dauer", "k_fenster", "tau_wk", "r_x", "f_str", "s_n", "s_m",
+            "tz_fluss", "tau_s")
 
 
 def startwerte() -> dict[str, float]:
@@ -292,14 +343,27 @@ def matrizen(s: Struktur, w: dict[str, float]) -> tuple[np.ndarray, np.ndarray, 
     k_nb = w.get("k_nb", 0.0)  # Austausch mit den Nachbarräumen (Türen, Innenwände)
     a0[ia, ia] -= k_nb
     b[ia, 5] = k_nb
+    k_lh = 0.0
     if "h" in s.zustaende:
         ih = s.zustaende.index("h")
         k_lade, k_hl = 1.0 / w["tau_lade"], 1.0 / w["tau_hk"]
         k_lh = k_hl * w["r_h"]
         a0[ih, ih] = -k_hl
         a0[ih, ia] = k_hl
-        a1[ih, ih] = -k_lade
-        b[ih, 4] = k_lade * T_VOR
+        if "x" in s.zustaende:
+            # zwei Speicher: Das Ventil lädt das Wasser, das Wasser den Heizkörper-Körper
+            ix = s.zustaende.index("x")
+            k_xh = 1.0 / w["tau_wk"]
+            k_hx = k_xh * w["r_x"]
+            a1[ix, ix] = -k_lade
+            b[ix, 4] = k_lade * T_VOR
+            a0[ix, ix] = -k_xh
+            a0[ix, ih] = k_xh
+            a0[ih, ix] = k_hx
+            a0[ih, ih] -= k_hx
+        else:
+            a1[ih, ih] = -k_lade
+            b[ih, 4] = k_lade * T_VOR
         a0[ia, ih] = k_lh
         a0[ia, ia] -= k_lh
     else:
@@ -317,6 +381,18 @@ def matrizen(s: Struktur, w: dict[str, float]) -> tuple[np.ndarray, np.ndarray, 
         a0[iw, ia] = k_wl
         a0[iw, iw] = -(k_wl + k_wa)
         b[iw, 0] = k_wa
+        f_str = w.get("f_str", 0.0)
+        if f_str and "h" in s.zustaende:
+            # Strahlung: Der Anteil f_str der Heizkörperwärme geht statt auf die Luft direkt
+            # auf die Wand (dieselbe Wärmemenge, geteilt durch die Kapazität der Wand)
+            a0[ia, ih] -= f_str * k_lh
+            a0[ia, ia] += f_str * k_lh
+            a0[iw, ih] += f_str * k_lh / w["r_w"]
+            a0[iw, ia] -= f_str * k_lh / w["r_w"]
+    if "s" in s.zustaende:  # Trägheit des Fühlers: Er folgt der Luft mit τ_s
+        i_s = s.zustaende.index("s")
+        a0[i_s, i_s] = -1.0 / w["tau_s"]
+        a0[i_s, ia] = 1.0 / w["tau_s"]
     if "d" in s.zustaende:  # Störgröße: Zusatzwärme auf die Luft in K/min
         i_d = s.zustaende.index("d")
         a0[ia, i_d] = 1.0
@@ -326,7 +402,10 @@ def matrizen(s: Struktur, w: dict[str, float]) -> tuple[np.ndarray, np.ndarray, 
 
 
 def rauschen(s: Struktur, w: dict[str, float]) -> np.ndarray:
-    return np.array([w[{"h": "q_h", "a": "q_a", "w": "q_w", "d": "q_d"}[z]]
+    """Prozessrauschen je Zustand; das Wasser rauscht wie der Heizkörper, der Fühler-Zustand
+    hat keines (seine Unsicherheit ist das Messrauschen)."""
+    return np.array([0.0 if z == "s" else
+                     w[{"h": "q_h", "a": "q_a", "w": "q_w", "d": "q_d", "x": "q_h"}[z]]
                      for z in s.zustaende])
 
 
@@ -335,11 +414,13 @@ VAR_D0 = (0.5 / 60.0) ** 2
 
 
 def anfangs_kovarianz(s: Struktur) -> np.ndarray:
-    return np.diag([{"h": 25.0, "a": 0.25, "w": 4.0, "d": VAR_D0}[z] for z in s.zustaende])
+    return np.diag([{"h": 25.0, "a": 0.25, "w": 4.0, "d": VAR_D0, "x": 25.0, "s": 0.25}[z]
+                    for z in s.zustaende])
 
 
 def anfangszustand(s: Struktur, t0: float) -> np.ndarray:
-    """Startwert des Filters: alle Speicher auf der ersten Raumtemperatur, die Störgröße 0."""
+    """Startwert des Filters: alle Speicher (auch Wasser und Fühler) auf der ersten
+    Raumtemperatur, die Störgröße 0."""
     return np.array([0.0 if z == "d" else t0 for z in s.zustaende])
 
 
@@ -392,6 +473,42 @@ def kalibrier_stoss(u: np.ndarray, minuten: np.ndarray, dauer: float) -> np.ndar
         if rest > 0 and a - 1 >= 0:
             u[a - 1] = max(u[a - 1], rest)
     return u
+
+
+def s_kurve(u: np.ndarray, n: float, m: float) -> np.ndarray:
+    """Ventilkennlinie als S-Kurve auf der Öffnung nach dem Totbereich:
+    x^n / (x^n + m·(1 − x)^n). n = Steilheit, m = Lage; n = m = 1 lässt die Öffnung
+    unverändert, 0 bleibt 0 und 1 bleibt 1."""
+    x = np.clip(u, 0.0, 1.0)
+    oben = x**n
+    return oben / (oben + m * (1.0 - x) ** n + 1e-300)
+
+
+def verzoegert_fluss(u: np.ndarray, totzeit: float, zuschlag: float) -> np.ndarray:
+    """Ventilbefehl mit einer Totzeit, die vom Durchfluss abhängt: Jedes Öffnen (Befehl
+    steigt) wirkt um totzeit + zuschlag·(1/Öffnung − 1) Minuten verzögert, jedes Schließen
+    oder Verkleinern um `totzeit`. Ein späterer Befehl überholt keinen früheren: Kommt das
+    Schließen vor dem verzögerten Öffnen an, bleibt von der Heizphase nichts übrig. Wechsel
+    mitten in einer Minute zählen anteilig."""
+    n = len(u)
+    wechsel = np.flatnonzero(np.diff(u, prepend=u[0]) != 0)
+    if len(wechsel) == 0:
+        return u
+    erg = np.full(n, u[0], dtype=float)
+    t_vorher = 0.0
+    wert_vorher = float(u[0])
+    for i in wechsel:
+        neu = float(u[i])
+        verzug = totzeit + (zuschlag * (1.0 / max(neu, 0.02) - 1.0) if neu > u[i - 1] else 0.0)
+        t = max(i + verzug, t_vorher)  # wirksam ab dieser (gebrochenen) Minute
+        if t >= n:
+            break
+        k = int(np.floor(t))
+        anteil = t - k  # so viel der Minute k gilt noch der alte Wert
+        erg[k] = erg[k] + (neu - wert_vorher) * (1.0 - anteil)
+        erg[k + 1:] = neu
+        t_vorher, wert_vorher = t, neu
+    return erg
 
 
 def verzoegert(u: np.ndarray, totzeit: float) -> np.ndarray:

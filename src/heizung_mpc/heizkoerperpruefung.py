@@ -10,6 +10,10 @@ Varianten:
   … ohne Totbereich   die bessere der beiden ohne Totbereich (nur zum Zuordnen)
   E1, E2, E3, E123   Bekanntes ins Modell, auf B2 (PLAN.md „Unerklärte Wärme erklären“):
             Totbereich je Kalibrier-Abschnitt, Kalibrier-Stoß, Lüften, alle zusammen
+  H1 … H4, H0a, H0b, H+   Heizkörper-Dynamik auf der besten Variante aus Schritt 1:
+            Wasserspeicher, Strahlung auf die Wand, S-Kurve des Ventils, Totzeit nach
+            Durchfluss; zum Vergleich feste Totzeit 10 min und Trägheit des Fühlers; H+ = die
+            Bausteine zusammen, die einzeln die Regel erfüllen und die Abweichung senken
   C1        beste B-Variante (sonst Basis 2) + Störgrößen-Zustand als Random Walk
   C2        wie C1, die Störgröße kehrt mit geschätzter Zeitkonstante zu 0 zurück
 
@@ -79,6 +83,8 @@ class Baustein:
     start: dict[str, float] = field(default_factory=dict)  # Startwerte der neuen Größen
     fest: dict[str, float] = field(default_factory=dict)  # fest gesetzte Größen
     struktur: dict[str, str] = field(default_factory=dict)  # Struktur alt → neu
+    wasser: bool = False  # Heizkörper mit Wasserspeicher (Struktur …2)
+    fuehler: bool = False  # Trägheit des Fühlers (Struktur …s)
     neue: tuple[str, ...] = ()  # neue Größen (für die Profile)
 
 
@@ -96,6 +102,60 @@ BAUSTEINE: dict[str, Baustein] = {
                      neue=("u0", "kal_dauer", "k_fenster")),
 }
 SCHRITT_1 = ("E1", "E2", "E3", "E123")
+BAUSTEINE |= {
+    "H1": Baustein("@E", "Heizkörper mit zwei Speichern (Wasser und Körper)", wasser=True,
+                   start={"tau_wk": 5.0, "r_x": 0.5}, neue=("tau_wk", "r_x")),
+    "H2": Baustein("@E", "Strahlungsanteil direkt auf die Wand", zusatz=("f_str",),
+                   start={"f_str": 0.2}, neue=("f_str",)),
+    "H3": Baustein("@E", "Ventilkennlinie als S-Kurve (statt u^γ)", zusatz=("s_n", "s_m"),
+                   start={"s_n": 1.5, "s_m": 1.0}, fest={"gamma": 1.0}, neue=("s_n", "s_m")),
+    "H4": Baustein("@E", "Totzeit abhängig vom Durchfluss", zusatz=("tz_fluss",),
+                   start={"tz_fluss": 0.5}, neue=("tz_fluss",)),
+    "H0a": Baustein("@E", "Vergleich: Totzeit fest 10 min", fest={"totzeit": 10.0},
+                    struktur={"LHW": "LHWT"}),
+    "H0b": Baustein("@E", "Vergleich: Trägheit des Fühlers", fuehler=True,
+                    start={"tau_s": 5.0}, neue=("tau_s",)),
+}
+H_BAUSTEINE = ("H1", "H2", "H3", "H4", "H5")  # was sich zu „H+“ verbinden lässt
+SCHRITT_3 = ("H1", "H2", "H3", "H4", "H5", "H0a", "H0b", "H+")
+
+
+def kombiniere(namen: list[str]) -> Baustein:
+    """„H+“: mehrere Bausteine zusammen (gleiche Grundlage)."""
+    teile = [BAUSTEINE[n] for n in namen]
+    return Baustein(
+        "@E", "zusammen: " + ", ".join(namen),
+        zusatz=tuple(dict.fromkeys(z for b in teile for z in b.zusatz)),
+        start={k: v for b in teile for k, v in b.start.items()},
+        fest={k: v for b in teile for k, v in b.fest.items()},
+        struktur={k: v for b in teile for k, v in b.struktur.items()},
+        wasser=any(b.wasser for b in teile), fuehler=any(b.fuehler for b in teile),
+        neue=tuple(dict.fromkeys(z for b in teile for z in b.neue)))
+
+
+def gewinner_h() -> list[str]:
+    """Bausteine aus Schritt 3, die einzeln gegen ihre Grundlage gepoolt „nicht schlechter“
+    sind und die mittlere Abweichung „mit Änderung“ senken (PLAN.md)."""
+    basis, _ = beste_e()
+    grund = abweichung_aenderung(basis)
+    return [n for n in H_BAUSTEINE
+            if _lade("map", n) is not None and _wf_vorhanden(n)
+            and nicht_schlechter(basis, n).get("alle", False)
+            and abweichung_aenderung(n) < grund]
+
+
+def beste_h() -> tuple[str, bool]:
+    """Bestes Modell aus Schritt 3: unter H1 … H5 und H+ die Variante, die gegen ihre
+    Grundlage gepoolt „nicht schlechter“ ist, mit der kleinsten Abweichung „mit Änderung“;
+    sonst die Grundlage (beste Variante aus Schritt 1)."""
+    basis, _ = beste_e()
+    da = [n for n in (*H_BAUSTEINE, "H+") if _lade("map", n) is not None and _wf_vorhanden(n)]
+    ok = [n for n in da if nicht_schlechter(basis, n).get("alle", False)]
+    if not ok:
+        return basis, False
+    beste = min(ok, key=abweichung_aenderung)
+    return (beste, True) if abweichung_aenderung(beste) < abweichung_aenderung(basis) else (
+        basis, False)
 NACH_LUEFTEN = "nach Lüften (2 h)"
 PHASEN = ("Ventil offen", "Nachwärme", "Ventil zu", NACH_LUEFTEN)
 
@@ -128,7 +188,7 @@ def schaetze_variante(eng, name: str, kerne: int = 4, ausgabe=print) -> dict:
 
     if name in FORM:
         return schaetze_c(name, kerne, ausgabe)
-    if name in BAUSTEINE:
+    if name in BAUSTEINE or name == "H+":
         return schaetze_baustein(name, kerne, ausgabe)
     hk, tot, start_aus = VARIANTEN[name]
     rezepte = lade_rezepte()
@@ -205,30 +265,40 @@ def grundlage(name: str) -> str:
 def schaetze_baustein(name: str, kerne: int = 4, ausgabe=print) -> dict:
     """MAP für eine Variante, die einer Grundlage einen Baustein hinzufügt: gleiche Priors,
     dazu die neuen Größen, Strukturen oder Festwerte des Bausteins."""
+    teile = None
+    if name == "H+":
+        teile = gewinner_h()
+        if len(teile) < 2:
+            ausgabe(f"„H+“ entfällt: {len(teile)} Baustein(e) erfüllen die Bedingung "
+                    f"({', '.join(teile) or 'keiner'}).")
+            return {}
+        BAUSTEINE["H+"] = kombiniere(teile)
     b = BAUSTEINE[name]
     basis = grundlage(name)
     vor = _lade("map", basis)
     if vor is None:
         raise RuntimeError(f"Erst „{basis}“ schätzen (Schritt map).")
     raeume = list(vor["fits"])
-    strukturen = {k: b.struktur.get(vor["strukturen"][k], vor["strukturen"][k]) for k in raeume}
+    strukturen = {k: rm.struktur_name(b.struktur.get(vor["strukturen"][k], vor["strukturen"][k]),
+                                      wasser=b.wasser, fuehler=b.fuehler) for k in raeume}
     tot_art = vor.get("totbereich_art", {}) | b.tot_art
     zusatz = {k: tuple(dict.fromkeys(
         n for n in (*vor["zusatz"][k], *b.zusatz) if n not in b.fest)) for k in raeume}
     start = {k: _zahlen(vor["fits"][k]["werte"]) | b.start | b.fest for k in raeume}
-    fest = {k: vor["gem_profil"] | b.fest for k in raeume}
+    fest = {k: vor["gem_profil"] | vor.get("fest", {}) | b.fest for k in raeume}
     ausgabe(f"MAP „{name}“ auf „{basis}“: {b.text} …")
     erg = ms.map_alle(raeume, strukturen, start, zusatz, fest, TRAIN, kerne, ausgabe,
                       runden=8, hk=tuple(vor["hk"]), totbereich=tot_art)
     erg |= {"name": name, "hk": vor["hk"], "totbereich": vor["totbereich"],
-            "totbereich_art": tot_art, "gem_profil": vor["gem_profil"], "fest": b.fest,
+            "totbereich_art": tot_art, "gem_profil": vor["gem_profil"],
+            "fest": vor.get("fest", {}) | b.fest,
             "strukturen": strukturen, "zusatz": {k: list(v) for k, v in zusatz.items()},
             "zusatz_fit": {k: [n for n in f["frei"]
                                if n not in rm.STRUKTUREN[strukturen[k]].parameter]
                            for k, f in erg["fits"].items()},
             "neue": sorted({*vor.get("neue", []), *b.neue}),
             "train": [str(t) for t in TRAIN], "stand": db.stand_zeile(),
-            "aufbauend_auf": basis}
+            "aufbauend_auf": basis, "text": b.text, "teile": teile}
     _datei("map", name).write_text(json.dumps(erg), encoding="utf-8")
     ausgabe(f"  Σ log L = {sum(f['ll'] for f in erg['fits'].values()):.1f} (vorher "
             f"{sum(f['ll'] for f in vor['fits'].values()):.1f}); "
@@ -621,7 +691,7 @@ def _wf_vorhanden(name: str) -> bool:
 
 def bericht(namen: list[str] | None = None) -> Path:
     """Gesamttabellen je Variante und Raum, soweit gerechnet."""
-    namen = namen or [n for n in (*VARIANTEN, *FORM, *BAUSTEINE)
+    namen = namen or [n for n in dict.fromkeys((*VARIANTEN, *FORM, *BAUSTEINE, "H+"))
                       if _lade("map", n) is not None]
     geb = prior.gebaeude()
     alle = [V_BASIS, *namen]
@@ -890,14 +960,25 @@ def bericht(namen: list[str] | None = None) -> Path:
 def lauf(eng, schritte: list[str], namen: list[str], kerne: int = 4, ausgabe=print) -> None:
     # Namen ohne Leerzeichen erlauben („Basis2“): Lab-Läufe werden ohne Anführungszeichen
     # gestartet
-    kurz = {n.replace(" ", "").lower(): n for n in (*VARIANTEN, *FORM, *BAUSTEINE)}
+    kurz = {n.replace(" ", "").lower(): n for n in (*VARIANTEN, *FORM, *BAUSTEINE, "H+")}
     namen = [bessere_b() + OHNE if n == "ohne" else kurz.get(n.replace(" ", "").lower(), n)
              for n in namen]
     for s in schritte:
         ausgabe(f"== Schritt {s}: {', '.join(namen)}")
         if s == "map":
             for n in namen:
-                schaetze_variante(eng, n, kerne, ausgabe)
+                if n in ("H+", *VARIANTEN, *FORM, *BAUSTEINE):
+                    schaetze_variante(eng, n, kerne, ausgabe)
+                else:
+                    ausgabe(f"„{n}“ ist nicht definiert (entfällt).")
+            continue
+        # entfallene Varianten (z. B. „H+“ ohne genug Bausteine, H5) überspringen
+        fehlt = [n for n in namen if _lade("map", n) is None and n != V_BASIS]
+        if fehlt and s != "bericht":
+            ausgabe(f"  ohne Schätzung, übersprungen: {', '.join(fehlt)}")
+        namen_alle, namen = namen, [n for n in namen if n not in fehlt]
+        if s == "map":
+            pass
         elif s == "walkforward":
             walkforward(eng, namen, kerne, ausgabe)
         elif s == "pulsantwort":
@@ -916,4 +997,5 @@ def lauf(eng, schritte: list[str], namen: list[str], kerne: int = 4, ausgabe=pri
             ausgabe(f"Bericht: {bericht()}")
         else:
             raise ValueError(f"Unbekannter Schritt: {s}")
+        namen = namen_alle
 

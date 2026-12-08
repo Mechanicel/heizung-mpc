@@ -118,3 +118,76 @@ def test_totbereich_je_abschnitt_im_map_weg() -> None:
     assert zusatz == ("u0",) and neu == [] and strafe({"u0": 0.05}) == pytest.approx(0.5)
     assert prior.totbereich_zusatz("", d, train, {"a": 1.0}, ("x",)) == ({"a": 1.0}, ("x",), [],
                                                                          None)
+
+
+# ---------------------------------------------------------------- Heizkörper-Dynamik
+
+
+def test_s_kurve() -> None:
+    u = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
+    np.testing.assert_allclose(rm.s_kurve(u, 1.0, 1.0), u)  # n = m = 1: unverändert
+    s = rm.s_kurve(u, 3.0, 1.0)
+    assert s[0] == 0.0 and s[-1] == pytest.approx(1.0) and s[2] == pytest.approx(0.5)
+    assert s[1] < 0.25 and s[3] > 0.75 and (np.diff(s) > 0).all()  # steiler, monoton
+    assert rm.s_kurve(np.array([0.5]), 2.0, 4.0)[0] == pytest.approx(0.2)  # Lage verschoben
+
+
+def test_totzeit_nach_durchfluss() -> None:
+    u = np.zeros(80)
+    u[10:30] = 0.5
+    # ohne Zuschlag wie die feste Totzeit, auch mit gebrochenen Minuten
+    np.testing.assert_allclose(rm.verzoegert_fluss(u, 2.5, 0.0), rm.verzoegert(u, 2.5))
+    # Öffnung 0,5: Zuschlag × (1/0,5 − 1) = 4 min zusätzlich beim Öffnen, nicht beim Schließen
+    v = rm.verzoegert_fluss(u, 2.0, 4.0)
+    assert v[15] == 0.0 and v[16] == 0.5 and v[31] == 0.5 and v[32] == 0.0
+    assert v.sum() == pytest.approx(u.sum() - 4 * 0.5)  # die Heizphase wird um 4 min kürzer
+    # kleine Öffnung, kurzer Puls: Das Schließen kommt vor dem Öffnen an – nichts bleibt
+    kurz = np.zeros(80)
+    kurz[10:13] = 0.1
+    assert rm.verzoegert_fluss(kurz, 1.0, 2.0).max() == 0.0
+    assert rm.verzoegert_fluss(np.zeros(5), 3.0, 1.0).max() == 0.0
+
+
+def test_strahlung_verteilt_dieselbe_waerme_auf_luft_und_wand() -> None:
+    s = rm.STRUKTUREN["LHW"]
+    w = rm.startwerte()
+    ih, ia, iw = (s.zustaende.index(z) for z in "haw")
+    a_ohne = rm.matrizen(s, w)[0]
+    a_mit = rm.matrizen(s, w | {"f_str": 0.3})[0]
+    k_lh = w["r_h"] / w["tau_hk"]
+    assert a_ohne[ia, ih] == pytest.approx(k_lh) and a_mit[ia, ih] == pytest.approx(0.7 * k_lh)
+    # Wärme = Rate × Kapazität; die Wand hat die r_w-fache Kapazität der Luft
+    assert a_mit[ia, ih] + w["r_w"] * (a_mit[iw, ih] - a_ohne[iw, ih]) == pytest.approx(k_lh)
+    np.testing.assert_array_equal(a_ohne[ih], a_mit[ih])  # der Heizkörper selbst kühlt gleich
+
+
+def test_wasserspeicher_und_fuehler_als_zustaende() -> None:
+    s = rm.STRUKTUREN["LHWT2s"]
+    assert s.zustaende == ("h", "a", "w", "x", "s") and s.mess == 4 and s.luft == 1
+    assert rm.STRUKTUREN["LHWT"].mess == rm.STRUKTUREN["LHWT"].luft
+    w = rm.startwerte() | {"tau_wk": 4.0, "r_x": 0.5, "tau_s": 6.0}
+    a0, a1, b = rm.matrizen(s, w)
+    ih, ia, _iw, ix, i_s = range(5)
+    assert a1[ix, ix] == -1 / w["tau_lade"] and a1[ih, ih] == 0.0  # das Ventil lädt das Wasser
+    assert b[ix, 4] == pytest.approx(rm.T_VOR / w["tau_lade"]) and b[ih, 4] == 0.0
+    assert a0[ix, ih] == pytest.approx(0.25) and a0[ih, ix] == pytest.approx(0.125)
+    assert a0[i_s, ia] == pytest.approx(1 / 6) and a0[i_s, i_s] == pytest.approx(-1 / 6)
+    # im Gleichgewicht ohne Heizen und ohne Verluste nach außen stehen alle Zeilen auf 0
+    np.testing.assert_allclose(a0[[ih, ix, i_s]].sum(axis=1), 0.0, atol=1e-15)
+    assert rm.rauschen(s, w | {"q_h": 0.05})[[ix, i_s]].tolist() == [0.05, 0.0]
+    assert rm.anfangszustand(rm.STRUKTUREN["LHWT2sd"], 19.0).tolist() == [19.0] * 5 + [0.0]
+    assert rm.struktur_name("LHWTdr", wasser=True, fuehler=True) == "LHWT2sdr"
+
+
+def test_traeger_fuehler_meldet_spaeter() -> None:
+    d = _daten()
+    d.u[100:140] = 0.6
+    w = rm.startwerte()
+    direkt = Modell(rm.STRUKTUREN["LHW"], w)
+    traege = Modell(rm.STRUKTUREN["LHWs"], w | {"tau_s": 15.0})
+    starts = np.array([99], dtype=np.int64)
+    hor = np.array([20, 200], dtype=np.int64)
+    a, b = direkt.vorhersage(d, starts, False, hor)[0][0], traege.vorhersage(
+        d, starts, False, hor)[0][0]
+    assert b[0] < a[0] - 0.02  # beim Aufheizen hinkt die Meldung hinterher
+    assert abs(b[1] - a[1]) < abs(b[0] - a[0])  # später gleicht es sich an

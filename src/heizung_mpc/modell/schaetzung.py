@@ -106,14 +106,27 @@ class Modell:
     def _u_schluessel(self) -> tuple:
         w = self.werte
         tz = w["totzeit"] if "totzeit" in self.struktur.parameter else None
-        return (tz, w.get("u0", 0.0), w.get("kal_dauer", 0.0),
+        return (tz, w.get("u0", 0.0), w.get("kal_dauer", 0.0), w.get("s_n"), w.get("s_m"),
+                w.get("tz_fluss", 0.0),
                 *sorted((n, v) for n, v in w.items() if n.startswith("u0_d")))
 
+    def u_wirksam(self, d: RaumDaten) -> np.ndarray:
+        """Wirksame Öffnung ohne Verzögerung: Totbereich abgezogen, Kalibrier-Stoß ergänzt,
+        auf Wunsch (`s_n`) durch die S-Kurve des Ventils geformt."""
+        w = self.werte
+        u = rm.totbereich(d.u, rm.totbereich_verlauf(w, d.abschnitt))
+        u = rm.kalibrier_stoss(u, d.kalibrier_minuten(), w.get("kal_dauer", 0.0))
+        if "s_n" in w:
+            u = rm.s_kurve(u, w["s_n"], w.get("s_m", 1.0))
+        return u
+
     def _u(self, d: RaumDaten) -> np.ndarray:
-        u = rm.totbereich(d.u, rm.totbereich_verlauf(self.werte, d.abschnitt))
-        u = rm.kalibrier_stoss(u, d.kalibrier_minuten(), self.werte.get("kal_dauer", 0.0))
+        u = self.u_wirksam(d)
+        tz = self.werte["totzeit"] if "totzeit" in self.struktur.parameter else 0.0
+        if self.werte.get("tz_fluss", 0.0) > 0:  # Totzeit hängt vom Durchfluss ab
+            return rm.verzoegert_fluss(u, tz, self.werte["tz_fluss"])
         if "totzeit" in self.struktur.parameter:
-            return rm.verzoegert(u, self.werte["totzeit"])
+            return rm.verzoegert(u, tz)
         return u
 
     def u(self, d: RaumDaten) -> np.ndarray:
@@ -169,7 +182,7 @@ class Modell:
         fk, dk = (felder.fk, felder.dk) if fuer_vorhersage else (felder.leer_p, felder.leer_x)
         filterlauf, _ = kern.kerne(nz)
         ll, n_mess = filterlauf(
-            a0, a1, b, s.luft, v, self.a_steig(d, a_arr), self.t_aussen(d), d.sonne,
+            a0, a1, b, s.mess, v, self.a_steig(d, a_arr), self.t_aussen(d), d.sonne,
             d.nachbarn(), self.y(d), self.sigma(d), maske, x0, p0, rm.rauschen(s, self.werte),
             cache[0], cache[1],
             cache[2], verlauf or fuer_vorhersage, xs, ps, verlauf, innov, svar, fuer_vorhersage,
@@ -183,7 +196,7 @@ class Modell:
         a_arr = self.a_verlauf(d)
         if not self._schnell():
             x0 = rm.anfangszustand(s, d.t0)
-            erg = rm.kalman_lauf(a0, a1, b, s.luft, self.werte["gamma"], self.u(d), a_arr,
+            erg = rm.kalman_lauf(a0, a1, b, s.mess, self.werte["gamma"], self.u(d), a_arr,
                                  self.a_steig(d, a_arr), self.t_aussen(d), d.sonne,
                                  d.nachbarn(), self.y(d), self.sigma(d), maske, x0,
                                  rm.anfangs_kovarianz(s),
@@ -232,8 +245,7 @@ class Modell:
         """Stellgröße je Start und Minute, wenn die künftigen Ventilbefehle nicht bekannt
         sind: „halten“ = der Befehl beim Start gilt weiter, „zu“ = ab dem Start kein Heizen.
         Befehle bis zum Start wirken (über die Totzeit) wie tatsächlich gegeben."""
-        u = rm.totbereich(d.u, rm.totbereich_verlauf(self.werte, d.abschnitt))
-        u = rm.kalibrier_stoss(u, d.kalibrier_minuten(), self.werte.get("kal_dauer", 0.0))
+        u = self.u_wirksam(d)
         tz = self.werte["totzeit"] if "totzeit" in self.struktur.parameter else 0.0
         k, f = int(np.floor(tz)), tz - np.floor(tz)
         n = len(u)
@@ -270,7 +282,7 @@ class Modell:
                    self.stellgroesse_zukunft(d, starts, int(np.max(horizonte)), zukunft, a_arr))
 
         def teil(sel: np.ndarray):
-            return rm.vorhersagen_mehrere(a0, a1, b, s.luft, self.werte["gamma"], u, a_arr,
+            return rm.vorhersagen_mehrere(a0, a1, b, s.mess, self.werte["gamma"], u, a_arr,
                                           a_st, self.t_aussen(d), d.sonne, nb, starts[sel], xs,
                                           ps,
                                           q, horizonte, mit_varianz,
@@ -298,7 +310,7 @@ class Modell:
                                                            False, True)
 
             # nicht auf Rechenfäden verteilt: Ein Start kostet hier weniger als das Verteilen
-            return vorhersagen(fk, dk, s.luft, starts, xs, ps, q, horizonte, mit_varianz)
+            return vorhersagen(fk, dk, s.mess, starts, xs, ps, q, horizonte, mit_varianz)
         finally:
             if sp is not None:
                 sp.zurueck()

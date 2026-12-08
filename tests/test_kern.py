@@ -13,7 +13,7 @@ from heizung_mpc.modell.raumdaten import RaumDaten
 from heizung_mpc.modell.schaetzung import HORIZONTE_TEST, Modell
 
 N = 900
-STRUKTUR_JE_NZ = {1: "L", 2: "LHT", 3: "LHWT", 4: "LHWTdr"}
+STRUKTUR_JE_NZ = {1: "L", 2: "LHT", 3: "LHWT", 4: "LHWTdr", 5: "LHWT2s", 6: "LHWT2sdr"}
 
 
 def _eingaenge(seed: int) -> dict:
@@ -39,7 +39,8 @@ def _eingaenge(seed: int) -> dict:
 def _werte(seed: int, **zusatz: float) -> dict[str, float]:
     """Startwerte, zufällig verschoben (wie Zwischenschritte einer Optimierung)."""
     rng = np.random.default_rng(100 + seed)
-    w = rm.startwerte() | {"p_ende": 4.3, "tau_an": 45.0, "q_d": 4e-4, "tau_d": 180.0}
+    w = rm.startwerte() | {"p_ende": 4.3, "tau_an": 45.0, "q_d": 4e-4, "tau_d": 180.0,
+                           "tau_wk": 4.0, "r_x": 0.6, "tau_s": 6.0}
     for n in ("tau_lade", "tau_hk", "r_h", "tau_la", "tau_lw", "r_w", "gamma", "q_h", "q_a",
               "q_w", "g_sonne", "k_steig", "totzeit", "p_heiz"):
         z = float(np.clip(rm.z_aus_wert(n, w[n]) + rng.normal(0, 0.08), 0.02, 0.98))
@@ -83,7 +84,7 @@ def _gleich(a, b) -> None:
             assert x == y
 
 
-@pytest.mark.parametrize("nz", [1, 2, 3, 4])
+@pytest.mark.parametrize("nz", [1, 2, 3, 4, 5, 6])
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_filterlauf_bitgleich_zum_allgemeinen_kern(nz: int, seed: int) -> None:
     e = _eingaenge(seed)
@@ -93,7 +94,7 @@ def test_filterlauf_bitgleich_zum_allgemeinen_kern(nz: int, seed: int) -> None:
     _gleich(soll, ist)
 
 
-@pytest.mark.parametrize("nz", [1, 2, 3, 4])
+@pytest.mark.parametrize("nz", [1, 2, 3, 4, 5, 6])
 def test_filterlauf_mit_nachbarkopplung_bitgleich(nz: int) -> None:
     e = _eingaenge(5)
     s, w, mat, a_arr, u, start, soll = _allgemein(nz, _werte(5), e, k_nb=0.004)
@@ -101,7 +102,7 @@ def test_filterlauf_mit_nachbarkopplung_bitgleich(nz: int) -> None:
     _gleich(soll, ist)
 
 
-@pytest.mark.parametrize("nz", [1, 2, 3, 4])
+@pytest.mark.parametrize("nz", [1, 2, 3, 4, 5, 6])
 def test_stuetzstellen_aus_frueherem_lauf_aendern_nichts(nz: int) -> None:
     """Derselbe Cache, erst mit anderer Ventilkennlinie gefüllt (andere Stützstellen), dann
     für den eigentlichen Lauf weiterverwendet: gleiche Zahlen wie mit frischem Cache."""
@@ -115,7 +116,7 @@ def test_stuetzstellen_aus_frueherem_lauf_aendern_nichts(nz: int) -> None:
     _gleich(soll, ist)
 
 
-@pytest.mark.parametrize("nz", [1, 2, 3, 4])
+@pytest.mark.parametrize("nz", [1, 2, 3, 4, 5, 6])
 @pytest.mark.parametrize("mit_varianz", [False, True])
 def test_vorhersagen_bitgleich_zum_allgemeinen_kern(nz: int, mit_varianz: bool) -> None:
     e = _eingaenge(7)
@@ -136,9 +137,9 @@ def test_vorhersagen_bitgleich_zum_allgemeinen_kern(nz: int, mit_varianz: bool) 
     np.testing.assert_array_equal(var, var2)
 
 
-def test_kein_fester_kern_fuer_fuenf_zustaende() -> None:
+def test_kein_fester_kern_fuer_sieben_zustaende() -> None:
     with pytest.raises(ValueError):
-        kern.kerne(5)
+        kern.kerne(7)
 
 
 # ---------------------------------------------------------------- über `Modell`
@@ -211,7 +212,8 @@ ALLE_GROESSEN = [*(p.name for p in rm.PARAMETER), "hk_exp", "f_fenster", "wandve
 VOLL = {"u0": 0.1, "u0_d0": 0.02, "u0_d1": -0.03, "fuehler_versatz": 0.05, "k_nw": 0.001,
         "k_fest": 0.001, "tau_steig": 40.0, "steig_verz": 10.0, "tau_wa": 4000.0,
         "a_c1": 0.05, "a_s1": -0.04, "a_c2": 0.03, "a_s2": 0.02, "f_fenster": 1.2,
-        "kal_dauer": 4.5, "k_fenster": 0.004}
+        "kal_dauer": 4.5, "k_fenster": 0.004, "f_str": 0.2, "s_n": 1.6, "s_m": 1.2,
+        "tz_fluss": 0.4}
 
 
 def _anders(name: str, w: dict[str, float]) -> float:
@@ -227,7 +229,7 @@ def _anders(name: str, w: dict[str, float]) -> float:
     return rm.wert_aus_z(name, z + 0.07 if z < 0.9 else z - 0.07)
 
 
-@pytest.mark.parametrize("struktur", ["L", "LHWT+", "LHWTdr"])
+@pytest.mark.parametrize("struktur", ["L", "LHWT+", "LHWTdr", "LHWT2s"])
 @pytest.mark.parametrize("name", ALLE_GROESSEN)
 def test_zwischenergebnisse_folgen_jedem_parameter(name: str, struktur: str) -> None:
     s = rm.STRUKTUREN[struktur]
