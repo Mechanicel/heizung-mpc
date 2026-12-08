@@ -104,9 +104,22 @@ selbst (`deploy/install.sh`, braucht sudo ohne Passwort für den Benutzer).
 Modellbau, Walk-Forward, Profil-Likelihood und Versuche laufen im Labor, nicht in Prod:
 eigener Checkout `~/heizung-lab`, eigene `.env` (`APP_MODE=dev`), eigene Datenbank und Rolle
 im selben Postgres. Die Rollen sind getrennt: Das Labor kann nicht auf die Prod-Datenbank
-zugreifen und umgekehrt. Das Labor ruft Home Assistant nicht ab; Rohdaten und bereinigte
-Daten werden täglich um 05:15 (nach dem Prod-Lauf) von Prod ins Labor kopiert – nur in diese
-Richtung.
+zugreifen und umgekehrt. Das Labor holt keine Daten aus Home Assistant: Rohdaten und
+bereinigte Daten werden täglich um 05:15 (nach dem Prod-Lauf) von Prod ins Labor kopiert –
+nur in diese Richtung.
+
+Für die Live-Anzeige der Oberfläche kann die `.env` des Labors `HA_URL` und einen eigenen
+`HA_TOKEN` bekommen (nur lesend; `einrichten.sh` legt sie ohne an). Dabei gilt:
+
+- Die Oberfläche liest die `.env` nur beim Start: nach einer Änderung
+  `sudo systemctl restart heizung-lab-ui.service`.
+- Home Assistant sperrt eine Adresse nach wiederholten Fehlversuchen (`ip_bans.yaml`). Labor
+  und Prod haben dieselbe Adresse: Ein falscher oder abgeschnittener Token im Labor sperrt
+  auch Prod aus (HTTP 403 trotz gültigem Token). Prüfen mit `heizung-mpc check`. Aufheben: in
+  Home Assistant den Eintrag aus `ip_bans.yaml` löschen und Home Assistant neu starten;
+  vorher den Token berichtigen und die Oberfläche neu starten.
+- Lehnt Home Assistant ab (HTTP 401 oder 403), hält die Oberfläche den Live-Abruf an und
+  sagt, was zu tun ist; sie fragt erst wieder, wenn der Schalter neu eingeschaltet wird.
 
 ```bash
 ./deploy/lab/einrichten.sh           # einmalig (wiederholbar)
