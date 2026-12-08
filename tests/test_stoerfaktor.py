@@ -70,3 +70,30 @@ def test_abbildungen_lassen_sich_bauen() -> None:
     assert len(stoer_tag_figur(s.iloc[:0], df.iloc[:0], "WZ", idx[0].date()).data) == 0
     assert stoer_raster_figur(sf.raster(s["geglaettet"]), "x").data[0].zmid == 0.0
     assert len(stoer_kurven_figur(np.arange(3), {"WZ": np.zeros(3)}, "x").data) == 1
+
+
+def test_stoerprofil_schrumpft_und_spart_den_anlauf_aus() -> None:
+    idx = _index(7)  # sieben Tage, Montag bis Sonntag
+    stunde = idx.hour.to_numpy()
+    reihe = pd.Series(np.where((stunde >= 18) & (stunde < 20), 1.0, 0.0), index=idx)
+    tab = sf.stoerprofil(reihe, tage_halb=7.0)
+    assert list(tab.index) == ["alle"] and tab.loc["alle", "Tage"] == 7
+    # sieben Tage bei tage_halb = 7: das Mittel zählt zur Hälfte
+    assert tab.loc["alle", "18:30"] == pytest.approx(0.5) and tab.loc["alle", "12:00"] == 0.0
+    # gesperrte Minuten (Anlauf der Hausheizung) zählen nicht
+    sperre = pd.Series((stunde >= 18) & (stunde < 19), index=idx)
+    gesperrt = sf.stoerprofil(reihe, sperre=sperre)
+    assert np.isnan(gesperrt.loc["alle", "18:00"]) and gesperrt.loc["alle", "19:00"] > 0
+    # getrennt nach Werktag und Wochenende
+    getrennt = sf.stoerprofil(reihe, getrennt=True)
+    assert getrennt.loc["Werktag", "Tage"] == 5 and getrennt.loc["Wochenende", "Tage"] == 2
+    assert getrennt.loc["Wochenende", "18:00"] == pytest.approx(2 / 9)
+
+
+def test_stoerprofil_zieht_den_anteil_der_hausheizung_ab() -> None:
+    idx = _index(4)
+    a = pd.Series(np.where(idx.hour < 4, 0.0, 1.0), index=idx)  # nachts keine Hausheizung
+    reihe = 0.6 * a  # die Störgröße läuft vollständig mit a(t)
+    tab = sf.stoerprofil(reihe, a=a, tage_halb=0.0).drop(columns="Tage")
+    # nach dem Abzug bleibt überall derselbe Wert (das Mittel): kein Tagesmuster mehr
+    assert float(tab.to_numpy().std()) < 1e-9

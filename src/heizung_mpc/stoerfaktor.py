@@ -10,6 +10,7 @@ Die Auswertungen unten rechnen auf übergebenen Tabellen und kennen die Datenban
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 from sqlalchemy import Engine, inspect, text
 
@@ -127,3 +128,47 @@ def watt(k_je_h: float, volumen_m3: float, faktor: float = 1.0) -> float:
     Volumen), mal `faktor` für Möbel und Oberflächen. ANNAHME: Mit faktor = 1 zählt nur die
     Luft; das ist eine untere Grenze, real eher das Zwei- bis Fünffache."""
     return k_je_h / 3600.0 * 1.2 * 1005.0 * volumen_m3 * faktor
+
+
+# ---------------------------------------------------------------- C3 (geplant, kein Lauf)
+
+TAGE_HALB = 7.0  # nach so vielen Tagen zählt das gelernte Profil zur Hälfte (Schrumpfung zu 0)
+
+
+def stoerprofil(reihe: pd.Series, a: pd.Series | None = None, sperre: pd.Series | None = None,
+                minuten: int = 30, getrennt: bool = False, tage_halb: float = TAGE_HALB
+                ) -> pd.DataFrame:
+    """Gerüst für Variante C3 (PLAN.md, „Heizkörper-Priors und Störgrößen-Zustand“): erwarteter
+    Verlauf der Störgröße je Uhrzeit aus den vergangenen Tagen. Noch in keiner Variante
+    verwendet; gerechnet wird C3 erst ab etwa drei Wochen Daten.
+
+    - Mittel je Abschnitt von `minuten` über die Tage, zu 0 geschrumpft mit n / (n +
+      `tage_halb`), n = Zahl der Tage mit Werten im Abschnitt.
+    - Minuten in `sperre` (z. B. die zwei Stunden nach dem Pausenende der Hausheizung) zählen
+      nicht: Das Profil darf den Anlauf der Hausheizung nicht aufsaugen.
+    - Mit `a` (Verlauf der Hausheizung) wird vorher der Teil der Störgröße abgezogen, der mit
+      a(t) läuft (Ausgleichsgerade); gelernt wird nur aus dem Rest.
+    - `getrennt`: eigene Zeilen für Werktage (Mo–Fr) und Wochenende.
+    Rückgabe: Zeilen = „alle“ bzw. „Werktag“/„Wochenende“, Spalten = Uhrzeit; dazu je Zeile
+    die Zahl der Tage (`Tage`)."""
+    t = reihe.dropna()
+    if a is not None:
+        beide = pd.concat([t, a], axis=1, join="inner").dropna()
+        x, y = beide.iloc[:, 1].to_numpy(), beide.iloc[:, 0].to_numpy()
+        if len(beide) > 10 and np.std(x) > 0:
+            steigung, achse = np.polyfit(x, y, 1)
+            t = pd.Series(y - (steigung * x + achse) + float(np.mean(y)), index=beide.index)
+    if sperre is not None:
+        t = t[~sperre.reindex(t.index).fillna(False).to_numpy(dtype=bool)]
+    gruppe = (np.where(t.index.dayofweek < 5, "Werktag", "Wochenende") if getrennt
+              else np.full(len(t), "alle"))
+    abschnitt = (t.index.hour * 60 + t.index.minute) // minuten * minuten
+    tag = t.index.strftime("%Y-%m-%d")
+    je_tag = t.groupby([gruppe, abschnitt, tag]).mean()
+    mittel = je_tag.groupby(level=[0, 1]).mean()
+    n = je_tag.groupby(level=[0, 1]).size()
+    tab = (mittel * n / (n + tage_halb)).unstack(1).reindex(columns=range(0, 1440, minuten))
+    tab.columns = [f"{m // 60:02d}:{m % 60:02d}" for m in tab.columns]
+    tage = pd.Series(tag, index=gruppe).groupby(level=0).nunique()
+    tab.insert(0, "Tage", tage.reindex(tab.index).fillna(0).astype(int))
+    return tab
