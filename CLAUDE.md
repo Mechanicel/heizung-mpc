@@ -56,7 +56,7 @@ Einweisung für Claude Code. Bitte zu Beginn jeder Sitzung lesen, dazu `PLAN.md`
 - Refaktorierungen gegen die Vergleichsbasis prüfen: `heizung-mpc bewerten` muss dieselben Werte in `vorhersagen`/`bewertungen` liefern.
 
 ## Daten
-- Ablage: PostgreSQL (Docker, siehe README) mit den Tabellen `entitaeten`, `rohwerte`, `export_stand`, `minuten`, `modelle`, `vorhersagen`, `bewertungen`, `laeufe`, `einstellungen`. Schema nur über neue Alembic-Migrationen ändern (`migrations/`), bestehende nicht anfassen.
+- Ablage: PostgreSQL (Docker, siehe README) mit den Tabellen `entitaeten`, `rohwerte`, `export_stand`, `minuten`, `modelle`, `vorhersagen`, `bewertungen`, `laeufe`, `einstellungen`, `stoerfaktor`. Schema nur über neue Alembic-Migrationen ändern (`migrations/`), bestehende nicht anfassen.
 - Der HA-Recorder behält den Verlauf 365 Tage → Verlauf ab Inbetriebnahme 26.11.2026 ~18:30 vorhanden, sinnvoll ab 28.11.
 - REST: `GET {HA_URL}/api/history/period/<start>?end_time=<ende>&filter_entity_id=a,b,c` mit `Authorization: Bearer <token>`. Für `climate.*` die Attribute behalten (`hvac_action`, `temperature` = Soll, `current_temperature`); für reine Zahlen `minimal_response&no_attributes`. Tageweise holen.
 - Alternative: WebSocket `history/history_during_period`.

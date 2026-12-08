@@ -56,6 +56,7 @@ src/heizung_mpc/
   jsonwerte.py      Zahlen sicher nach JSON (NaN/inf) und zurück
   plots.py          Tagesplots und Testtag-Plots
   abfragen.py       Abfragen für die Oberfläche (ohne UI-Abhängigkeit)
+  stoerfaktor.py    Störfaktor je Raum und Minute: Ablage, Auswertungen (persönliche Daten)
   aktive_modelle.py Rezepte aus config/aktive_modelle.toml, tägliches Nachtraining
   modelltabelle.py  Vergleichstabelle der Parameter aller Räume
   bericht_identifizierbarkeit.py  Bericht zu Residuen, Profil-Likelihood, Informationsgehalt
@@ -97,6 +98,7 @@ src/heizung_mpc/
     nacht.py          Verluste aus den Nächten (Versuch, standardmäßig aus)
     diagnose.py       Residuen mit simulierter Referenz, Informationsgehalt
     kenngroessen.py   abgeleitete Größen eines Modells (Verluste, Zeitkonstanten)
+    stoergroesse.py   Störgrößen-Zustand je Minute: gefiltert und geglättet
     profil.py         Profil-Likelihood je Raum (Identifizierbarkeit)
     diagnoselauf.py   Diagnose der aktiven Modelle → Datenbank
     hausprofil.py     Prüfung des gemeinsamen Hausheizprofils (Profil-Likelihood, Gegenprobe
@@ -118,6 +120,7 @@ src/heizung_mpc/
     app.py            Seiten, Anmeldung, „Daten aktualisieren“
     anmeldung.py      Passwort-Hash (scrypt), Sitzungs-Cookie, Sperre nach Fehlversuchen
     abbildungen.py    Plotly-Diagramme
+    stoerfaktor_seite.py  Seite „Störfaktor“ (nur mit Passwort und vorhandenen Werten)
 ```
 
 Einstiegspunkte für eine Oberfläche (ruft nur Paketfunktionen auf):
