@@ -1,0 +1,95 @@
+"""Störgrößen-Zustand je Minute: gefiltert und geglättet.
+
+Der Zustand d (Strukturen …d und …dr) ist die unbekannte Zusatzwärme auf die Raumluft in
+K/min, geschätzt nur aus den Fühlermeldungen.
+- **gefiltert:** Schätzung aus den Meldungen bis zu dieser Minute – so viel weiß ein Regler.
+- **geglättet:** Schätzung aus allen Meldungen, auch den späteren (Rauch-Tung-Striebel) – für
+  die Analyse im Nachhinein.
+Beide mit Standardabweichung. Bei 0,2-K-Stufen des Fühlers verschmiert ein Ereignis auf grob
+15 bis 30 Minuten: Der Fühler meldet eine zusätzliche Wärme erst, wenn die Temperatur die
+nächste Stufe erreicht.
+
+Die Minutenreihe verrät, wann jemand zuhause ist. Sie gehört nur in die Datenbank und unter
+`privat/` (CLAUDE.md, Regel 1).
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from . import raummodell as rm
+from .raumdaten import RaumDaten
+from .schaetzung import Modell
+
+
+def glaette(xs: np.ndarray, ps: np.ndarray, fk: np.ndarray, dk: np.ndarray, q: np.ndarray
+            ) -> tuple[np.ndarray, np.ndarray]:
+    """Rauch-Tung-Striebel-Glättung. Eingang: gefilterte Zustände und Kovarianzen je Minute,
+    Übergänge x⁻[i+1] = fk[i]·x[i] + dk[i], Prozessrauschen `q` (Standardabweichung je
+    Zustand). Rückgabe: geglättete Zustände und Kovarianzen."""
+    n = len(xs)
+    xg, pg = xs.copy(), ps.copy()
+    qm = np.diag(q * q)
+    for i in range(n - 2, -1, -1):
+        f = fk[i]
+        x_vor = f @ xs[i] + dk[i]
+        p_vor = f @ ps[i] @ f.T + qm
+        c = np.linalg.solve(p_vor, f @ ps[i]).T  # P Fᵀ P⁻⁻¹ (p_vor ist symmetrisch)
+        xg[i] = xs[i] + c @ (xg[i + 1] - x_vor)
+        pg[i] = ps[i] + c @ (pg[i + 1] - p_vor) @ c.T
+    return xg, pg
+
+
+def verlauf(d: RaumDaten, m: Modell) -> pd.DataFrame:
+    """Störgröße je Minute in K/h: gefiltert und geglättet, je mit Standardabweichung."""
+    s = m.struktur
+    if "d" not in s.zustaende:
+        raise ValueError(f"Struktur {s.name} hat keinen Störgrößen-Zustand.")
+    i_d = s.zustaende.index("d")
+    xs, ps, fk, dk = m.filter_mit_uebergaengen(d)
+    xg, pg = glaette(xs, ps, fk, dk, rm.rauschen(s, m.werte))
+    return pd.DataFrame({
+        "gefiltert": 60.0 * xs[:, i_d],
+        "sd_gefiltert": 60.0 * np.sqrt(np.clip(ps[:, i_d, i_d], 0.0, None)),
+        "geglaettet": 60.0 * xg[:, i_d],
+        "sd_geglaettet": 60.0 * np.sqrt(np.clip(pg[:, i_d, i_d], 0.0, None)),
+    }, index=d.index)
+
+
+def heizleistung_voll(m: Modell, t_raum: float = 20.0) -> float:
+    """Bezugsgröße für den Anteil: Dauerleistung des Heizkörpers auf die Luft in K/h bei
+    Ventil 100 %, voller Hausheizung und der Raumtemperatur `t_raum` (eingeschwungen)."""
+    w = m.werte
+    if "h" not in m.struktur.zustaende:
+        return 60.0 * w["p_heiz"]
+    k_lade, k_hl = 1.0 / w["tau_lade"], 1.0 / w["tau_hk"]
+    return 60.0 * k_hl * w["r_h"] * k_lade * (rm.T_VOR - t_raum) / (k_lade + k_hl)
+
+
+def um_heizende(reihe: np.ndarray, u: np.ndarray, vor: int = 30, nach: int = 120,
+                pause: int = 10) -> tuple[np.ndarray, np.ndarray, int]:
+    """Ereignisgemittelter Verlauf um das Ende jeder Heizphase (Pausen bis `pause` min zählen
+    zur Phase): Minuten relativ zum Ende, Mittel der Reihe abzüglich ihres Werts beim
+    Heizbeginn, Zahl der Ereignisse. Springt die Störgröße regelmäßig nach dem Heizen, steckt
+    der Fehler im Heizkörper des Modells, nicht in einer Störung."""
+    offen = np.flatnonzero(u > 0)
+    zeit = np.arange(-vor, nach + 1)
+    if len(offen) == 0:
+        return zeit, np.full(len(zeit), np.nan), 0
+    neu = np.r_[True, np.diff(offen) > pause + 1]
+    starts = offen[neu]
+    enden = np.r_[offen[np.flatnonzero(neu)[1:] - 1], offen[-1]] + 1
+    zeilen = []
+    for j, (a, e) in enumerate(zip(starts, enden, strict=True)):
+        bis = starts[j + 1] if j + 1 < len(starts) else len(u)
+        if e - vor < 0 or e + nach >= len(reihe):
+            continue
+        z = reihe[e - vor:e + nach + 1] - reihe[a]
+        z[max(bis - (e - vor), 0):] = np.nan  # ab dem nächsten Heizen nicht mehr mitteln
+        zeilen.append(z)
+    if not zeilen:
+        return zeit, np.full(len(zeit), np.nan), 0
+    with np.errstate(invalid="ignore"):
+        mittel = np.nanmean(np.vstack(zeilen), axis=0)
+    return zeit, mittel, len(zeilen)

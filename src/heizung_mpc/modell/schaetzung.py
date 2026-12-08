@@ -175,6 +175,18 @@ class Modell:
             innov, svar = np.full(1, np.nan), np.full(1, np.nan)
         return (ll, n_mess, xs, ps, innov, svar), a_arr
 
+    def filter_mit_uebergaengen(self, d: RaumDaten
+                                ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Für die Glättung (nur Modelle des festen Kerns): gefilterte Zustände `xs[i]` und
+        Kovarianzen `ps[i]` nach der Messung der Minute i und die Übergänge zur nächsten
+        Minute, x⁻[i+1] = fk[i]·x[i] + dk[i] (die letzte Zeile von fk/dk ist unbelegt)."""
+        if not self._schnell():
+            raise ValueError("Nur für lineare Modelle des festen Kerns.")
+        a0, a1, b = self.kern()
+        _ll, _n, xs, ps, _innov, _svar, fk, dk = self._filter(
+            d, np.zeros(len(d.u), bool), a0, a1, b, self.a_verlauf(d), None, True, True)
+        return xs, ps, fk, dk
+
     def log_likelihood(self, d: RaumDaten, maske: np.ndarray) -> float:
         if not self._schnell():
             (ll, *_), _ = self.lauf(d, maske, False)

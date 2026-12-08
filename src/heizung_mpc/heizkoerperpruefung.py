@@ -8,6 +8,8 @@ Varianten:
             Abweichung je Raum, Totbereich in WZ und AZ
   B2        wie B1, Abkühlzeit je Raum mit dem Prior 20–60 min
   … ohne Totbereich   die bessere der beiden ohne Totbereich (nur zum Zuordnen)
+  C1        beste B-Variante (sonst Basis 2) + Störgrößen-Zustand als Random Walk
+  C2        wie C1, die Störgröße kehrt mit geschätzter Zeitkonstante zu 0 zurück
 
 Schritte je Variante (Ergebnisse unter <daten>/modell/heizkoerper/):
   map          MAP aller Räume auf dem festen Trainingszeitraum (Unsicherheiten, Maßstäbe)
@@ -15,6 +17,7 @@ Schritte je Variante (Ergebnisse unter <daten>/modell/heizkoerper/):
   pulsantwort  Spitze nach jeder Heizphase (Training je Tag ohne den Tag)
   profil       Profil von log L + log Prior für tau_hk, r_h, k_steig, Totzeit, q_a
   residuen     Residuen je Phase gegen die Referenz aus Simulationen des Modells
+  stoerung     (nur C1/C2) Selbstkontrollen des Störgrößen-Zustands
   bericht      Bericht neu schreiben
 
 Es wird nichts aktiviert.
@@ -39,9 +42,10 @@ from .modell import diagnose as dg
 from .modell import map_schaetzung as ms
 from .modell import prior, profil
 from .modell import raummodell as rm
+from .modell import stoergroesse as sg
 from .modell.parallel import verteile
 from .modell.raumdaten import TRAIN, lade_raumdaten
-from .modell.rezept import Rezept
+from .modell.rezept import BEGINN, Rezept
 from .modell.schaetzung import Modell, schaetze
 
 V_BASIS, V_BASIS2, V_B1, V_B2 = "Basis", "Basis 2", "B1", "B2"
@@ -54,6 +58,8 @@ VARIANTEN: dict[str, tuple[tuple[str, ...], tuple[str, ...], str | None]] = {
     V_B1 + OHNE: (("groesse", "tau_gemeinsam"), (), V_BASIS2),
     V_B2 + OHNE: (("groesse",), (), V_BASIS2),
 }
+V_C1, V_C2 = "C1", "C2"
+FORM = {V_C1: "d", V_C2: "dr"}  # Anhang an den Strukturnamen
 PROFIL_GROESSEN = ("tau_hk", "r_h", "k_steig", "totzeit", "q_a")
 PHASEN = ("Ventil offen", "Nachwärme", "Ventil zu")
 
@@ -84,6 +90,8 @@ def schaetze_variante(eng, name: str, kerne: int = 4, ausgabe=print) -> dict:
     """MAP aller Räume für eine Variante auf dem festen Trainingszeitraum."""
     from .mappruefung import profil_werte
 
+    if name in FORM:
+        return schaetze_c(name, kerne, ausgabe)
     hk, tot, start_aus = VARIANTEN[name]
     rezepte = lade_rezepte()
     raeume = [k for k in RAEUME if k in rezepte]
@@ -115,6 +123,41 @@ def schaetze_variante(eng, name: str, kerne: int = 4, ausgabe=print) -> dict:
     return erg
 
 
+def schaetze_c(name: str, kerne: int = 4, ausgabe=print, basis: str | None = None) -> dict:
+    """MAP mit Störgrößen-Zustand, aufgebaut auf der besten B-Variante nach der Regel (sonst
+    „Basis 2“). Rauschstärke und Zeitkonstante der Störgröße werden mitgeschätzt."""
+    erfuellt = None
+    if basis is None:
+        basis, erfuellt = beste_fuer_c()
+    vor = _lade("map", basis)
+    if vor is None:
+        raise RuntimeError(f"Erst „{basis}“ schätzen (Schritt map).")
+    raeume = list(vor["fits"])
+    strukturen = {k: vor["strukturen"][k] + FORM[name] for k in raeume}
+    zusatz = {k: tuple(vor["zusatz"][k]) for k in raeume}
+    start = {k: _zahlen(vor["fits"][k]["werte"]) | {"q_d": 3e-4, "tau_d": 240.0}
+             for k in raeume}
+    ausgabe(f"MAP „{name}“ auf „{basis}“"
+            + ("" if erfuellt is None else " (Regel erfüllt)" if erfuellt
+               else " (keine B-Variante erfüllt die Regel)") + " …")
+    erg = ms.map_alle(raeume, strukturen, start, zusatz,
+                      dict.fromkeys(raeume, vor["gem_profil"]), TRAIN, kerne, ausgabe,
+                      runden=8, hk=tuple(vor["hk"]))
+    erg |= {"name": name, "hk": vor["hk"], "totbereich": vor["totbereich"],
+            "gem_profil": vor["gem_profil"], "strukturen": strukturen,
+            "zusatz": {k: list(v) for k, v in zusatz.items()},
+            "train": [str(t) for t in TRAIN], "stand": db.stand_zeile(),
+            "aufbauend_auf": basis, "regel_erfuellt": erfuellt}
+    _datei("map", name).write_text(json.dumps(erg), encoding="utf-8")
+    ausgabe(f"  Σ log L = {sum(f['ll'] for f in erg['fits'].values()):.1f} (vorher "
+            f"{sum(f['ll'] for f in vor['fits'].values()):.1f}); q_d "
+            + ", ".join(f"{k} {f['werte']['q_d']:.2g}" for k, f in erg["fits"].items())
+            + ("; tau_d " + ", ".join(f"{k} {f['werte']['tau_d']:.0f}"
+                                      for k, f in erg["fits"].items())
+               if name == V_C2 else ""))
+    return erg
+
+
 def rezepte(name: str) -> dict[str, Rezept]:
     """Rezepte einer Variante für Walk-Forward und Pulsantwort: gemeinsame Werte (Sonne,
     Steigleitung) und die Maßstäbe der Priors fest aus der MAP-Schätzung aller Räume."""
@@ -131,8 +174,11 @@ def rezepte(name: str) -> dict[str, Rezept]:
         massstab["prior_skala_hk"] = float(m["skala_hk"])
     if m.get("tau_hk_gem"):
         massstab["prior_tau_hk_gem"] = float(m["tau_hk_gem"])
+    # Rauschen und Zeitkonstante der Störgröße bleiben im Nachtraining die Werte der
+    # MAP-Schätzung (PLAN.md: geschätzt per ML/MAP)
+    fest_nach = ("fuehler_versatz", "k_nw", *(("q_d", "tau_d") if name in FORM else ()))
     return {k: Rezept(name, m["strukturen"][k], tuple(m["zusatz"][k]),
-                      _zahlen(f["werte"]) | massstab, ("fuehler_versatz", "k_nw"), 0,
+                      _zahlen(f["werte"]) | massstab, fest_nach, 0,
                       prior=True, fest=("g_sonne", "k_steig"), nachtraining=(30, 60))
             for k, f in m["fits"].items()}
 
@@ -278,6 +324,56 @@ def _w_residuen(k: str, name: str) -> dict:
     return {"k": k, "befunde": befunde, "referenz": dg.referenz_simulation(d, modell, TRAIN)}
 
 
+def _w_stoerung(k: str, name: str) -> dict:
+    """Ein Raum: Selbstkontrollen des Störgrößen-Zustands (alles in K/h, ab Trainingsbeginn)."""
+    m = _lade("map", name)
+    modell = Modell(rm.STRUKTUREN[m["strukturen"][k]], _zahlen(m["fits"][k]["werte"]))
+    d = lade_raumdaten(k)
+    v = sg.verlauf(d, modell)
+    ab = int(d.index.searchsorted(BEGINN))
+    g, f = v["geglaettet"].to_numpy(), v["gefiltert"].to_numpy()
+    gut = np.zeros(len(g), dtype=bool)
+    gut[ab:] = d.fit_ok[ab:]
+    a_arr = modell.a_verlauf(d)
+
+    def korr(x: np.ndarray) -> float:
+        return float(np.corrcoef(g[gut], x[gut])[0, 1]) if np.std(x[gut]) > 0 else float("nan")
+
+    zeit, mittel_g, n = sg.um_heizende(g[ab:], d.u[ab:])
+    _zeit, mittel_f, _n = sg.um_heizende(f[ab:], d.u[ab:])
+    voll = sg.heizleistung_voll(modell)
+    return {"k": k, "n_heizphasen": n, "zeit": [int(x) for x in zeit],
+            "um_heizende_geglaettet": [float(x) for x in mittel_g],
+            "um_heizende_gefiltert": [float(x) for x in mittel_f],
+            "mittel": float(g[gut].mean()), "streuung": float(g[gut].std()),
+            "p05": float(np.quantile(g[gut], 0.05)), "p95": float(np.quantile(g[gut], 0.95)),
+            "sd_geglaettet": float(v["sd_geglaettet"].to_numpy()[gut].mean()),
+            "sd_gefiltert": float(v["sd_gefiltert"].to_numpy()[gut].mean()),
+            "korr_a": korr(a_arr), "korr_aussen": korr(d.t_aussen), "korr_sonne": korr(d.sonne),
+            "heizleistung_voll": voll, "tage": float(gut.sum() / 1440.0)}
+
+
+def stoerung(namen: list[str], kerne: int = 4, ausgabe=print) -> None:
+    for name in [n for n in namen if n in FORM]:
+        ausgabe(f"Störgröße „{name}“ …")
+        raeume = list(_lade("map", name)["fits"])
+        res = verteile(_w_stoerung, [(k, name) for k in raeume], kerne, lambda s: None)
+        _datei("stoerung", name).write_text(
+            json.dumps({r["k"]: r for r in res}), encoding="utf-8")
+
+
+def beste_c() -> str:
+    """Die C-Variante mit der kleineren Abweichung „mit Änderung“ (60 min) unter denen, die
+    gegen ihre Grundlage „nicht schlechter“ sind; erfüllt keine die Regel, die mit der
+    kleineren Abweichung."""
+    da = [n for n in FORM if _lade("map", n) is not None and _wf_vorhanden(n)]
+    if not da:
+        raise RuntimeError("Erst C1/C2 schätzen und im Walk-Forward rechnen.")
+    ok = [n for n in da
+          if nicht_schlechter(_lade("map", n)["aufbauend_auf"], n).get("alle", False)]
+    return min(ok or da, key=abweichung_aenderung)
+
+
 def profile(namen: list[str], kerne: int = 4, ausgabe=print) -> None:
     for name in namen:
         ausgabe(f"Profil „{name}“ …")
@@ -336,7 +432,7 @@ def _wf_vorhanden(name: str) -> bool:
 
 def bericht(namen: list[str] | None = None) -> Path:
     """Gesamttabellen je Variante und Raum, soweit gerechnet."""
-    namen = namen or [n for n in VARIANTEN if _lade("map", n) is not None]
+    namen = namen or [n for n in (*VARIANTEN, *FORM) if _lade("map", n) is not None]
     geb = prior.gebaeude()
     alle = [V_BASIS, *namen]
     werte = {V_BASIS: {k: _zahlen(r.start) for k, r in lade_rezepte().items()}}
@@ -492,6 +588,50 @@ def bericht(namen: list[str] | None = None) -> Path:
                                    _z(b["streuung"], 2) + spanne("streuung"),
                                    ", ".join(dg.auffaellig(b, ref or None)) or "–"])
         t += _tab(["Variante", "Raum", "Phase", "n", "Mittel", "Streuung", "auffällig"], zeilen)
+    mit_stoerung = [n for n in FORM if _lade("stoerung", n) is not None]
+    if mit_stoerung:
+        t += ["## Störgrößen-Zustand: Größenordnung und Selbstkontrollen", ""]
+        for n in mit_stoerung:
+            m = _lade("map", n)
+            regel = m.get("regel_erfuellt")
+            t += [(f"**{n}** baut auf „{m['aufbauend_auf']}“ auf"
+                   + ("." if regel else " – **keine B-Variante hat die Regel erfüllt; die "
+                      "Störgröße kann deshalb Fehler des Heizkörpers im Modell aufsaugen.**"
+                      if regel is False else ".")), ""]
+        t += [("Alle Werte in K/h auf die Raumluft, geglättete Schätzung ab Trainingsbeginn, nur "
+               "Minuten im Fit. „Anteil“: Streuung der Störgröße im Verhältnis zur Dauerleistung "
+               "des Heizkörpers bei Ventil 100 % (Raum 20 °C, volle Hausheizung, laut Modell). "
+               "„nach dem Heizen“: mittlere Änderung der Störgröße von Heizbeginn bis 30 und "
+               "60 min nach dem Heizende – liegt sie regelmäßig deutlich über 0, steckt der "
+               "Fehler im Heizkörper des Modells, nicht in einer Störung."), ""]
+        zeilen = []
+        for n in mit_stoerung:
+            st, m = _lade("stoerung", n), _lade("map", n)
+            for k in raeume:
+                s = st[k]
+                zeit = np.array(s["zeit"])
+                um = np.array(s["um_heizende_geglaettet"], dtype=float)
+
+                def bei(minute: int, zeit=zeit, um=um) -> float:
+                    return float(um[zeit == minute][0])
+
+                w = m["fits"][k]["werte"]
+                zeilen.append([
+                    n, k, _z(s["mittel"], 2, "", True), _z(s["streuung"], 2),
+                    f"{_z(s['p05'], 2, '', True)} … {_z(s['p95'], 2, '', True)}",
+                    _z(s["sd_geglaettet"], 2), _z(s["sd_gefiltert"], 2),
+                    _z(100 * s["streuung"] / s["heizleistung_voll"], 0, " %"),
+                    (f"{_z(bei(30), 2, '', True)} / {_z(bei(60), 2, '', True)} "
+                    f"({s['n_heizphasen']})"),
+                    _z(s["korr_a"], 2, "", True), _z(s["korr_aussen"], 2, "", True),
+                    _z(s["korr_sonne"], 2, "", True), f"{w['q_d']:.2g}".replace(".", ","),
+                    _z(w.get("tau_d"), 0, " min") if n == V_C2 else "–"])
+        t += _tab(["Variante", "Raum", "Mittel", "Streuung", "5 % … 95 %",
+                   "Unsicherheit geglättet", "gefiltert", "Anteil", ("nach dem Heizen 30 / 60 min "
+                   "(Heizphasen)"), "mit a(t)", "mit außen", "mit Sonne", "q_d", "tau_d"], zeilen)
+        t += [("Zur Auflösung: Der Fühler meldet in 0,2-K-Stufen. Eine zusätzliche Wärme wird "
+               "erst sichtbar, wenn die Temperatur die nächste Stufe erreicht; ein Ereignis "
+               "verschmiert dadurch auf grob 15 bis 30 Minuten."), ""]
     datei = ordner() / "bericht_heizkoerper.md"
     datei.write_text("\n".join(t) + "\n", encoding="utf-8")
     return datei
@@ -500,7 +640,7 @@ def bericht(namen: list[str] | None = None) -> Path:
 def lauf(eng, schritte: list[str], namen: list[str], kerne: int = 4, ausgabe=print) -> None:
     # Namen ohne Leerzeichen erlauben („Basis2“): Lab-Läufe werden ohne Anführungszeichen
     # gestartet
-    kurz = {n.replace(" ", "").lower(): n for n in VARIANTEN}
+    kurz = {n.replace(" ", "").lower(): n for n in (*VARIANTEN, *FORM)}
     namen = [bessere_b() + OHNE if n == "ohne" else kurz.get(n.replace(" ", "").lower(), n)
              for n in namen]
     for s in schritte:
@@ -516,6 +656,8 @@ def lauf(eng, schritte: list[str], namen: list[str], kerne: int = 4, ausgabe=pri
             profile(namen, kerne, ausgabe)
         elif s == "residuen":
             residuen(namen, kerne, ausgabe)
+        elif s == "stoerung":
+            stoerung(namen, kerne, ausgabe)
         elif s == "bericht":
             ausgabe(f"Bericht: {bericht()}")
         else:
