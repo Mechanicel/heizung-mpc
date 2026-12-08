@@ -89,8 +89,7 @@ KOMBINATIONEN = _kombinationen()
 hp.BAUSTEINE |= {name: _baustein(teile) for name, teile in KOMBINATIONEN.items()}
 # Reihenfolge der Tabellen; „E1“ gibt es schon (heizkoerperpruefung)
 ALLE = (V_B2, "E1", *KOMBINATIONEN)
-# Varianten aus den früheren Aufträgen, die bei der Auswahl mitzählen, solange die neuen
-# Kombinationen noch nicht gerechnet sind
+# Varianten aus dem Auftrag davor (mit Kalibrier-Stoß): nur noch auf Wunsch zum Vergleich
 FRUEHER = ("E123", "H1", "H0b")
 
 
@@ -107,18 +106,44 @@ def ordner() -> Path:
 
 def gerechnet(namen: tuple[str, ...] | list[str] | None = None) -> list[str]:
     """Kombinationen mit MAP-Schätzung und Walk-Forward."""
-    return [n for n in (namen or (*ALLE, *FRUEHER))
+    return [n for n in (namen or ALLE)
             if hp._lade("map", n) is not None and hp._wf_vorhanden(n)]
 
 
 # ---------------------------------------------------------------- Kennzahlen und Auswahl
 
 
+MARKEN = ("kochen", "fenster", "lueften", "erkannt")  # was einen Start „gestört“ macht
+
+
+def tabelle(name: str, h: int = H) -> pd.DataFrame:
+    """Walk-Forward-Tabelle einer Kombination; die Markierungen der gestörten Starts kommen
+    für alle aus der Tabelle von „Basis“ (gleiche Startpunkte, gleiche Menge für alle – auch
+    für Ergebnisse, die vor „Lüften erkannt“ gerechnet wurden)."""
+    a = wf.lade(name)
+    if name == V_BASIS:
+        return a
+    spalten = [f"{m}{h}" for m in MARKEN]
+    b = wf.lade(V_BASIS)
+    b = b[["raum", "start", *(s for s in spalten if s in b.columns)]]
+    return a.drop(columns=[s for s in spalten if s in a.columns]).merge(
+        b, on=["raum", "start"], how="left")
+
+
+def urteil(alt: str, neu: str, h: int = H, ungestoert: bool = False) -> pd.DataFrame:
+    """Gepaarter Vergleich nach der Aktivierungsregel; mit `ungestoert` nur auf den Starts
+    ohne Störung bis zum Ziel."""
+    a = tabelle(alt, h)
+    if ungestoert:
+        a = a[~hp.gestoert_maske(a, h)]
+    return wf.gepaarter_vergleich(a, wf.lade(neu), h)
+
+
 def kennzahlen(name: str, h: int = H) -> pd.DataFrame:
     """Je Raum (und „alle“): Hauptkennzahl („mit Änderung, ohne gestörte Starts“), Stufe 1,
     Abweichung über alle Starts mit Änderung, Zahl der Starts und Anteil der gestörten."""
-    s1 = hp.stufe1(wf.lade(name), h).set_index("Raum")
-    a = wf.lade(name)
+    a = tabelle(name, h)
+    s1 = hp.stufe1(a, h).set_index("Raum")
     t = a[a["Änderung"] & a[f"y{h}"].notna() & a[f"m{h}"].notna()]
     fehler = (t[f"m{h}"] - t[f"y{h}"]).abs()
     alle = {**fehler.groupby(t["raum"]).mean().to_dict(), "alle": float(fehler.mean())}
@@ -131,8 +156,8 @@ def kennzahlen(name: str, h: int = H) -> pd.DataFrame:
 def regel(name: str, gegen: str = V_BASIS) -> dict[str, dict]:
     """Aktivierungsregel je Raum gegen `gegen` (alle Starts, ruhig und mit Änderung, 60 min)
     und der gepaarte Vergleich auf den ungestörten Starts mit Änderung."""
-    g = hp.urteil(gegen, name)
-    u = hp.urteil(gegen, name, ungestoert=True)
+    g = urteil(gegen, name)
+    u = urteil(gegen, name, ungestoert=True)
     erg = {}
     for raum, t in g.groupby("Raum", sort=False):
         zeile = lambda tab, sit, raum=raum: tab[(tab["Raum"] == raum) & (tab["Situation"] == sit)]

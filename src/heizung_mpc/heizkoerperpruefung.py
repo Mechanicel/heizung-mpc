@@ -416,13 +416,8 @@ def gestoert_maske(t: pd.DataFrame, h: int = 60) -> np.ndarray:
     return gestoert
 
 
-def urteil(alt: str, neu: str, h: int = 60, ungestoert: bool = False) -> pd.DataFrame:
-    """Gepaarter Vergleich nach der Aktivierungsregel; mit `ungestoert` nur auf den Starts
-    ohne Störung bis zum Ziel (Hauptkennzahl, PLAN.md „Bausteine je Raum“)."""
-    a, n = wf.lade(alt), wf.lade(neu)
-    if ungestoert:
-        a = a[~gestoert_maske(a, h)]
-    return wf.gepaarter_vergleich(a, n, h)
+def urteil(alt: str, neu: str, h: int = 60) -> pd.DataFrame:
+    return wf.gepaarter_vergleich(wf.lade(alt), wf.lade(neu), h)
 
 
 def nicht_schlechter(alt: str, neu: str) -> dict[str, bool]:
