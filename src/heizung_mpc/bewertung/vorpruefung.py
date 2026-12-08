@@ -20,6 +20,7 @@ Ergebnisse und Abbildungen unter <daten>/modell/vorpruefung/ (privat).
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -176,7 +177,8 @@ def nach_heizen_felder(u: np.ndarray, soll: np.ndarray, ok: np.ndarray,
     for art, je_reihe in sammlung.items():
         erg[art] = {"n": len(next(iter(je_reihe.values()), []))}
         for n, zeilen in je_reihe.items():
-            with np.errstate(invalid="ignore"):
+            with warnings.catch_warnings():  # Spalten ganz ohne Werte: Mittel bleibt leer
+                warnings.simplefilter("ignore", category=RuntimeWarning)
                 mittel = (np.nanmean(np.vstack(zeilen), axis=0) if zeilen
                           else np.full(len(zeit), np.nan))
             erg[art][n] = [float(v) for v in mittel]
