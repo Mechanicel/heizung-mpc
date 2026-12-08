@@ -191,3 +191,128 @@ def test_traeger_fuehler_meldet_spaeter() -> None:
         d, starts, False, hor)[0][0]
     assert b[0] < a[0] - 0.02  # beim Aufheizen hinkt die Meldung hinterher
     assert abs(b[1] - a[1]) < abs(b[0] - a[0])  # später gleicht es sich an
+
+
+# ---------------------------------------------------------------- Lüften, das dem Zustand folgt
+
+
+def _ohne_ventil() -> RaumDaten:
+    import dataclasses
+
+    return dataclasses.replace(_daten(), u=np.zeros(N))
+
+
+def _einfach(m: Modell, d: RaumDaten, bis: int | None = None):
+    """Kalman-Filter Minute für Minute mit den Matrizen des Fensterzustands (Ventil zu):
+    Vergleichsrechnung ohne den abschnittsweisen Lauf. Rückgabe: (log L, Zustände, Übergang)."""
+    from heizung_mpc.modell.kalman import diskretisiere
+
+    s = m.struktur
+    a0, _a1, b = m.kern()
+    a0_o, b_o = rm.matrizen_offen(s, m.werte, a0, b)
+    zu, auf = (*diskretisiere(a0), b), (*diskretisiere(a0_o), b_o)
+    offen = d.fenster_offen()
+    a_arr = m.a_verlauf(d)
+    a_st, nb, y, sigma = m.a_steig(d, a_arr), d.nachbarn(), m.y(d), m.sigma(d)
+    q = np.diag(rm.rauschen(s, m.werte) ** 2)
+    x, p = rm.anfangszustand(s, d.t0), rm.anfangs_kovarianz(s)
+    ia, nz = s.mess, len(s.zustaende)
+    ll, xs = 0.0, np.empty((len(d.u), nz))
+
+    def schritt(x, i):
+        f, g, bb = auf if offen[i] else zu
+        ein = np.array([d.t_aussen[i], d.sonne[i], a_st[i], 1.0, 0.0, nb[i]])
+        return f, f @ x + g @ (bb @ ein)
+
+    for i in range(len(d.u)):
+        if i > 0:
+            f, x = schritt(x, i - 1)
+            p = f @ p @ f.T + q
+        if np.isfinite(y[i]) and (bis is None or i <= bis):
+            svar = p[ia, ia] + sigma[i] ** 2
+            e = y[i] - x[ia]
+            k = p[:, ia] / svar
+            x = x + k * e
+            ikh = np.eye(nz) - np.outer(k, np.eye(nz)[ia])
+            p = ikh @ p @ ikh.T + np.outer(k, k) * sigma[i] ** 2
+            ll += -0.5 * (np.log(2 * np.pi) + np.log(svar) + e * e / svar)
+        xs[i] = x
+    return ll, xs, schritt
+
+
+@pytest.mark.parametrize("anteil", [None, 0.4])
+def test_lueften_nach_zustand_gegen_die_einfache_rechnung(anteil: float | None) -> None:
+    d = _ohne_ventil()
+    w = rm.startwerte() | {"k_fenster": 0.02, "lueften_zustand": 1.0}
+    m = Modell(rm.STRUKTUREN["LHW"], w | ({} if anteil is None else {"f_lw": anteil}))
+    assert m.t_aussen(d) is d.t_aussen  # kein Eingang aus der Temperatur beim Öffnen
+    ll_ref, xs_ref, _ = _einfach(m, d)
+    maske = np.ones(N, dtype=bool)
+    (ll, _n, xs, _ps, innov, _svar), _a = m.lauf(d, maske, True)
+    assert ll == pytest.approx(ll_ref, rel=1e-9) and np.allclose(xs, xs_ref, rtol=0, atol=1e-8)
+    assert np.isfinite(innov[200:220]).any()  # die Minuten mit offenem Fenster zählen
+    assert m.log_likelihood(d, maske) == pytest.approx(ll_ref, rel=1e-9)
+    # derselbe Datensatz noch einmal (Zwischenergebnisse) und mit anderen Werten
+    assert m.log_likelihood(d, maske) == pytest.approx(ll_ref, rel=1e-9)
+    m2 = Modell(m.struktur, m.werte | {"k_fenster": 0.03})
+    assert m2.log_likelihood(d, maske) == pytest.approx(_einfach(m2, d)[0], rel=1e-9)
+    # Vorhersage ab Minute 190 über das Lüften hinweg: Filter bis zum Start, dann frei
+    start, hor = 190, np.array([5, 20, 45, 60], dtype=np.int64)
+    _ll, xs_bis, _ = _einfach(m, d, bis=start)
+    mu, var = m.vorhersage(d, np.array([start], dtype=np.int64), True, hor)
+    assert np.allclose(mu[0], xs_bis[start + hor, m.struktur.mess], rtol=0, atol=1e-8)
+    assert (var[0] > 0).all()
+
+
+def test_lueften_nach_zustand_kuehlt_luft_und_mit_anteil_die_wand() -> None:
+    d = _ohne_ventil()
+    s = rm.STRUKTUREN["LHW"]
+    w = rm.startwerte()
+    starts, hor = np.array([199], dtype=np.int64), np.array([20], dtype=np.int64)
+    ohne = Modell(s, w).vorhersage(d, starts, False, hor)[0][0, 0]
+    e3b = Modell(s, w | {"k_fenster": 0.02, "lueften_zustand": 1.0})
+    e3c = Modell(s, e3b.werte | {"f_lw": 0.5})
+    luft_b = e3b.vorhersage(d, starts, False, hor)[0][0, 0]
+    luft_c = e3c.vorhersage(d, starts, False, hor)[0][0, 0]
+    assert luft_b < ohne - 1.0 and luft_b < luft_c < ohne  # ein Teil trifft die Wand
+    iw = s.zustaende.index("w")
+    nie = np.zeros(N, dtype=bool)
+    wand = lambda m: m.lauf(_ohne_messungen(d), nie, True)[0][2][225, iw]
+    assert wand(e3c) < wand(e3b) - 0.05
+
+
+def _ohne_messungen(d: RaumDaten) -> RaumDaten:
+    import dataclasses
+
+    df = d.df.assign(fit_ok=False, ausschluss=True)
+    return dataclasses.replace(d, y=np.full(N, np.nan), fit_ok=np.zeros(N, bool), df=df)
+
+
+def test_lueften_nach_zustand_in_der_simulation() -> None:
+    from heizung_mpc.modell import diagnose as dg
+
+    d = _ohne_ventil()
+    m = Modell(rm.STRUKTUREN["LHW"], rm.startwerte() | {
+        "k_fenster": 0.02, "lueften_zustand": 1.0, "f_lw": 0.3})
+    a0, a1, b = m.kern()
+    q = rm.rauschen(m.struktur, m.werte)
+    luft = dg._simuliere_mit_fenster(d, m, a0, a1, b, m.a_verlauf(d), q,
+                                     np.zeros((N, len(q))))
+    # ohne Rauschen und ohne Messungen ist das der freie Lauf des Filters
+    frei = m.lauf(_ohne_messungen(d), np.zeros(N, dtype=bool), True)[0][2]
+    assert np.allclose(luft, frei[:, m.struktur.mess], rtol=0, atol=1e-8)
+    assert luft[220] < luft[199] - 1.0  # beim Lüften fällt die Luft
+    ds = dg.simulierte_daten(d, m, seed=3)
+    assert np.isfinite(ds.fuehler).all() and not np.array_equal(ds.fuehler, d.fuehler)
+
+
+def test_abschnitte_gleicher_art() -> None:
+    art = np.zeros(10, dtype=bool)
+    art[3:5] = True
+    # Übergänge 3 und 4 sind „offen“; der letzte Eintrag beschreibt keinen Übergang mehr
+    assert rm.abschnitte_gleicher_art(art) == [(0, 3), (3, 5), (5, 9)]
+    art[9] = True
+    assert rm.abschnitte_gleicher_art(art) == [(0, 3), (3, 5), (5, 9)]
+    assert rm.abschnitte_gleicher_art(np.zeros(6, dtype=bool)) == [(0, 5)]
+    art[:] = True
+    assert rm.abschnitte_gleicher_art(art) == [(0, 9)]

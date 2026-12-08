@@ -86,6 +86,12 @@ class Modell:
         statt über den Fensterkontakt."""
         return self.werte.get("lueften_erkannt", 0.0) > 0.5
 
+    def _zustandsabhaengig(self) -> bool:
+        """Lüften folgt dem Zustand (`lueften_zustand` = 1): Bei offenem Fensterkontakt gilt
+        ein zweiter Satz Matrizen (`rm.matrizen_offen`) statt eines Eingangs aus der
+        Temperatur beim Öffnen."""
+        return "k_fenster" in self.werte and self.werte.get("lueften_zustand", 0.0) > 0.5
+
     def _mess_schluessel(self) -> tuple[bool, bool, bool]:
         """Welche zusätzlichen Minuten als Messung zählen: Wer das Lüften (`k_fenster`) oder
         den Kalibrier-Stoß (`kal_dauer`) selbst abbildet, nutzt auch die Minuten, die sonst
@@ -104,7 +110,7 @@ class Modell:
         """Außentemperatur als Eingang; beim Lüften (`k_fenster`) um so viel abgesenkt, dass
         der direkte Verlust der Luft um k_fenster·(Raum beim Öffnen − außen) steigt."""
         kf = self.werte.get("k_fenster", 0.0)
-        if not kf:
+        if not kf or self._zustandsabhaengig():
             return d.t_aussen
         tau_la = self.werte["tau_la"]
         erkannt = self._erkannt()
@@ -190,6 +196,11 @@ class Modell:
             xs, ps, innov, svar = felder.leer_x, felder.leer_p, felder.leer1, felder.leer1
         fk, dk = (felder.fk, felder.dk) if fuer_vorhersage else (felder.leer_p, felder.leer_x)
         filterlauf, _ = kern.kerne(nz)
+        offen = d.fenster_offen() if self._zustandsabhaengig() else None
+        if offen is not None and offen[:-1].any():
+            return self._filter_abschnitte(d, maske, a0, a1, b, a_arr, sp, verlauf,
+                                           fuer_vorhersage, v, x0, p0, cache, offen,
+                                           (xs, ps, innov, svar, fk, dk))
         ll, n_mess = filterlauf(
             a0, a1, b, s.mess, v, self.a_steig(d, a_arr), self.t_aussen(d), d.sonne,
             d.nachbarn(), self.y(d), self.sigma(d), maske, x0, p0, rm.rauschen(s, self.werte),
@@ -198,12 +209,60 @@ class Modell:
             fk, dk)
         return ll, n_mess, xs, ps, innov, svar, fk, dk
 
+    def _filter_abschnitte(self, d: RaumDaten, maske: np.ndarray, a0, a1, b, a_arr: np.ndarray,
+                           sp: Arbeitsspeicher | None, verlauf: bool, fuer_vorhersage: bool,
+                           v: np.ndarray, x0, p0, cache, offen: np.ndarray, felder: tuple):
+        """Filterlauf mit zwei Sätzen von Matrizen: Die Minuten mit offenem Fenster rechnen
+        mit `rm.matrizen_offen`, alle anderen wie sonst. Der Lauf wird dazu in Abschnitte
+        gleicher Art zerlegt; jeder Abschnitt ist ein Aufruf des festen Kerns und beginnt mit
+        Zustand und Kovarianz am Ende des vorigen (dessen letzte Minute hat ihre Messung
+        schon verarbeitet und zählt im neuen Abschnitt nicht noch einmal)."""
+        s = self.struktur
+        n, nz = len(d.u), len(s.zustaende)
+        xs, ps, innov, svar, fk, dk = felder
+        if not (verlauf or fuer_vorhersage):  # Zustände werden zum Verketten gebraucht
+            xs, ps = np.empty((n, nz)), np.empty((n, nz, nz))
+        a0_o, b_o = rm.matrizen_offen(s, self.werte, a0, b)
+        if sp is None:
+            cache_o = rm._neuer_cache(nz)
+        else:
+            schluessel = a0_o.tobytes() + a1.tobytes()
+            if sp.fg_offen is None or sp.fg_offen[0].shape[1] != nz:
+                sp.fg_offen, sp.fg_offen_schluessel = rm._neuer_cache(nz), schluessel
+            elif sp.fg_offen_schluessel != schluessel:
+                sp.fg_offen[2][:] = False
+                sp.fg_offen_schluessel = schluessel
+            cache_o = sp.fg_offen
+        filterlauf, _ = kern.kerne(nz)
+        a_st, ta, nb = self.a_steig(d, a_arr), d.t_aussen, d.nachbarn()
+        y, sigma, q = self.y(d), self.sigma(d), rm.rauschen(s, self.werte)
+        ll, n_mess = 0.0, 0
+        for von, bis in rm.abschnitte_gleicher_art(offen):
+            t = slice(von, bis + 1)
+            y_t = y[t]
+            if von > 0:  # die erste Minute gehört schon zum vorigen Abschnitt
+                y_t = y_t.copy()
+                y_t[0] = np.nan
+                x0, p0 = xs[von].copy(), ps[von].copy()
+            m_a0, m_b, c = (a0_o, b_o, cache_o) if offen[von] else (a0, b, cache)
+            teil_ll, teil_n = filterlauf(
+                m_a0, a1, m_b, s.mess, v[t], a_st[t], ta[t], d.sonne[t], nb[t], y_t, sigma[t],
+                maske[t], x0, p0, q, c[0], c[1], c[2], True, xs[t], ps[t], verlauf,
+                innov[t] if verlauf else innov, svar[t] if verlauf else svar, fuer_vorhersage,
+                fk[t] if fuer_vorhersage else fk, dk[t] if fuer_vorhersage else dk)
+            ll += teil_ll
+            n_mess += teil_n
+        return ll, n_mess, xs, ps, innov, svar, fk, dk
+
     def lauf(self, d: RaumDaten, maske: np.ndarray, speichern: bool):
         """Kalman-Filter über `d`. Rückgabe: (Ergebnis wie `rm.kalman_lauf`, a(t))."""
         a0, a1, b = self.kern()
         s = self.struktur
         a_arr = self.a_verlauf(d)
         if not self._schnell():
+            if self._zustandsabhaengig():
+                raise ValueError("Lüften, das dem Zustand folgt, gibt es nur im festen Kern "
+                                 "(lineares Modell mit höchstens sechs Zuständen).")
             x0 = rm.anfangszustand(s, d.t0)
             erg = rm.kalman_lauf(a0, a1, b, s.mess, self.werte["gamma"], self.u(d), a_arr,
                                  self.a_steig(d, a_arr), self.t_aussen(d), d.sonne,
@@ -279,7 +338,8 @@ class Modell:
         """Mittel und Varianz der Luft je Start und Horizont: Filter bis zum Start (mit
         allen Messungen), dann freier Lauf mit den tatsächlichen Ventilbefehlen
         (`zukunft` = "echt") oder mit einer Annahme ("halten", "zu"; siehe
-        `stellgroesse_zukunft`)."""
+        `stellgroesse_zukunft`). Folgt das Lüften dem Zustand (`lueften_zustand`), rechnet
+        der freie Lauf mit einer Annahme ohne den Fensterzustand im Vorhersageweg."""
         a0, a1, b = self.kern()
         s = self.struktur
         if zukunft == "echt" and self._schnell() and not b[:, 5].any():

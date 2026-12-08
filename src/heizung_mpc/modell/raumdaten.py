@@ -68,6 +68,9 @@ class Arbeitsspeicher:
         self._zuletzt: dict[str, tuple] = {}
         self.fg_schluessel: bytes | None = None  # A₀, A₁, zu denen `fg` gehört
         self.fg: tuple | None = None  # Stützstellen für F, G (raummodell._neuer_cache)
+        # dasselbe für die Matrizen bei offenem Fenster (Lüften, das dem Zustand folgt)
+        self.fg_offen_schluessel: bytes | None = None
+        self.fg_offen: tuple | None = None
         self.felder: dict = {}
 
     def zuletzt(self, name: str, schluessel: object, rechne: Callable[[], object]) -> object:
@@ -189,6 +192,13 @@ class RaumDaten:
         if erkannt:
             return self.lueften_erkannt()[1]
         return self.speicher.zuletzt("fenster_antrieb", None, lambda: _fenster_antrieb(self))
+
+    def fenster_offen(self) -> np.ndarray:
+        """Fensterkontakt je Minute (offen = True); ohne Minutenraster überall zu."""
+        return self.speicher.zuletzt(
+            "fenster_offen", None,
+            lambda: (_spalte(self.df, "fenster_offen", False) if len(self.df) == len(self.u)
+                     else np.zeros(len(self.u), dtype=bool)))
 
     def lueften_erkannt(self) -> tuple[np.ndarray, np.ndarray]:
         """(Lüften erkannt je Minute, Antrieb je Minute) nur aus dem Fühler des Raums und nur

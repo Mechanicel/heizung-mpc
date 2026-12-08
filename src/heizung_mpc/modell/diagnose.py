@@ -158,9 +158,12 @@ def simulierte_daten(d: RaumDaten, m: Modell, seed: int) -> RaumDaten:
     a_arr = m.a_verlauf(d)
     q = rm.rauschen(s, m.werte)
     rausch = np.random.default_rng(seed).normal(size=(len(d.u), len(q)))
-    luft = rm.simuliere_rauschen(a0, a1, b, s.mess, m.werte["gamma"], m.u(d), a_arr,
-                                 m.a_steig(d, a_arr), m.t_aussen(d), d.sonne, d.nachbarn(),
-                                 rm.anfangszustand(s, d.t0), q, rausch, m.hk_exp)
+    if m._zustandsabhaengig():
+        luft = _simuliere_mit_fenster(d, m, a0, a1, b, a_arr, q, rausch)
+    else:
+        luft = rm.simuliere_rauschen(a0, a1, b, s.mess, m.werte["gamma"], m.u(d), a_arr,
+                                     m.a_steig(d, a_arr), m.t_aussen(d), d.sonne, d.nachbarn(),
+                                     rm.anfangszustand(s, d.t0), q, rausch, m.hk_exp)
     # Meldung liegt an der Stufengrenze: steigend um den Versatz zu hoch gemeldet (Rundung)
     fuehler = pd.Series(np.round(luft / 0.2) * 0.2, index=d.index)
     y, sig, rtg = messungen(fuehler, pd.Series(d.fit_ok, index=d.index), mit_richtung=True)
@@ -170,6 +173,26 @@ def simulierte_daten(d: RaumDaten, m: Modell, seed: int) -> RaumDaten:
           if "fuehler_korr" in d.df.columns and len(d.df) == len(d.u) else d.df)
     return dataclasses.replace(d, y=y, sigma=sig, richtung=rtg, fuehler=fuehler.to_numpy(),
                                df=df)
+
+
+def _simuliere_mit_fenster(d: RaumDaten, m: Modell, a0, a1, b, a_arr, q, rausch) -> np.ndarray:
+    """Erzeugter Verlauf der gemessenen Größe, wenn das Lüften dem Zustand folgt: Abschnitte
+    mit offenem Fenster rechnen mit `rm.matrizen_offen`, jeder beginnt mit dem Zustand am Ende
+    des vorigen."""
+    s = m.struktur
+    a0_o, b_o = rm.matrizen_offen(s, m.werte, a0, b)
+    v = rm.stellgroesse(m.werte["gamma"], m.u(d), a_arr)
+    a_st, nb, offen = m.a_steig(d, a_arr), d.nachbarn(), d.fenster_offen()
+    x = rm.anfangszustand(s, d.t0)
+    luft = np.empty(len(d.u))
+    for von, bis in rm.abschnitte_gleicher_art(offen):
+        t = slice(von, bis + 1)
+        m_a0, m_b = (a0_o, b_o) if offen[von] else (a0, b)
+        xs = rm.simuliere_rauschen_zustand(m_a0, a1, m_b, v[t], a_st[t], d.t_aussen[t],
+                                           d.sonne[t], nb[t], x, q, rausch[t])
+        luft[t] = xs[:, s.mess]
+        x = xs[-1].copy()
+    return luft
 
 
 def referenz_simulation(d: RaumDaten, m: Modell, train: Zeitraum = TRAIN, n: int = 20) -> dict:

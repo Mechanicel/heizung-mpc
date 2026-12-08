@@ -35,6 +35,7 @@ interpoliert (Fehler < 1e-7, glatt in den Parametern).
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -121,6 +122,7 @@ PARAMETER: tuple[Param, ...] = (
     # geschätzt: Kalibrier-Stoß (Ventil fährt ganz auf, ohne dass HA es zeigt) und Lüften
     Param("kal_dauer", 0.0, 30.0, False, 3.0, "min", "Dauer des Kalibrier-Stoßes bei 100 %"),
     Param("k_fenster", 0.0, 0.05, False, 0.005, "1/min", "Zusatzverlust bei offenem Fenster"),
+    Param("f_lw", 0.0, 0.9, False, 0.3, "–", "Anteil des Lüftverlusts direkt auf die Wand"),
     # Heizkörper-Dynamik (PLAN.md „Unerklärte Wärme erklären“, Schritt 3), nur wenn
     # ausdrücklich geschätzt
     Param("tau_wk", 0.3, 120.0, True, 5.0, "min", "Kopplung Wasser → Heizkörper (Wasserseite)"),
@@ -311,8 +313,8 @@ def ableitung_wert_nach_z(name: str, wert: float) -> float:
 
 # nur vorhanden, wenn ausdrücklich geschätzt
 OPTIONAL = ("steig_verz", "tau_steig", *(f"u0_d{j}" for j in range(MAX_ABSCHNITTE)),
-            "q_d", "tau_d", "kal_dauer", "k_fenster", "tau_wk", "r_x", "f_str", "s_n", "s_m",
-            "tz_fluss", "tau_s")
+            "q_d", "tau_d", "kal_dauer", "k_fenster", "f_lw", "tau_wk", "r_x", "f_str", "s_n",
+            "s_m", "tz_fluss", "tau_s")
 
 
 def startwerte() -> dict[str, float]:
@@ -399,6 +401,38 @@ def matrizen(s: Struktur, w: dict[str, float]) -> tuple[np.ndarray, np.ndarray, 
         if "tau_d" in s.parameter:
             a0[i_d, i_d] = -1.0 / w["tau_d"]
     return a0, a1, b
+
+
+def matrizen_offen(s: Struktur, w: dict[str, float], a0: np.ndarray, b: np.ndarray
+                   ) -> tuple[np.ndarray, np.ndarray]:
+    """A₀ und B für die Minuten mit offenem Fenster, wenn das Lüften dem Zustand folgt
+    (`lueften_zustand`, PLAN.md „Bausteine je Raum“, E3b/E3c): Die Verlustrate der Luft nach
+    außen ist um `k_fenster` erhöht – der Verlust folgt der aktuellen Lufttemperatur des
+    Modells. Mit `f_lw` geht dieser Anteil des Lüftverlusts statt auf die Luft direkt auf die
+    Wand (dieselbe Wärmemenge, geteilt durch die Kapazität der Wand)."""
+    a0, b = a0.copy(), b.copy()
+    ia = s.luft
+    kf = w["k_fenster"]
+    anteil = w.get("f_lw", 0.0) if "w" in s.zustaende else 0.0
+    a0[ia, ia] -= (1.0 - anteil) * kf
+    b[ia, 0] += (1.0 - anteil) * kf
+    if anteil:
+        iw = s.zustaende.index("w")
+        a0[iw, ia] -= anteil * kf / w["r_w"]
+        b[iw, 0] += anteil * kf / w["r_w"]
+    return a0, b
+
+
+def abschnitte_gleicher_art(art: np.ndarray) -> list[tuple[int, int]]:
+    """Zerlegt die Übergänge Minute i → i+1 (Art = `art[i]`) in Abschnitte gleicher Art:
+    Liste (von, bis) der Minuten; ein Abschnitt enthält die Übergänge von … bis − 1. Für
+    Modelle mit zwei Sätzen von Matrizen (Fenster offen/zu)."""
+    n = len(art)
+    if n < 2:
+        return [(0, max(n - 1, 0))]
+    wechsel = np.flatnonzero(art[1:n - 1] != art[:n - 2]) + 1
+    grenzen = [0, *(int(i) for i in wechsel), n - 1]
+    return list(itertools.pairwise(grenzen))
 
 
 def rauschen(s: Struktur, w: dict[str, float]) -> np.ndarray:
@@ -823,6 +857,40 @@ def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t
                 if hi >= nh:
                     break
     return mittel, varianz
+
+
+@njit(cache=True, nogil=True)
+def simuliere_rauschen_zustand(a0, a1, b, v, a_st, t_aussen, sonne, t_nb, x0, qdiag, rausch):
+    """Wie `simuliere_rauschen` (lineares Modell), aber mit fertiger Stellgröße `v` und allen
+    Zuständen je Minute als Ergebnis – damit sich ein Lauf aus Abschnitten mit verschiedenen
+    Matrizen zusammensetzen lässt (Fenster offen/zu)."""
+    n = v.shape[0]
+    nz = a0.shape[0]
+    cache = _neuer_cache(nz)
+    q = np.zeros((nz, nz))
+    f = np.empty((nz, nz))
+    g = np.empty((nz, nz))
+    ein = np.empty(6)
+    ein[3] = 1.0
+    d = np.empty(nz)
+    xt = np.empty(nz)
+    t1 = np.empty((nz, nz))
+    p = np.zeros((nz, nz))
+    x = x0.copy()
+    xs = np.empty((n, nz))
+    for i in range(n):
+        for r in range(nz):
+            xs[i, r] = x[r]
+        _fg_in(a0, a1, v[i], cache, f, g)
+        ein[0] = t_aussen[i]
+        ein[1] = sonne[i]
+        ein[2] = a_st[i]
+        ein[4] = v[i]
+        ein[5] = t_nb[i]
+        vorhersage_in(x, p, f, g, b, ein, q, d, xt, t1, False)
+        for r in range(nz):
+            x[r] += qdiag[r] * rausch[i, r]
+    return xs
 
 
 @njit(cache=True, nogil=True)

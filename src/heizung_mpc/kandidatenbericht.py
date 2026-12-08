@@ -24,7 +24,6 @@ from .modell.raumdaten import lade_raumdaten
 from .modell.rezept import BEGINN
 
 _z, _tab = hp._z, hp._tab
-NEUE = ("u0", "k_fenster", "tau_wk", "r_x", "tau_s")
 
 
 def _iv(z: dict, kurz: str) -> str:
@@ -168,7 +167,7 @@ def schreibe() -> Path:
         m = karten[n]
         vor = hp._lade("map", m["aufbauend_auf"]) if m and m.get("aufbauend_auf") else None
         for k in RAEUME:
-            if m is None or k not in m["fits"] or (kd.raumeigen(n) and k not in kd.OHNE_KONTAKT):
+            if m is None or k not in m["fits"] or not kd.zaehlt(n, k):
                 continue
             f = m["fits"][k]
             w = f["werte"]
@@ -179,11 +178,14 @@ def schreibe() -> Path:
                         else _z(delta, 1, "", True)),
                        _z(w.get("tau_hk"), 0, " min"), _z(w.get("r_h"), 3),
                        _z(100 * w.get("u0", 0.0), 0, " %"),
-                       _z(w.get("k_fenster"), 4), _z(w.get("tau_wk"), 2, " min"),
+                       _z(w.get("k_fenster"), 4),
+                       _z(w.get("f_lw"), 2) if w.get("lueften_zustand") else "–",
+                       _z(w.get("tau_wk"), 2, " min"),
                        _z(w.get("r_x"), 2), _z(w.get("tau_s"), 2, " min"),
                        ", ".join(g for g in f.get("am_rand", [])) or "–"])
     t += _tab(["Kombination", "Raum", "Struktur", "log L", "Δ log L", "Abkühlzeit", "r_h",
-               "Totbereich (Raumwert)", "k_fenster", "tau_wk", "r_x", "tau_s", "Rand"], zl)
+               "Totbereich (Raumwert)", "k_fenster", "Anteil auf die Wand", "tau_wk", "r_x",
+               "tau_s", "Rand"], zl)
 
     # ------------------------------------------------------------ Profile
     pr = _lade_json("profile.json")
@@ -243,22 +245,32 @@ def schreibe() -> Path:
                    "erkannte Phasen bei „vermutet“"], _fenster_zaehlung())
     except Exception as e:  # noqa: BLE001 – ohne Daten bleibt die Zählung weg
         t += [f"(Zählung nicht möglich: {type(e).__name__})", ""]
+    t += [("Für SZ und KU (eigener Kontakt) dazu zwei genauere Formen: E3b – der Verlust folgt "
+           "der aktuellen Lufttemperatur des Modells (bei offenem Fenster eine höhere "
+           "Verlustrate der Luft); E3c – zusätzlich geht ein geschätzter Anteil des "
+           "Lüftverlusts direkt auf die Wand."), ""]
+    formen = {**{k: (("", "ohne Lüften-Modell"), ("+E3", "gemeinsam („alle Fenster offen“)"),
+                     ("+E3r", "raumeigen (Lüften erkannt)")) for k in kd.OHNE_KONTAKT},
+              **{k: (("", "ohne Lüften-Modell"), ("+E3", "Kontakt, Temperatur beim Öffnen"),
+                     ("+E3b", "Kontakt, folgt der Lufttemperatur"),
+                     ("+E3c", "wie E3b, Anteil auf die Wand")) for k in kd.MIT_KONTAKT}}
     zl = []
-    for k in kd.OHNE_KONTAKT:
+    for k in RAEUME:
         for dyn in ("", "+H1", "+H0b", "+H1+H0b"):
-            for lueften, text_ in (("", "ohne Lüften-Modell"), ("+E3", "gemeinsam"),
-                                   ("+E3r", "raumeigen")):
+            for lueften, text_ in formen.get(k, ()):
                 n = f"E1{lueften}{dyn}"
                 z = zeilen[(zeilen["name"] == n) & (zeilen["raum"] == k)]
                 if z.empty:
                     continue
                 z = z.iloc[0].to_dict()
-                kf = (karten[n]["fits"][k]["werte"].get("k_fenster") if karten.get(n) else None)
+                w = karten[n]["fits"][k]["werte"] if karten.get(n) else {}
                 zl.append([k, n, text_, _z(z["haupt"], 3), _iv(z, "ungestoert"),
                            "ja" if z.get("erfuellt") else "nein", _z(z["abweichung"], 3),
-                           _z(100 * z["stufe1"], 0, " %"), _z(kf, 4)])
+                           _z(100 * z["stufe1"], 0, " %"), _z(w.get("k_fenster"), 4),
+                           _z(w.get("f_lw"), 2) if w.get("lueften_zustand") else "–"])
     t += _tab(["Raum", "Kombination", "Lüften-Eingang", "ungestört (K)", "ungestört gegen Basis",
-               "Regel gegen Basis", "mit Änderung, alle Starts (K)", "Stufe 1", "k_fenster"], zl)
+               "Regel gegen Basis", "mit Änderung, alle Starts (K)", "Stufe 1", "k_fenster",
+               "Anteil auf die Wand"], zl)
 
     # ------------------------------------------------------------ Totbereich
     tb = tn.lade()

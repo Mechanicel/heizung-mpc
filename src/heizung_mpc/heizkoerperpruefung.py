@@ -92,6 +92,8 @@ class Baustein:
     gemeinsam: tuple[str, ...] = ()  # Größen mit einem Wert für alle Räume (z. B. tau_s)
     # feste Werte nur in einzelnen Räumen (z. B. „Lüften erkannt“ statt Fensterkontakt)
     fest_raum: dict[str, dict[str, float]] = field(default_factory=dict)
+    # zusätzliche freie Größen nur in einzelnen Räumen
+    zusatz_raum: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 _TOT_E1 = {"WZ": "b", "KU": "b", "AZ": "b", "SZ": "0"}
@@ -289,12 +291,15 @@ def schaetze_baustein(name: str, kerne: int = 4, ausgabe=print) -> dict:
                                       wasser=b.wasser, fuehler=b.fuehler) for k in raeume}
     tot_art = vor.get("totbereich_art", {}) | b.tot_art
     zusatz = {k: tuple(dict.fromkeys(
-        n for n in (*vor["zusatz"][k], *b.zusatz) if n not in b.fest)) for k in raeume}
+        n for n in (*vor["zusatz"][k], *b.zusatz, *b.zusatz_raum.get(k, ()))
+        if n not in b.fest)) for k in raeume}
     fest_raum = {k: vor.get("fest_raum", {}).get(k, {}) | b.fest_raum.get(k, {})
                  for k in raeume}
-    # Startwerte neuer Größen nur, wo die Grundlage sie noch nicht geschätzt hat
-    start = {k: b.start | _zahlen(vor["fits"][k]["werte"]) | b.fest | fest_raum[k]
-             for k in raeume}
+    # Startwerte neuer Größen nur, wo sie geschätzt werden und die Grundlage sie noch nicht
+    # geschätzt hat
+    start = {k: {n: v for n, v in b.start.items()
+                 if n in zusatz[k] or n in rm.STRUKTUREN[strukturen[k]].parameter}
+             | _zahlen(vor["fits"][k]["werte"]) | b.fest | fest_raum[k] for k in raeume}
     fest = {k: vor["gem_profil"] | vor.get("fest", {}) | b.fest | fest_raum[k] for k in raeume}
     # gemeinsame Größen: die üblichen, dazu die der Grundlage und des Bausteins (alle Räume)
     gem_namen = tuple(dict.fromkeys((*vor.get("gemeinsam_zusatz", ()), *b.gemeinsam)))

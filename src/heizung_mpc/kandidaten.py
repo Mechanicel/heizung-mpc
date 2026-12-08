@@ -9,6 +9,9 @@ Kombinationen (alle auf B2):
   …H0bg                   Trägheit des Fühlers mit einer Zeitkonstante für alle vier Räume
   E1+E3r…                 Lüften in WZ und AZ nur aus dem eigenen Fühler erkannt („Lüften
                           erkannt“, `RaumDaten.lueften_erkannt`); SZ und KU wie E1+E3
+  E1+E3b…, E1+E3c…        Lüften in SZ und KU (eigener Fensterkontakt) mit einem Verlust, der
+                          der aktuellen Lufttemperatur des Modells folgt (E3b); dazu ein
+                          geschätzter Anteil direkt auf die Wand (E3c); WZ und AZ wie E1+E3
 
 Geschätzt wird jede Kombination für alle Räume gemeinsam, ausgewählt wird je Raum:
 `auswahl()` nach Regel (1) – gegen „Basis“ im Raum „nicht schlechter“, darunter die kleinste
@@ -48,18 +51,26 @@ from .modell.parallel import verteile
 
 V_BASIS, V_B2 = hp.V_BASIS, hp.V_B2
 OHNE_KONTAKT = ("WZ", "AZ")  # kein eigener Fensterkontakt
+MIT_KONTAKT = ("SZ", "KU")
 H = 60  # Horizont der Hauptkennzahl in Minuten
 
 _E3 = {"zusatz": ("k_fenster",), "start": {"k_fenster": 0.005}, "neue": ("k_fenster",)}
 _TEILE: dict[str, dict] = {
     "E3": _E3,
     "E3r": _E3 | {"fest_raum": {k: {"lueften_erkannt": 1.0} for k in OHNE_KONTAKT}},
+    "E3b": _E3 | {"fest_raum": {k: {"lueften_zustand": 1.0} for k in MIT_KONTAKT}},
+    "E3c": {"zusatz": ("k_fenster",), "start": {"k_fenster": 0.005, "f_lw": 0.3},
+            "neue": ("k_fenster", "f_lw"),
+            "fest_raum": {k: {"lueften_zustand": 1.0} for k in MIT_KONTAKT},
+            "zusatz_raum": {k: ("f_lw",) for k in MIT_KONTAKT}},
     "H1": {"wasser": True, "start": {"tau_wk": 5.0, "r_x": 0.5}, "neue": ("tau_wk", "r_x")},
     "H0b": {"fuehler": True, "start": {"tau_s": 2.0}, "neue": ("tau_s",)},
     "H0bg": {"fuehler": True, "start": {"tau_s": 2.0}, "neue": ("tau_s",),
              "gemeinsam": ("tau_s",)},
 }
 _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus dem Fühler erkannt)",
+         "E3b": "Lüften (SZ und KU: Verlust folgt der Lufttemperatur des Modells)",
+         "E3c": "Lüften (SZ und KU: wie E3b, ein Anteil direkt auf die Wand)",
          "H1": "Wasserspeicher", "H0b": "Trägheit des Fühlers",
          "H0bg": "Trägheit des Fühlers (eine Zeitkonstante für alle Räume)"}
 
@@ -80,16 +91,17 @@ def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
         fuehler=any(x.get("fuehler", False) for x in t),
         neue=tuple(dict.fromkeys(z for x in t for z in x.get("neue", ()))),
         gemeinsam=tuple(dict.fromkeys(z for x in t for z in x.get("gemeinsam", ()))),
-        fest_raum={k: v for x in t for k, v in x.get("fest_raum", {}).items()})
+        fest_raum={k: v for x in t for k, v in x.get("fest_raum", {}).items()},
+        zusatz_raum={k: v for x in t for k, v in x.get("zusatz_raum", {}).items()})
 
 
 def _kombinationen() -> dict[str, tuple[str, ...]]:
     erg: dict[str, tuple[str, ...]] = {}
-    for lueften in ((), ("E3",), ("E3r",)):
+    for lueften in ((), ("E3",), ("E3r",), ("E3b",), ("E3c",)):
         for dyn in ((), ("H1",), ("H0b",), ("H1", "H0b"), ("H0bg",), ("H1", "H0bg")):
             teile = (*lueften, *dyn)
-            # die gemeinsame Zeitkonstante nicht noch einmal mit „Lüften erkannt“
-            if teile and not ("E3r" in teile and "H0bg" in teile):
+            # die gemeinsame Zeitkonstante nur ohne Lüften und mit dem Fensterkontakt (E3)
+            if teile and not ("H0bg" in teile and lueften not in ((), ("E3",))):
                 erg["+".join(("E1", *teile))] = teile
     return erg
 
@@ -105,6 +117,18 @@ FRUEHER = ("E123", "H1", "H0b")
 def raumeigen(name: str) -> bool:
     """Kombination mit „Lüften erkannt“ in WZ und AZ (für SZ und KU dasselbe wie mit E3)."""
     return "E3r" in name.split("+")
+
+
+def zaehlt(name: str, raum: str) -> bool:
+    """Zählt die Kombination in diesem Raum? „Lüften erkannt“ (E3r) nur in den Räumen ohne
+    eigenen Fensterkontakt, E3b/E3c nur in denen mit – in den anderen Räumen sind diese
+    Kombinationen dasselbe wie mit E3."""
+    teile = name.split("+")
+    if "E3r" in teile:
+        return raum in OHNE_KONTAKT or raum == "alle"
+    if "E3b" in teile or "E3c" in teile:
+        return raum in MIT_KONTAKT or raum == "alle"
+    return True
 
 
 def ordner() -> Path:
@@ -197,7 +221,7 @@ def auswahl(namen: list[str] | None = None) -> dict[str, dict]:
             continue
         zeilen = []
         for n in namen:
-            if raumeigen(n) and raum not in OHNE_KONTAKT:
+            if not zaehlt(n, raum):
                 continue
             if raum not in kz[n].index or raum not in rg[n]:
                 continue
@@ -236,7 +260,7 @@ def profile(eng, kerne: int = 4, ausgabe=print) -> None:
     auftraege = {(w["gewaehlt"], k): None for k, w in wahl.items() if w["gewaehlt"] != V_BASIS}
     beide = [n for n in gerechnet() if {"H1", "H0b"} <= set(n.split("+"))]
     for k in wahl:
-        da = [n for n in beide if not (raumeigen(n) and k not in OHNE_KONTAKT)]
+        da = [n for n in beide if zaehlt(n, k)]
         if da:
             kz = {n: float(kennzahlen(n).loc[k, "haupt"]) for n in da}
             auftraege.setdefault((min(kz, key=kz.get), k), ("tau_wk", "r_x", "tau_s"))
@@ -298,7 +322,7 @@ def obergrenze(kerne: int = 4, ausgabe=print, wiederholungen: int = 30) -> Path:
     for k, w in wahl.items():
         name = w["gewaehlt"]
         if name == V_BASIS:
-            da = [n for n in gerechnet() if not (raumeigen(n) and k not in OHNE_KONTAKT)]
+            da = [n for n in gerechnet() if zaehlt(n, k)]
             name = min(da, key=lambda n, k=k: float(kennzahlen(n).loc[k, "haupt"]))
         starts = [pd.Timestamp(x).isoformat() for x in t.loc[t["raum"] == k, "start"]]
         auftraege.append((k, name, starts, wiederholungen))
@@ -325,7 +349,9 @@ def stand(namen: list[str] | None = None) -> dict:
     for n in namen:
         kz, rg, rb = kennzahlen(n), regel(n), (regel(n, V_B2) if n != V_B2 else {})
         for raum in (*RAEUME, "alle"):
-            if raum not in kz.index or (raumeigen(n) and raum not in OHNE_KONTAKT):
+            if raum not in kz.index or not zaehlt(n, raum) or (
+                    raum == "alle" and len(n.split("+")) > 1
+                    and {"E3r", "E3b", "E3c"} & set(n.split("+"))):
                 continue
             zeilen.append({"name": n, "raum": raum, **{s: float(kz.loc[raum, s]) for s in kz},
                            **rg.get(raum, {}),
