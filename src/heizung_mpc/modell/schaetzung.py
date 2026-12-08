@@ -81,11 +81,18 @@ class Modell:
         return d.speicher.zuletzt("y", (dv, *self._mess_schluessel()),
                                   lambda: y0 - richtung * dv)
 
-    def _mess_schluessel(self) -> tuple[bool, bool]:
+    def _erkannt(self) -> bool:
+        """Lüften nur aus dem eigenen Fühler erkannt (`lueften_erkannt` = 1 in den Werten)
+        statt über den Fensterkontakt."""
+        return self.werte.get("lueften_erkannt", 0.0) > 0.5
+
+    def _mess_schluessel(self) -> tuple[bool, bool, bool]:
         """Welche zusätzlichen Minuten als Messung zählen: Wer das Lüften (`k_fenster`) oder
         den Kalibrier-Stoß (`kal_dauer`) selbst abbildet, nutzt auch die Minuten, die sonst
-        nur deshalb ausgeschlossen sind."""
-        return "k_fenster" in self.werte, "kal_dauer" in self.werte
+        nur deshalb ausgeschlossen sind; wer das Lüften nur aus dem Fühler erkennt, alle
+        Minuten mit Lüften."""
+        fenster = "k_fenster" in self.werte
+        return fenster, "kal_dauer" in self.werte, fenster and self._erkannt()
 
     def _messung(self, d: RaumDaten):
         return d.messung(*self._mess_schluessel())
@@ -100,8 +107,10 @@ class Modell:
         if not kf:
             return d.t_aussen
         tau_la = self.werte["tau_la"]
-        return d.speicher.zuletzt("t_aussen", (kf, tau_la),
-                                  lambda: d.t_aussen - kf * tau_la * d.fenster_antrieb())
+        erkannt = self._erkannt()
+        return d.speicher.zuletzt(
+            "t_aussen", (kf, tau_la, erkannt),
+            lambda: d.t_aussen - kf * tau_la * d.fenster_antrieb(erkannt))
 
     def _u_schluessel(self) -> tuple:
         w = self.werte

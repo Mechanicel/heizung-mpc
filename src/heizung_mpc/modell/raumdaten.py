@@ -158,16 +158,20 @@ class RaumDaten:
             return self.t_nb
         return np.nan_to_num(self.fuehler, nan=self.t0)
 
-    def messung(self, fenster: bool = False, kalibrierung: bool = False
-                ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    def messung(self, fenster: bool = False, kalibrierung: bool = False,
+                lueften: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
         """(Messwerte, Messrauschen, Richtung der Meldung). Ohne Angabe die Messungen nach den
         üblichen Ausschlüssen. Mit `fenster` zählen auch die Minuten mit offenem Fenster, mit
         `kalibrierung` die des Kalibrier-Fensters – jeweils nur, wenn sie allein deshalb
-        ausgeschlossen sind (für Modelle, die Lüften bzw. den Kalibrier-Stoß selbst abbilden)."""
-        if not (fenster or kalibrierung):
+        ausgeschlossen sind (für Modelle, die Lüften bzw. den Kalibrier-Stoß selbst abbilden).
+        Mit `lueften` zählen alle Minuten mit Lüften (Fensterkontakt, „Lüften vermutet“) als
+        Messung: für Modelle, die das Lüften nur aus dem eigenen Fühler erkennen (ohne
+        Kontakt lässt sich im Betrieb keine Minute ausnehmen)."""
+        if not (fenster or kalibrierung or lueften):
             return self.y, self.sigma, self.richtung
-        return self.speicher.zuletzt(f"messung{int(fenster)}{int(kalibrierung)}", None,
-                                     lambda: _messung_erweitert(self, fenster, kalibrierung))
+        return self.speicher.zuletzt(
+            f"messung{int(fenster)}{int(kalibrierung)}{int(lueften)}", None,
+            lambda: _messung_erweitert(self, fenster, kalibrierung, lueften))
 
     def kalibrier_minuten(self) -> np.ndarray:
         """Minuten (Positionen), in denen ein neuer Kalibrier-Abschnitt des Ventils beginnt."""
@@ -177,11 +181,22 @@ class RaumDaten:
             "kalibrier_minuten", None,
             lambda: (np.flatnonzero(np.diff(self.abschnitt) != 0) + 1).astype(np.int64))
 
-    def fenster_antrieb(self) -> np.ndarray:
+    def fenster_antrieb(self, erkannt: bool = False) -> np.ndarray:
         """Je Minute mit offenem Fenster: Raumtemperatur beim Öffnen (letzte Meldung davor)
         minus Außentemperatur, mindestens 0; sonst 0. Der zusätzliche Verlust beim Lüften ist
-        im Modell proportional dazu – ohne Blick auf spätere Meldungen."""
+        im Modell proportional dazu – ohne Blick auf spätere Meldungen. Mit `erkannt` statt
+        des Fensterkontakts nur „Lüften erkannt“ aus dem eigenen Fühler (`lueften_erkannt`)."""
+        if erkannt:
+            return self.lueften_erkannt()[1]
         return self.speicher.zuletzt("fenster_antrieb", None, lambda: _fenster_antrieb(self))
+
+    def lueften_erkannt(self) -> tuple[np.ndarray, np.ndarray]:
+        """(Lüften erkannt je Minute, Antrieb je Minute) nur aus dem Fühler des Raums und nur
+        aus Werten bis zur jeweiligen Minute: Fällt der Fühler in `ERKANNT_FENSTER_MIN` Minuten
+        um mindestens `ERKANNT_ABFALL` K, ohne dass geheizt wurde, gilt ab dieser Minute
+        Lüften – bis zur ersten steigenden Meldung, höchstens `ERKANNT_MAX_MIN` Minuten.
+        Antrieb: höchster Fühlerwert des Zeitfensters beim Auslösen minus Außentemperatur."""
+        return self.speicher.zuletzt("lueften_erkannt", None, lambda: _lueften_erkannt(self))
 
     @property
     def t0(self) -> float:
@@ -191,6 +206,10 @@ class RaumDaten:
 
 
 GRUND_KALIBRIERUNG = "Kalibrier-Fenster"  # Beginn des Ausschluss-Grunds der Aufbereitung
+# „Lüften erkannt“ (PLAN.md „Bausteine je Raum“): Abfall in K, Zeitfenster und längste Dauer
+ERKANNT_ABFALL = 0.4
+ERKANNT_FENSTER_MIN = 10
+ERKANNT_MAX_MIN = 30
 
 
 def _spalte(df: pd.DataFrame, name: str, ersatz: bool) -> np.ndarray:
@@ -199,13 +218,16 @@ def _spalte(df: pd.DataFrame, name: str, ersatz: bool) -> np.ndarray:
     return df[name].fillna(False).to_numpy(dtype=bool)
 
 
-def _messung_erweitert(d: RaumDaten, fenster: bool, kalibrierung: bool):
+def _messung_erweitert(d: RaumDaten, fenster: bool, kalibrierung: bool, lueften: bool = False):
     """Messungen wie in `_lade_raumdaten`, aber auch in Minuten, die nur wegen des offenen
-    Fensters bzw. nur wegen des Kalibrier-Fensters ausgeschlossen sind."""
+    Fensters bzw. nur wegen des Kalibrier-Fensters ausgeschlossen sind; mit `lueften` auch
+    die Minuten mit „Lüften vermutet“."""
     df = d.df
     if len(df) != len(d.u) or "fuehler_korr" not in df.columns:
         return d.y, d.sigma, d.richtung  # ohne Minutenraster (Tests, verlängerte Daten)
-    sonst = (~_spalte(df, "lueften_vermutet", False) & ~_spalte(df, "kochen", False)
+    fenster = fenster or lueften
+    sonst = ((~_spalte(df, "lueften_vermutet", False) | lueften)
+             & ~_spalte(df, "kochen", False)
              & _spalte(df, "fuehler_lebt", True) & df["modus"].notna().to_numpy()
              & df["ventil"].notna().to_numpy() & df["heizt"].notna().to_numpy())
     ausschluss = _spalte(df, "ausschluss", False)
@@ -232,6 +254,35 @@ def _fenster_antrieb(d: RaumDaten) -> np.ndarray:
         if np.isfinite(t_raum):
             erg[a:e] = np.clip(t_raum - d.t_aussen[a:e], 0.0, None)
     return erg
+
+
+def _lueften_erkannt(d: RaumDaten) -> tuple[np.ndarray, np.ndarray]:
+    n = len(d.u)
+    f = pd.Series(d.fuehler).ffill()  # letzte Meldung bis zu jeder Minute
+    if len(d.df) == n and "heizt" in d.df.columns:
+        heizt = d.df["heizt"].fillna(False).to_numpy(dtype=bool)
+    else:
+        heizt = d.u > 0
+    fenster = ERKANNT_FENSTER_MIN + 1
+    hoechst = f.rolling(fenster, min_periods=2).max().to_numpy()
+    geheizt = pd.Series(heizt.astype(float)).rolling(fenster, min_periods=1).max().to_numpy() > 0
+    werte = f.to_numpy()
+    ausloeser = (hoechst - werte >= ERKANNT_ABFALL - 1e-6) & ~geheizt
+    erkannt = np.zeros(n, dtype=bool)
+    antrieb = np.zeros(n)
+    i = 0
+    while i < n:
+        if not ausloeser[i]:
+            i += 1
+            continue
+        t_raum = hoechst[i]
+        j = i
+        while j < n and j - i < ERKANNT_MAX_MIN and not (j > i and werte[j] > werte[j - 1]):
+            erkannt[j] = True
+            antrieb[j] = max(t_raum - d.t_aussen[j], 0.0)
+            j += 1
+        i = max(j, i + 1)
+    return erkannt, antrieb
 
 
 def messungen(fuehler: pd.Series, fit_ok: pd.Series, mit_richtung: bool = False):

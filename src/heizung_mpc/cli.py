@@ -260,6 +260,19 @@ def _heizkoerper_pruefung(args) -> int:
     return 0
 
 
+def _kandidaten(args) -> int:
+    """Bausteine je Raum: Kombinationen schätzen und bewerten, je Raum auswählen, laufende
+    Bewertung, Aktivschalten im Labor; nur Labor."""
+    from . import kandidaten
+    from .konfig import nur_dev
+
+    nur_dev("Die Kandidaten-Bewertung")
+    wahl = dict(w.split("=", 1) for w in args.wahl) if args.wahl else None
+    kandidaten.lauf(_engine(), args.schritte, args.varianten, kerne=args.kerne,
+                    ausgabe=_ausgabe, wahl=wahl)
+    return 0
+
+
 def _vorpruefung(args) -> int:
     """Vorprüfungen ohne Modell: Verzug, Hub je Öffnung, Nachbarräume, Verlauf nach dem Heizen
     (PLAN.md „Unerklärte Wärme erklären“, Schritt 2); nur Labor."""
@@ -532,6 +545,16 @@ def _parser() -> argparse.ArgumentParser:
                             "abschnitte", "stoerung", "stoerfaktor", "detektor", "bericht"))
     p.add_argument("--varianten", nargs="+", default=["Basis 2", "B1", "B2"],
                    help="Basis 2, B1, B2 oder „ohne“ (die bessere von B1/B2 ohne Totbereich)")
+    p.add_argument("--kerne", type=int, default=4)
+    p = befehl("kandidaten", _kandidaten, "Bausteine je Raum kombinieren, je Raum auswählen, "
+               "laufend bewerten, im Labor aktiv schalten; nur Labor")
+    p.add_argument("--schritte", nargs="+", default=["bericht"],
+                   choices=("map", "walkforward", "pulsantwort", "auswahl", "profil",
+                            "totbereich", "obergrenze", "nacht", "aktivieren", "bericht"))
+    p.add_argument("--varianten", nargs="*", default=[],
+                   help="Kombinationen wie E1+E3+H1 (Standard: alle)")
+    p.add_argument("--wahl", nargs="*", default=[], metavar="RAUM=KOMBINATION",
+                   help="für `aktivieren`: z. B. WZ=E1+E3 (Standard: Auswahl nach der Regel)")
     p.add_argument("--kerne", type=int, default=4)
     p = befehl("vorpruefung", _vorpruefung, "Vorprüfungen ohne Modell (Verzug, Hub je Öffnung, "
                "Nachbarräume, Verlauf nach dem Heizen); nur Labor")

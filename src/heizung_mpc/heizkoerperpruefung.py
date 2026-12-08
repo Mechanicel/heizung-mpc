@@ -89,6 +89,9 @@ class Baustein:
     wasser: bool = False  # Heizkörper mit Wasserspeicher (Struktur …2)
     fuehler: bool = False  # Trägheit des Fühlers (Struktur …s)
     neue: tuple[str, ...] = ()  # neue Größen (für die Profile)
+    gemeinsam: tuple[str, ...] = ()  # Größen mit einem Wert für alle Räume (z. B. tau_s)
+    # feste Werte nur in einzelnen Räumen (z. B. „Lüften erkannt“ statt Fensterkontakt)
+    fest_raum: dict[str, dict[str, float]] = field(default_factory=dict)
 
 
 _TOT_E1 = {"WZ": "b", "KU": "b", "AZ": "b", "SZ": "0"}
@@ -287,14 +290,22 @@ def schaetze_baustein(name: str, kerne: int = 4, ausgabe=print) -> dict:
     tot_art = vor.get("totbereich_art", {}) | b.tot_art
     zusatz = {k: tuple(dict.fromkeys(
         n for n in (*vor["zusatz"][k], *b.zusatz) if n not in b.fest)) for k in raeume}
-    start = {k: _zahlen(vor["fits"][k]["werte"]) | b.start | b.fest for k in raeume}
-    fest = {k: vor["gem_profil"] | vor.get("fest", {}) | b.fest for k in raeume}
+    fest_raum = {k: vor.get("fest_raum", {}).get(k, {}) | b.fest_raum.get(k, {})
+                 for k in raeume}
+    # Startwerte neuer Größen nur, wo die Grundlage sie noch nicht geschätzt hat
+    start = {k: b.start | _zahlen(vor["fits"][k]["werte"]) | b.fest | fest_raum[k]
+             for k in raeume}
+    fest = {k: vor["gem_profil"] | vor.get("fest", {}) | b.fest | fest_raum[k] for k in raeume}
+    # gemeinsame Größen: die üblichen, dazu die der Grundlage und des Bausteins (alle Räume)
+    gem_namen = tuple(dict.fromkeys((*vor.get("gemeinsam_zusatz", ()), *b.gemeinsam)))
+    gemeinsam = ms.gemeinsam_standard(raeume) | {n: list(raeume) for n in gem_namen}
     ausgabe(f"MAP „{name}“ auf „{basis}“: {b.text} …")
     erg = ms.map_alle(raeume, strukturen, start, zusatz, fest, TRAIN, kerne, ausgabe,
-                      runden=8, hk=tuple(vor["hk"]), totbereich=tot_art)
+                      runden=8, hk=tuple(vor["hk"]), totbereich=tot_art, gemeinsam=gemeinsam)
     erg |= {"name": name, "hk": vor["hk"], "totbereich": vor["totbereich"],
             "totbereich_art": tot_art, "gem_profil": vor["gem_profil"],
-            "fest": vor.get("fest", {}) | b.fest,
+            "fest": vor.get("fest", {}) | b.fest, "fest_raum": fest_raum,
+            "gemeinsam_zusatz": list(gem_namen),
             "strukturen": strukturen, "zusatz": {k: list(v) for k, v in zusatz.items()},
             "zusatz_fit": {k: [n for n in f["frei"]
                                if n not in rm.STRUKTUREN[strukturen[k]].parameter]
@@ -341,12 +352,14 @@ def rezepte(name: str) -> dict[str, Rezept]:
     # Rauschen und Zeitkonstante der Störgröße bleiben im Nachtraining die Werte der
     # MAP-Schätzung (PLAN.md: geschätzt per ML/MAP)
     fest_nach = ("fuehler_versatz", "k_nw", *(("q_d", "tau_d") if name in FORM else ()))
-    # Festwerte eines Bausteins (z. B. eine feste Totzeit) bleiben auch im Walk-Forward fest
-    fest = ("g_sonne", "k_steig", *m.get("fest", {}))
+    # Festwerte eines Bausteins (z. B. eine feste Totzeit) und gemeinsame Größen aller Räume
+    # (z. B. eine Zeitkonstante für alle Fühler) bleiben auch im Walk-Forward fest
+    fest = ("g_sonne", "k_steig", *m.get("fest", {}), *m.get("gemeinsam_zusatz", ()))
     return {k: Rezept(name, m["strukturen"][k], tuple(m["zusatz"][k]),
                       _zahlen(f["werte"]) | massstab, fest_nach, 0,
                       totbereich=m.get("totbereich_art", {}).get(k, ""),
-                      prior=True, fest=fest, nachtraining=(30, 60))
+                      prior=True, fest=(*fest, *m.get("fest_raum", {}).get(k, {})),
+                      nachtraining=(30, 60))
             for k, f in m["fits"].items()}
 
 
@@ -356,7 +369,8 @@ def rezepte(name: str) -> dict[str, Rezept]:
 def walkforward(eng, namen: list[str], kerne: int = 4, ausgabe=print) -> None:
     for name in dict.fromkeys((V_BASIS, *namen)):
         if name == V_BASIS and (wf.ordner() / f"{wf._dateiname(V_BASIS)}.parquet").exists() \
-                and "lueften60" in wf.lade(V_BASIS).columns:
+                and "erkannt60" in wf.lade(V_BASIS).columns \
+                and len(wf.lade(V_BASIS)["testtag"].unique()) == len(wf.testtage(eng)):
             continue
         rz = rezepte(name)
         wf.walkforward(eng, list(rz), rz, kerne=kerne, ausgabe=ausgabe)
@@ -372,13 +386,11 @@ def pulsantwort(eng, namen: list[str], kerne: int = 4, ausgabe=print) -> None:
 
 def stufe1(alle: pd.DataFrame, h: int = 60) -> pd.DataFrame:
     """Stufe-1-Kennzahl (PLAN.md „Zielkennzahl“): Quote ±1 Stufe nach h min, „mit Änderung“,
-    ohne Starts, bei denen bis zum Ziel gekocht, das Fenster geöffnet oder Lüften vermutet
-    wird. Dazu der Anteil dieser gestörten Starts und die Quote über alle."""
+    ohne Starts, bei denen bis zum Ziel gekocht, das Fenster geöffnet, Lüften vermutet oder
+    (soweit schon so gerechnet) „Lüften erkannt“ wird. Dazu der Anteil dieser gestörten
+    Starts und die Quote über alle."""
     t = alle[alle[f"y{h}"].notna() & alle[f"m{h}"].notna() & alle["Änderung"]]
-    gestoert = np.zeros(len(t), dtype=bool)
-    for s in (f"kochen{h}", f"fenster{h}", f"lueften{h}"):
-        if s in t.columns:
-            gestoert |= t[s].fillna(False).to_numpy(dtype=bool)
+    gestoert = gestoert_maske(t, h)
     fehler = (t[f"m{h}"] - t[f"y{h}"]).abs().to_numpy()
     treffer = fehler < 0.3
     zeilen = []
@@ -394,8 +406,23 @@ def stufe1(alle: pd.DataFrame, h: int = 60) -> pd.DataFrame:
     return pd.DataFrame(zeilen)
 
 
-def urteil(alt: str, neu: str, h: int = 60) -> pd.DataFrame:
-    return wf.gepaarter_vergleich(wf.lade(alt), wf.lade(neu), h)
+def gestoert_maske(t: pd.DataFrame, h: int = 60) -> np.ndarray:
+    """Je Start: Wird bis zum Ziel gekocht, öffnet ein Fenster, wird Lüften vermutet oder
+    erkannt? (PLAN.md „Bausteine je Raum“, Regel 2)"""
+    gestoert = np.zeros(len(t), dtype=bool)
+    for s in (f"kochen{h}", f"fenster{h}", f"lueften{h}", f"erkannt{h}"):
+        if s in t.columns:
+            gestoert |= t[s].fillna(False).to_numpy(dtype=bool)
+    return gestoert
+
+
+def urteil(alt: str, neu: str, h: int = 60, ungestoert: bool = False) -> pd.DataFrame:
+    """Gepaarter Vergleich nach der Aktivierungsregel; mit `ungestoert` nur auf den Starts
+    ohne Störung bis zum Ziel (Hauptkennzahl, PLAN.md „Bausteine je Raum“)."""
+    a, n = wf.lade(alt), wf.lade(neu)
+    if ungestoert:
+        a = a[~gestoert_maske(a, h)]
+    return wf.gepaarter_vergleich(a, n, h)
 
 
 def nicht_schlechter(alt: str, neu: str) -> dict[str, bool]:
@@ -451,17 +478,18 @@ def _gitter(name: str, wert: float) -> list[float]:
     return sorted({float(x) for x in pts} | {float(wert)})
 
 
-def _w_profil(k: str, name: str) -> dict:
+def _w_profil(k: str, name: str, groessen: tuple[str, ...] | None = None) -> dict:
     """Ein Raum: Profil von log L + log Prior. Die Größe wird festgehalten, alles andere neu
-    geschätzt; ihr eigener Prior zählt mit. Δ = 2·(Ziel_max − Ziel)."""
+    geschätzt; ihr eigener Prior zählt mit. Δ = 2·(Ziel_max − Ziel). `groessen`: nur diese
+    (Standard: die Heizkörper-Größen und die neuen Größen der Variante)."""
     rm.setze_weite_grenzen(True)
     m = _lade("map", name)
     geb = prior.gebaeude().get(k)
     struktur = m["strukturen"][k]
     zusatz = tuple(m.get("zusatz_fit", m["zusatz"])[k])  # mit den Abschnitts-Abweichungen
     werte = _zahlen(m["fits"][k]["werte"])
-    fest = (m["gem_profil"] | m.get("fest", {}) | ms.gem_fuer(k, m["gemeinsam"])
-            | prior.raum_fest_aus_gebaeude(geb))
+    fest = (m["gem_profil"] | m.get("fest", {}) | m.get("fest_raum", {}).get(k, {})
+            | ms.gem_fuer(k, m["gemeinsam"]) | prior.raum_fest_aus_gebaeude(geb))
     pr = [p for p in prior.priors_raum(struktur, geb, m["skala"], zusatz,
                                        skala_hk=m.get("skala_hk"),
                                        tau_hk_gem=m.get("tau_hk_gem")) if p.groesse not in fest]
@@ -482,7 +510,7 @@ def _w_profil(k: str, name: str) -> dict:
     ref, ll_ref = ziel({})
     erg = {}
     frei = [n for n in (*rm.STRUKTUREN[struktur].parameter, *zusatz)]
-    for groesse in dict.fromkeys((*PROFIL_GROESSEN, *m.get("neue", []))):
+    for groesse in groessen or dict.fromkeys((*PROFIL_GROESSEN, *m.get("neue", []))):
         if groesse not in frei or (groesse == "k_steig" and k in OHNE_STEIGLEITUNG):
             continue
         pts = _gitter(groesse, werte[groesse])
