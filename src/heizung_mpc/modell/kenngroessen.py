@@ -18,7 +18,8 @@ def abgeleitet(struktur: str, w: dict[str, float]) -> dict[str, float]:
     s = rm.STRUKTUREN[struktur]
     a0, a1, b = rm.matrizen(s, w)
     ia = s.luft
-    andere = [i for i in range(len(s.zustaende)) if i != ia]
+    # die Störgröße zählt nicht zum Gleichgewicht (sie bleibt hier 0)
+    andere = [i for i, z in enumerate(s.zustaende) if i != ia and z != "d"]
 
     def verlust(a: float) -> float:
         """Abkühlrate der Luft im Gleichgewicht (Luft 17 °C, übrige Speicher im Gleichgewicht,

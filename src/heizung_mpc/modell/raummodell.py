@@ -17,6 +17,9 @@ Strukturen:
     LHW+   + Verlust der Wände nach außen: T_w' … − k_wa·(T_w − T_außen)
     LHWr   Wände in Reihe (nur Verlust über die Wände, kein direkter) – nicht
            geschachtelt mit LHW, nur zum Vergleich (AIC)
+    …d     + Störgrößen-Zustand d (unbekannte Zusatzwärme auf die Luft, K/min, ohne
+           Eingangsdaten): T_a' += d, d' = 0 (Random Walk über sein Rauschen q_d)
+    …dr    wie …d, aber d kehrt zu 0 zurück: d' = −d/τ_d
 
 Für einen späteren EKF (z. B. Heizkörperleistung ~ ΔT^1,3) wird nur die Vorhersage
 in `kalman_lauf` ersetzt (siehe kalman.py).
@@ -107,6 +110,11 @@ PARAMETER: tuple[Param, ...] = (
     Param("q_h", 1e-3, 2.0, True, 0.05, "K/√min", "Rauschen Heizkörper"),
     Param("q_a", 1e-3, 0.3, True, 0.01, "K/√min", "Rauschen Luft"),
     Param("q_w", 1e-5, 0.05, True, 0.001, "K/√min", "Rauschen Wände"),
+    # Störgrößen-Zustand (nur in den Strukturen …d und …dr): Rauschen je Minute und
+    # Zeitkonstante der Rückkehr zu 0. Zur Größenordnung: 3e-4 K/min je √min lässt d in einer
+    # Stunde um etwa 0,14 K/h wandern.
+    Param("q_d", 1e-6, 0.01, True, 3e-4, "K/min/√min", "Rauschen Störgröße"),
+    Param("tau_d", 10.0, 1e4, True, 240.0, "min", "Rückkehr der Störgröße zu 0"),
 )
 NAMEN = tuple(p.name for p in PARAMETER)
 HAUSHEIZUNG = ("p_start", "p_ende", "tau_ab", "tau_an")
@@ -118,7 +126,7 @@ _GEMEINSAM = ("g_sonne", "k_steig", "gamma", *HAUSHEIZUNG)
 class Struktur:
     name: str
     text: str
-    zustaende: tuple[str, ...]  # "h", "a", "w"
+    zustaende: tuple[str, ...]  # "h", "a", "w", "d"
     parameter: tuple[str, ...]
     vorgaenger: str | None  # geschachteltes kleineres Modell (für den LR-Test)
 
@@ -154,6 +162,16 @@ STRUKTUREN: dict[str, Struktur] = {
                   "q_h", "q_a", "q_w"), None),
     )
 }
+# Störgrößen-Zustand als vierter Zustand, auf den Strukturen der aktiven Rezepte:
+# …d = Random Walk, …dr = mit Rückkehr zu 0 (PLAN.md „Störgrößen-Zustand“, C1 und C2)
+for _basis in ("LHW", "LHWT"):
+    _b = STRUKTUREN[_basis]
+    STRUKTUREN[_basis + "d"] = Struktur(
+        _basis + "d", f"wie {_basis}, mit Störgrößen-Zustand (Random Walk)",
+        (*_b.zustaende, "d"), (*_b.parameter, "q_d"), _basis)
+    STRUKTUREN[_basis + "dr"] = Struktur(
+        _basis + "dr", f"wie {_basis}, mit Störgrößen-Zustand, der zu 0 zurückkehrt",
+        (*_b.zustaende, "d"), (*_b.parameter, "q_d", "tau_d"), _basis + "d")
 # Hinweis: L ist der Grenzfall von LH mit unendlich schnellem Heizkörper (Randlage);
 # der χ²-Test ist dort nur näherungsweise gültig. Gleiches gilt für Parameter am Rand.
 
@@ -167,6 +185,7 @@ GRENZEN_WEIT: dict[str, tuple[float, float]] = {
     "totzeit": (0.0, 30.0), "u0": (0.0, 0.6), "fuehler_versatz": (0.0, 0.2),
     "k_nb": (0.0, 0.3), "k_nw": (0.0, 0.2), "k_fest": (0.0, 0.05),
     "q_h": (1e-4, 10.0), "q_a": (1e-4, 1.0), "q_w": (1e-6, 1.0),
+    "q_d": (1e-7, 0.05), "tau_d": (5.0, 1e5),
 }
 _weit = False
 
@@ -237,7 +256,8 @@ def ableitung_wert_nach_z(name: str, wert: float) -> float:
 
 
 # nur vorhanden, wenn ausdrücklich geschätzt
-OPTIONAL = ("steig_verz", "tau_steig", *(f"u0_d{j}" for j in range(MAX_ABSCHNITTE)))
+OPTIONAL = ("steig_verz", "tau_steig", *(f"u0_d{j}" for j in range(MAX_ABSCHNITTE)),
+            "q_d", "tau_d")
 
 
 def startwerte() -> dict[str, float]:
@@ -293,15 +313,30 @@ def matrizen(s: Struktur, w: dict[str, float]) -> tuple[np.ndarray, np.ndarray, 
         a0[iw, ia] = k_wl
         a0[iw, iw] = -(k_wl + k_wa)
         b[iw, 0] = k_wa
+    if "d" in s.zustaende:  # Störgröße: Zusatzwärme auf die Luft in K/min
+        i_d = s.zustaende.index("d")
+        a0[ia, i_d] = 1.0
+        if "tau_d" in s.parameter:
+            a0[i_d, i_d] = -1.0 / w["tau_d"]
     return a0, a1, b
 
 
 def rauschen(s: Struktur, w: dict[str, float]) -> np.ndarray:
-    return np.array([w[{"h": "q_h", "a": "q_a", "w": "q_w"}[z]] for z in s.zustaende])
+    return np.array([w[{"h": "q_h", "a": "q_a", "w": "q_w", "d": "q_d"}[z]]
+                     for z in s.zustaende])
+
+
+# Anfangsunsicherheit der Störgröße: 0,5 K/h (als K/min, quadriert)
+VAR_D0 = (0.5 / 60.0) ** 2
 
 
 def anfangs_kovarianz(s: Struktur) -> np.ndarray:
-    return np.diag([{"h": 25.0, "a": 0.25, "w": 4.0}[z] for z in s.zustaende])
+    return np.diag([{"h": 25.0, "a": 0.25, "w": 4.0, "d": VAR_D0}[z] for z in s.zustaende])
+
+
+def anfangszustand(s: Struktur, t0: float) -> np.ndarray:
+    """Startwert des Filters: alle Speicher auf der ersten Raumtemperatur, die Störgröße 0."""
+    return np.array([0.0 if z == "d" else t0 for z in s.zustaende])
 
 
 # ---------------------------------------------------------------- numba-Kern

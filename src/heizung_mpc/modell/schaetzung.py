@@ -96,7 +96,7 @@ class Modell:
         return d.speicher.zuletzt("u", self._u_schluessel(), lambda: self._u(d))
 
     def _schnell(self) -> bool:
-        """Lineares Modell mit höchstens drei Zuständen: der feste Kern (`modell/kern.py`)."""
+        """Lineares Modell mit höchstens vier Zuständen: der feste Kern (`modell/kern.py`)."""
         s = self.struktur
         return ((self.hk_exp == 1.0 or s.luft == 0)
                 and len(s.zustaende) <= kern.MAX_ZUSTAENDE)
@@ -117,7 +117,7 @@ class Modell:
         u = self.u(d)
         v = zw.zuletzt("v", (self.werte["gamma"], self._u_schluessel(), self._a_schluessel()),
                        lambda: rm.stellgroesse(self.werte["gamma"], u, a_arr))
-        x0 = zw.zuletzt(f"x0{nz}", None, lambda: np.full(nz, d.t0))
+        x0 = zw.zuletzt("x0", s.zustaende, lambda: rm.anfangszustand(s, d.t0))
         p0 = zw.zuletzt("p0", s.zustaende, lambda: rm.anfangs_kovarianz(s))
         groesse = (n if fuer_vorhersage else 1, nz)  # ohne Vorhersage nur Platzhalter
         if sp is None:
@@ -156,7 +156,7 @@ class Modell:
         s = self.struktur
         a_arr = self.a_verlauf(d)
         if not self._schnell():
-            x0 = np.full(len(s.zustaende), d.t0)
+            x0 = rm.anfangszustand(s, d.t0)
             erg = rm.kalman_lauf(a0, a1, b, s.luft, self.werte["gamma"], self.u(d), a_arr,
                                  self.a_steig(d, a_arr), d.t_aussen, d.sonne, d.nachbarn(),
                                  self.y(d), d.sigma, maske, x0, rm.anfangs_kovarianz(s),
