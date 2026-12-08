@@ -376,7 +376,8 @@ def stufe1(alle: pd.DataFrame, h: int = 60) -> pd.DataFrame:
     for s in (f"kochen{h}", f"fenster{h}", f"lueften{h}"):
         if s in t.columns:
             gestoert |= t[s].fillna(False).to_numpy(dtype=bool)
-    treffer = ((t[f"m{h}"] - t[f"y{h}"]).abs() < 0.3).to_numpy()
+    fehler = (t[f"m{h}"] - t[f"y{h}"]).abs().to_numpy()
+    treffer = fehler < 0.3
     zeilen = []
     for raum in [*sorted(t["raum"].unique(), key=list(RAEUME).index), "alle"]:
         m = np.ones(len(t), dtype=bool) if raum == "alle" else (t["raum"] == raum).to_numpy()
@@ -384,6 +385,8 @@ def stufe1(alle: pd.DataFrame, h: int = 60) -> pd.DataFrame:
         zeilen.append({"Raum": raum, "n": int(m.sum()), "gestört": float(gestoert[m].mean())
                        if m.any() else np.nan, "n ungestört": int(sauber.sum()),
                        "Quote": float(treffer[sauber].mean()) if sauber.any() else np.nan,
+                       "Abweichung ungestört": (float(fehler[sauber].mean()) if sauber.any()
+                                                else np.nan),
                        "Quote alle": float(treffer[m].mean()) if m.any() else np.nan})
     return pd.DataFrame(zeilen)
 
@@ -740,7 +743,10 @@ def bericht(namen: list[str] | None = None) -> Path:
               ""]
         zeilen = []
         for n in mit_wf[1:]:
-            for alt in (V_BASIS, V_BASIS2):
+            # Bausteine werden gegen „Basis“ und gegen B2 gemessen, die älteren Varianten
+            # gegen „Basis“ und „Basis 2“ (jeweils wie in PLAN.md festgelegt)
+            for alt in ((V_BASIS, V_B2) if n in BAUSTEINE or n == "H+"
+                        else (V_BASIS, V_BASIS2)):
                 if alt == n or not _wf_vorhanden(alt):
                     continue
                 for h in (60, 120):
@@ -757,7 +763,11 @@ def bericht(namen: list[str] | None = None) -> Path:
         t += ["## Mittlere Abweichung und Stufe-1-Kennzahl", "",
               ("Mittlere Abweichung nach 60 und 120 min (K). Stufe 1: Quote ±1 Stufe nach "
                "60 min, „mit Änderung“, ohne Starts mit Lüften oder Kochen bis zum Ziel "
-               "(Schwelle 97 %); daneben der Anteil dieser gestörten Starts."), ""]
+               "(Schwelle 97 %); daneben der Anteil dieser gestörten Starts. „ohne gestörte“: "
+               "mittlere Abweichung „mit Änderung“ nach 60 min nur über die ungestörten Starts. "
+               "Das ist der faire Vergleich für Varianten, die das Lüften abbilden: In den "
+               "übrigen Spalten kennt das Modell auch ein künftiges Fensteröffnen als Eingang, "
+               "was ein Regler nicht wüsste."), ""]
         zeilen = []
         for n in mit_wf:
             a = wf.lade(n)
@@ -771,11 +781,13 @@ def bericht(namen: list[str] | None = None) -> Path:
 
                 zeilen.append([n, raum, _z(mae("ruhig", 60), 3), _z(mae("Änderung", 60), 3),
                                _z(mae("ruhig", 120), 3), _z(mae("Änderung", 120), 3),
+                               _z(s1.loc[raum, "Abweichung ungestört"], 3),
                                _z(100 * s1.loc[raum, "Quote"], 0, " %"),
                                str(int(s1.loc[raum, "n ungestört"])),
                                _z(100 * s1.loc[raum, "gestört"], 0, " %")])
         t += _tab(["Variante", "Raum", "ruhig 60", "mit Änderung 60", "ruhig 120",
-                   "mit Änderung 120", "Stufe 1", "Starts", "gestört"], zeilen)
+                   "mit Änderung 120", "ohne gestörte 60", "Stufe 1", "Starts", "gestört"],
+                  zeilen)
 
     mit_pa = [n for n in alle if pa.datei(n).exists()]
     if mit_pa:
