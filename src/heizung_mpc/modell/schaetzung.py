@@ -74,19 +74,44 @@ class Modell:
     def y(self, d: RaumDaten) -> np.ndarray:
         """Messwerte; bei geschätztem Versatz liegt die echte Temperatur bei einer
         steigenden Meldung um den Versatz darunter, bei einer fallenden darüber."""
+        y0, _sigma, richtung = self._messung(d)
         dv = self.werte.get("fuehler_versatz", 0.0)
-        if dv == 0.0 or d.richtung is None:
-            return d.y
-        return d.speicher.zuletzt("y", dv, lambda: d.y - d.richtung * dv)
+        if dv == 0.0 or richtung is None:
+            return y0
+        return d.speicher.zuletzt("y", (dv, *self._mess_schluessel()),
+                                  lambda: y0 - richtung * dv)
+
+    def _mess_schluessel(self) -> tuple[bool, bool]:
+        """Welche zusätzlichen Minuten als Messung zählen: Wer das Lüften (`k_fenster`) oder
+        den Kalibrier-Stoß (`kal_dauer`) selbst abbildet, nutzt auch die Minuten, die sonst
+        nur deshalb ausgeschlossen sind."""
+        return "k_fenster" in self.werte, "kal_dauer" in self.werte
+
+    def _messung(self, d: RaumDaten):
+        return d.messung(*self._mess_schluessel())
+
+    def sigma(self, d: RaumDaten) -> np.ndarray:
+        return self._messung(d)[1]
+
+    def t_aussen(self, d: RaumDaten) -> np.ndarray:
+        """Außentemperatur als Eingang; beim Lüften (`k_fenster`) um so viel abgesenkt, dass
+        der direkte Verlust der Luft um k_fenster·(Raum beim Öffnen − außen) steigt."""
+        kf = self.werte.get("k_fenster", 0.0)
+        if not kf:
+            return d.t_aussen
+        tau_la = self.werte["tau_la"]
+        return d.speicher.zuletzt("t_aussen", (kf, tau_la),
+                                  lambda: d.t_aussen - kf * tau_la * d.fenster_antrieb())
 
     def _u_schluessel(self) -> tuple:
         w = self.werte
         tz = w["totzeit"] if "totzeit" in self.struktur.parameter else None
-        return (tz, w.get("u0", 0.0), *sorted((n, v) for n, v in w.items()
-                                              if n.startswith("u0_d")))
+        return (tz, w.get("u0", 0.0), w.get("kal_dauer", 0.0),
+                *sorted((n, v) for n, v in w.items() if n.startswith("u0_d")))
 
     def _u(self, d: RaumDaten) -> np.ndarray:
         u = rm.totbereich(d.u, rm.totbereich_verlauf(self.werte, d.abschnitt))
+        u = rm.kalibrier_stoss(u, d.kalibrier_minuten(), self.werte.get("kal_dauer", 0.0))
         if "totzeit" in self.struktur.parameter:
             return rm.verzoegert(u, self.werte["totzeit"])
         return u
@@ -144,8 +169,9 @@ class Modell:
         fk, dk = (felder.fk, felder.dk) if fuer_vorhersage else (felder.leer_p, felder.leer_x)
         filterlauf, _ = kern.kerne(nz)
         ll, n_mess = filterlauf(
-            a0, a1, b, s.luft, v, self.a_steig(d, a_arr), d.t_aussen, d.sonne, d.nachbarn(),
-            self.y(d), d.sigma, maske, x0, p0, rm.rauschen(s, self.werte), cache[0], cache[1],
+            a0, a1, b, s.luft, v, self.a_steig(d, a_arr), self.t_aussen(d), d.sonne,
+            d.nachbarn(), self.y(d), self.sigma(d), maske, x0, p0, rm.rauschen(s, self.werte),
+            cache[0], cache[1],
             cache[2], verlauf or fuer_vorhersage, xs, ps, verlauf, innov, svar, fuer_vorhersage,
             fk, dk)
         return ll, n_mess, xs, ps, innov, svar, fk, dk
@@ -158,8 +184,9 @@ class Modell:
         if not self._schnell():
             x0 = rm.anfangszustand(s, d.t0)
             erg = rm.kalman_lauf(a0, a1, b, s.luft, self.werte["gamma"], self.u(d), a_arr,
-                                 self.a_steig(d, a_arr), d.t_aussen, d.sonne, d.nachbarn(),
-                                 self.y(d), d.sigma, maske, x0, rm.anfangs_kovarianz(s),
+                                 self.a_steig(d, a_arr), self.t_aussen(d), d.sonne,
+                                 d.nachbarn(), self.y(d), self.sigma(d), maske, x0,
+                                 rm.anfangs_kovarianz(s),
                                  rm.rauschen(s, self.werte), speichern, self.hk_exp)
             return erg, a_arr
         sp = d.speicher if d.speicher.leihen() else None
@@ -206,6 +233,7 @@ class Modell:
         sind: „halten“ = der Befehl beim Start gilt weiter, „zu“ = ab dem Start kein Heizen.
         Befehle bis zum Start wirken (über die Totzeit) wie tatsächlich gegeben."""
         u = rm.totbereich(d.u, rm.totbereich_verlauf(self.werte, d.abschnitt))
+        u = rm.kalibrier_stoss(u, d.kalibrier_minuten(), self.werte.get("kal_dauer", 0.0))
         tz = self.werte["totzeit"] if "totzeit" in self.struktur.parameter else 0.0
         k, f = int(np.floor(tz)), tz - np.floor(tz)
         n = len(u)
@@ -243,7 +271,8 @@ class Modell:
 
         def teil(sel: np.ndarray):
             return rm.vorhersagen_mehrere(a0, a1, b, s.luft, self.werte["gamma"], u, a_arr,
-                                          a_st, d.t_aussen, d.sonne, nb, starts[sel], xs, ps,
+                                          a_st, self.t_aussen(d), d.sonne, nb, starts[sel], xs,
+                                          ps,
                                           q, horizonte, mit_varianz,
                                           v_eigen[sel] if len(v_eigen) else v_eigen,
                                           self.hk_exp)

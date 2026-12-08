@@ -28,6 +28,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 from ..konfig import KONFIG_ORDNER
 from . import raummodell as rm
 
@@ -47,7 +49,9 @@ SCHWACH = ("tau_lade", "r_h", "tau_la", "tau_lw", "r_w", "tau_wa", "q_h", "q_a",
 # K/min. ANNAHME zur Größenordnung: Sonne bis etwa 0,5 K/h je Fenstereinheit, Steigleitung
 # bis etwa 1 K/h, konstante Zusatzwärme bis etwa 0,5 K/h. Ohne Information aus den Daten
 # bleibt die Größe damit bei null.
-SD_UM_NULL = {"g_sonne": 0.5 / 60, "k_steig": 1.0 / 60, "k_fest": 0.5 / 60, "k_nw": 0.5 / 60}
+SD_UM_NULL = {"g_sonne": 0.5 / 60, "k_steig": 1.0 / 60, "k_fest": 0.5 / 60, "k_nw": 0.5 / 60,
+              # Lüften: bei 15 K Unterschied etwa 0,1 K/min Abfall → um 0,007 je Minute
+              "k_fenster": 0.01}
 
 
 @dataclass(frozen=True)
@@ -187,6 +191,34 @@ def skala_aus_raeumen(strukturen: dict[str, str], werte: dict[str, dict[str, flo
     logs = [math.log(k_verlust(strukturen[k], werte[k]) / wandgewicht(geb[k]))
             for k in werte if k in geb]
     return math.exp(sum(logs) / len(logs))
+
+
+def totbereich_abschnitte(d, train) -> list[str]:
+    """Namen der Abweichungen `u0_d…` für die Kalibrier-Abschnitte, in denen das Ventil im
+    Training offen war (nur diese lassen sich schätzen)."""
+    if d.abschnitt is None:
+        return []
+    offen = d.maske(*train) & (d.u > 0) & d.fit_ok
+    return [f"u0_d{int(j)}" for j in np.unique(d.abschnitt[offen]) if j < rm.MAX_ABSCHNITTE]
+
+
+def totbereich_zusatz(art: str, d, train, start: dict[str, float], zusatz: tuple[str, ...]
+                      ) -> tuple[dict[str, float], tuple[str, ...], list[str],
+                                 Callable[[dict[str, float]], float] | None]:
+    """Totbereich im MAP-Weg: (Startwerte, freie Zusatzgrößen, Namen der Abschnitts-
+    Abweichungen, −log Prior).
+    - "b": Raumwert + Abweichung je Kalibrier-Abschnitt mit Normal-Prior (Teil-Pooling),
+    - "0": ein Raumwert mit Normal-Prior um 0 (Räume ohne erkennbaren Totbereich),
+    - "": unverändert."""
+    if art == "b":
+        neu = totbereich_abschnitte(d, train)
+        start = start | {n: start.get(n, 0.0) for n in neu} | {
+            "u0": max(start.get("u0", 0.0), 0.05)}
+        return start, tuple(dict.fromkeys((*zusatz, "u0", *neu))), neu, rm.prior_totbereich
+    if art == "0":
+        return (start | {"u0": start.get("u0", 0.0)}, tuple(dict.fromkeys((*zusatz, "u0"))), [],
+                lambda w: 0.5 * (w.get("u0", 0.0) / rm.PRIOR_SD_U0) ** 2)
+    return start, zusatz, [], None
 
 
 def raum_fest_aus_gebaeude(g: dict | None) -> dict[str, float]:

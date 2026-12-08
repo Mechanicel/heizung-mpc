@@ -8,6 +8,8 @@ Varianten:
             Abweichung je Raum, Totbereich in WZ und AZ
   B2        wie B1, Abkühlzeit je Raum mit dem Prior 20–60 min
   … ohne Totbereich   die bessere der beiden ohne Totbereich (nur zum Zuordnen)
+  E1, E2, E3, E123   Bekanntes ins Modell, auf B2 (PLAN.md „Unerklärte Wärme erklären“):
+            Totbereich je Kalibrier-Abschnitt, Kalibrier-Stoß, Lüften, alle zusammen
   C1        beste B-Variante (sonst Basis 2) + Störgrößen-Zustand als Random Walk
   C2        wie C1, die Störgröße kehrt mit geschätzter Zeitkonstante zu 0 zurück
 
@@ -29,6 +31,7 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -63,7 +66,38 @@ VARIANTEN: dict[str, tuple[tuple[str, ...], tuple[str, ...], str | None]] = {
 V_C1, V_C2 = "C1", "C2"
 FORM = {V_C1: "d", V_C2: "dr"}  # Anhang an den Strukturnamen
 PROFIL_GROESSEN = ("tau_hk", "r_h", "k_steig", "totzeit", "q_a")
-PHASEN = ("Ventil offen", "Nachwärme", "Ventil zu")
+
+
+@dataclass(frozen=True)
+class Baustein:
+    """Eine Variante, die auf einer anderen aufbaut (PLAN.md „Unerklärte Wärme erklären“)."""
+
+    basis: str  # Name der Grundlage oder "@E" (beste Variante aus Schritt 1)
+    text: str
+    tot_art: dict[str, str] = field(default_factory=dict)  # Raum → "b" / "0"
+    zusatz: tuple[str, ...] = ()  # zusätzliche freie Größen in allen Räumen
+    start: dict[str, float] = field(default_factory=dict)  # Startwerte der neuen Größen
+    fest: dict[str, float] = field(default_factory=dict)  # fest gesetzte Größen
+    struktur: dict[str, str] = field(default_factory=dict)  # Struktur alt → neu
+    neue: tuple[str, ...] = ()  # neue Größen (für die Profile)
+
+
+_TOT_E1 = {"WZ": "b", "KU": "b", "AZ": "b", "SZ": "0"}
+BAUSTEINE: dict[str, Baustein] = {
+    "E1": Baustein(V_B2, "Totbereich je Kalibrier-Abschnitt (WZ, KU, AZ), SZ mit Prior um 0",
+                   tot_art=_TOT_E1, neue=("u0",)),
+    "E2": Baustein(V_B2, "Kalibrier-Stoß als Eingang", zusatz=("kal_dauer",),
+                   start={"kal_dauer": 3.0}, neue=("kal_dauer",)),
+    "E3": Baustein(V_B2, "Lüften als zusätzlicher Verlust", zusatz=("k_fenster",),
+                   start={"k_fenster": 0.005}, neue=("k_fenster",)),
+    "E123": Baustein(V_B2, "E1, E2 und E3 zusammen", tot_art=_TOT_E1,
+                     zusatz=("kal_dauer", "k_fenster"),
+                     start={"kal_dauer": 3.0, "k_fenster": 0.005},
+                     neue=("u0", "kal_dauer", "k_fenster")),
+}
+SCHRITT_1 = ("E1", "E2", "E3", "E123")
+NACH_LUEFTEN = "nach Lüften (2 h)"
+PHASEN = ("Ventil offen", "Nachwärme", "Ventil zu", NACH_LUEFTEN)
 
 
 def ordner() -> Path:
@@ -94,6 +128,8 @@ def schaetze_variante(eng, name: str, kerne: int = 4, ausgabe=print) -> dict:
 
     if name in FORM:
         return schaetze_c(name, kerne, ausgabe)
+    if name in BAUSTEINE:
+        return schaetze_baustein(name, kerne, ausgabe)
     hk, tot, start_aus = VARIANTEN[name]
     rezepte = lade_rezepte()
     raeume = [k for k in RAEUME if k in rezepte]
@@ -160,6 +196,59 @@ def schaetze_c(name: str, kerne: int = 4, ausgabe=print, basis: str | None = Non
     return erg
 
 
+def grundlage(name: str) -> str:
+    """Name der Variante, auf der ein Baustein aufbaut ("@E" = beste aus Schritt 1)."""
+    b = BAUSTEINE[name].basis
+    return beste_e()[0] if b == "@E" else b
+
+
+def schaetze_baustein(name: str, kerne: int = 4, ausgabe=print) -> dict:
+    """MAP für eine Variante, die einer Grundlage einen Baustein hinzufügt: gleiche Priors,
+    dazu die neuen Größen, Strukturen oder Festwerte des Bausteins."""
+    b = BAUSTEINE[name]
+    basis = grundlage(name)
+    vor = _lade("map", basis)
+    if vor is None:
+        raise RuntimeError(f"Erst „{basis}“ schätzen (Schritt map).")
+    raeume = list(vor["fits"])
+    strukturen = {k: b.struktur.get(vor["strukturen"][k], vor["strukturen"][k]) for k in raeume}
+    tot_art = vor.get("totbereich_art", {}) | b.tot_art
+    zusatz = {k: tuple(dict.fromkeys(
+        n for n in (*vor["zusatz"][k], *b.zusatz) if n not in b.fest)) for k in raeume}
+    start = {k: _zahlen(vor["fits"][k]["werte"]) | b.start | b.fest for k in raeume}
+    fest = {k: vor["gem_profil"] | b.fest for k in raeume}
+    ausgabe(f"MAP „{name}“ auf „{basis}“: {b.text} …")
+    erg = ms.map_alle(raeume, strukturen, start, zusatz, fest, TRAIN, kerne, ausgabe,
+                      runden=8, hk=tuple(vor["hk"]), totbereich=tot_art)
+    erg |= {"name": name, "hk": vor["hk"], "totbereich": vor["totbereich"],
+            "totbereich_art": tot_art, "gem_profil": vor["gem_profil"], "fest": b.fest,
+            "strukturen": strukturen, "zusatz": {k: list(v) for k, v in zusatz.items()},
+            "zusatz_fit": {k: [n for n in f["frei"]
+                               if n not in rm.STRUKTUREN[strukturen[k]].parameter]
+                           for k, f in erg["fits"].items()},
+            "neue": sorted({*vor.get("neue", []), *b.neue}),
+            "train": [str(t) for t in TRAIN], "stand": db.stand_zeile(),
+            "aufbauend_auf": basis}
+    _datei("map", name).write_text(json.dumps(erg), encoding="utf-8")
+    ausgabe(f"  Σ log L = {sum(f['ll'] for f in erg['fits'].values()):.1f} (vorher "
+            f"{sum(f['ll'] for f in vor['fits'].values()):.1f}); "
+            + "; ".join(f"{n} " + ", ".join(
+                f"{k} {f['werte'][n]:.3g}" for k, f in erg["fits"].items() if n in f["werte"])
+                for n in erg["neue"]))
+    return erg
+
+
+def beste_e() -> tuple[str, bool]:
+    """Beste Variante aus Schritt 1 (PLAN.md): die gegen B2 gepoolt „nicht schlechter“ ist,
+    bei mehreren die mit der kleinsten Abweichung „mit Änderung“; sonst B2. Zweiter Wert:
+    Hat eine Variante die Regel erfüllt?"""
+    da = [n for n in SCHRITT_1 if _lade("map", n) is not None and _wf_vorhanden(n)]
+    ok = [n for n in da if nicht_schlechter(V_B2, n).get("alle", False)]
+    if not ok:
+        return V_B2, False
+    return min(ok, key=abweichung_aenderung), True
+
+
 def rezepte(name: str) -> dict[str, Rezept]:
     """Rezepte einer Variante für Walk-Forward und Pulsantwort: gemeinsame Werte (Sonne,
     Steigleitung) und die Maßstäbe der Priors fest aus der MAP-Schätzung aller Räume."""
@@ -179,9 +268,12 @@ def rezepte(name: str) -> dict[str, Rezept]:
     # Rauschen und Zeitkonstante der Störgröße bleiben im Nachtraining die Werte der
     # MAP-Schätzung (PLAN.md: geschätzt per ML/MAP)
     fest_nach = ("fuehler_versatz", "k_nw", *(("q_d", "tau_d") if name in FORM else ()))
+    # Festwerte eines Bausteins (z. B. eine feste Totzeit) bleiben auch im Walk-Forward fest
+    fest = ("g_sonne", "k_steig", *m.get("fest", {}))
     return {k: Rezept(name, m["strukturen"][k], tuple(m["zusatz"][k]),
                       _zahlen(f["werte"]) | massstab, fest_nach, 0,
-                      prior=True, fest=("g_sonne", "k_steig"), nachtraining=(30, 60))
+                      totbereich=m.get("totbereich_art", {}).get(k, ""),
+                      prior=True, fest=fest, nachtraining=(30, 60))
             for k, f in m["fits"].items()}
 
 
@@ -265,11 +357,19 @@ def beste_fuer_c() -> tuple[str, bool]:
 
 
 def _gitter(name: str, wert: float) -> list[float]:
-    lo, hi = rm.GRENZEN_WEIT[name]
+    lo, hi = rm.grenzen(name)
     if name == "k_steig":
         pts = np.linspace(0.0, max(3.0 * wert, 2.0 / 60), 7)
     elif name == "totzeit":
         pts = np.linspace(0.0, 12.0, 7)
+    elif name == "u0":
+        pts = np.linspace(0.0, 0.4, 9)
+    elif name == "kal_dauer":
+        pts = np.linspace(0.0, 15.0, 7)
+    elif name == "k_fenster":
+        pts = np.linspace(0.0, max(3.0 * wert, 0.02), 7)
+    elif not rm.PARAMETER[rm.NAMEN.index(name)].log:
+        pts = np.linspace(lo, hi, 7)
     else:
         pts = np.clip(wert * 4.0 ** np.linspace(-1, 1, 7), lo, hi)
     return sorted({float(x) for x in pts} | {float(wert)})
@@ -281,14 +381,19 @@ def _w_profil(k: str, name: str) -> dict:
     rm.setze_weite_grenzen(True)
     m = _lade("map", name)
     geb = prior.gebaeude().get(k)
-    struktur, zusatz = m["strukturen"][k], tuple(m["zusatz"][k])
+    struktur = m["strukturen"][k]
+    zusatz = tuple(m.get("zusatz_fit", m["zusatz"])[k])  # mit den Abschnitts-Abweichungen
     werte = _zahlen(m["fits"][k]["werte"])
-    fest = m["gem_profil"] | ms.gem_fuer(k, m["gemeinsam"]) | prior.raum_fest_aus_gebaeude(geb)
+    fest = (m["gem_profil"] | m.get("fest", {}) | ms.gem_fuer(k, m["gemeinsam"])
+            | prior.raum_fest_aus_gebaeude(geb))
     pr = [p for p in prior.priors_raum(struktur, geb, m["skala"], zusatz,
                                        skala_hk=m.get("skala_hk"),
                                        tau_hk_gem=m.get("tau_hk_gem")) if p.groesse not in fest]
-    st = prior.strafe(struktur, pr)
+    st_raum = prior.strafe(struktur, pr)
     d = lade_raumdaten(k)
+    st_tot = prior.totbereich_zusatz(m.get("totbereich_art", {}).get(k, ""), d, TRAIN, werte,
+                                     zusatz)[3]
+    st = st_raum if st_tot is None else (lambda w: st_raum(w) + st_tot(w))
 
     def ziel(fest_zusatz: dict) -> tuple[float, float]:
         e = schaetze(d, struktur, start=werte | fest | fest_zusatz, fest=fest | fest_zusatz,
@@ -301,7 +406,7 @@ def _w_profil(k: str, name: str) -> dict:
     ref, ll_ref = ziel({})
     erg = {}
     frei = [n for n in (*rm.STRUKTUREN[struktur].parameter, *zusatz)]
-    for groesse in PROFIL_GROESSEN:
+    for groesse in dict.fromkeys((*PROFIL_GROESSEN, *m.get("neue", []))):
         if groesse not in frei or (groesse == "k_steig" and k in OHNE_STEIGLEITUNG):
             continue
         pts = _gitter(groesse, werte[groesse])
@@ -321,8 +426,20 @@ def _w_residuen(k: str, name: str) -> dict:
     m = _lade("map", name)
     modell = Modell(rm.STRUKTUREN[m["strukturen"][k]], _zahlen(m["fits"][k]["werte"]))
     d = lade_raumdaten(k)
-    befunde = {b.phase: vars(b) for b in dg.phasenbefunde(
-        dg.standardisierte_residuen(d, modell, TRAIN))}
+    res = dg.standardisierte_residuen(d, modell, TRAIN)
+    befunde = {b.phase: vars(b) for b in dg.phasenbefunde(res)}
+    # zwei Stunden nach dem Lüften (Fenster offen oder Lüften vermutet): Wird der Raum danach
+    # wärmer als vorhergesagt, hat das Modell die Wand beim Lüften zu stark auskühlen lassen
+    df = d.df
+    gelueftet = pd.Series(False, index=df.index)
+    for spalte in ("fenster_offen", "lueften_vermutet"):
+        if spalte in df:
+            gelueftet |= df[spalte].fillna(False).astype(bool)
+    danach = (gelueftet.astype(float).rolling(120, min_periods=1).max() > 0) & ~gelueftet
+    z = res.loc[danach.reindex(res.index).fillna(False).to_numpy(), "z"].to_numpy()
+    befunde[NACH_LUEFTEN] = {"phase": NACH_LUEFTEN, "n": len(z),
+                             "mittel": float(z.mean()) if len(z) else float("nan"),
+                             "streuung": float(z.std()) if len(z) else float("nan")}
     # Random Walk (…d): Frei simuliert läuft die Störgröße ohne Messungen beliebig weit weg;
     # eine Referenz aus solchen Läufen sagt nichts. Dann nur die Befunde.
     frei_laufend = modell.struktur.name.endswith("d")
@@ -405,6 +522,47 @@ def beste_c() -> str:
     return min(ok or da, key=abweichung_aenderung)
 
 
+def _w_abschnitte(k: str, name: str) -> dict:
+    """Ein Raum: Totbereich je Kalibrier-Abschnitt und die Werte der Kalibrierung dazu."""
+    from .db import datenstand, engine, rohwerte
+
+    m = _lade("map", name)
+    w = _zahlen(m["fits"][k]["werte"])
+    d = lade_raumdaten(k)
+    if d.abschnitt is None:
+        return {"k": k, "zeilen": []}
+    o = datenstand.ordner()
+    kal = datenstand.kalibrierungen(o, k) if o is not None else rohwerte.kalibrierungen(
+        engine(), k)
+    im_training = d.maske(*TRAIN) & (d.u > 0) & d.fit_ok
+    zeilen = []
+    for j in np.unique(d.abschnitt):
+        i0 = int(np.flatnonzero(d.abschnitt == j)[0])
+        pos = int(np.searchsorted(kal.index, d.index[i0], side="right")) - 1
+        werte_kal = kal.iloc[max(pos, 0)] if len(kal) else {}
+        zeilen.append({
+            "abschnitt": int(j), "beginn": str(d.index[i0])[:16],
+            "leerweg": float(werte_kal.get("leerweg", np.nan)),
+            "schliessweg": float(werte_kal.get("schliessweg", np.nan)),
+            "spannung_mv": float(werte_kal.get("spannung_mv", np.nan)),
+            "offen_min": int((im_training & (d.abschnitt == j)).sum()),
+            "geschaetzt": f"u0_d{int(j)}" in w,
+            "totbereich": float(w.get("u0", 0.0) + w.get(f"u0_d{int(j)}", 0.0))})
+    return {"k": k, "zeilen": zeilen}
+
+
+def abschnitte(namen: list[str], kerne: int = 4, ausgabe=print) -> None:
+    """Totbereich je Kalibrier-Abschnitt für die Varianten, die ihn schätzen."""
+    for name in namen:
+        m = _lade("map", name)
+        if not any(v == "b" for v in m.get("totbereich_art", {}).values()):
+            continue
+        res = verteile(_w_abschnitte, [(k, name) for k in m["fits"]], kerne, lambda s: None)
+        _datei("abschnitte", name).write_text(
+            json.dumps({r["k"]: r["zeilen"] for r in res}), encoding="utf-8")
+        ausgabe(f"Abschnitte „{name}“ abgelegt")
+
+
 def profile(namen: list[str], kerne: int = 4, ausgabe=print) -> None:
     for name in namen:
         ausgabe(f"Profil „{name}“ …")
@@ -463,7 +621,8 @@ def _wf_vorhanden(name: str) -> bool:
 
 def bericht(namen: list[str] | None = None) -> Path:
     """Gesamttabellen je Variante und Raum, soweit gerechnet."""
-    namen = namen or [n for n in (*VARIANTEN, *FORM) if _lade("map", n) is not None]
+    namen = namen or [n for n in (*VARIANTEN, *FORM, *BAUSTEINE)
+                      if _lade("map", n) is not None]
     geb = prior.gebaeude()
     alle = [V_BASIS, *namen]
     werte = {V_BASIS: {k: _zahlen(r.start) for k, r in lade_rezepte().items()}}
@@ -551,8 +710,9 @@ def bericht(namen: list[str] | None = None) -> Path:
     mit_pa = [n for n in alle if pa.datei(n).exists()]
     if mit_pa:
         t += ["## Pulsantwort (lange Pulse, ab Pulsbeginn)", "",
-              ("Fehler der Spitze = Vorhersage minus Messung. „später“: um so viele Minuten "
-               "kommt die Spitze im Modell später als gemessen (Median)."), ""]
+              ("Höhenfehler = höchster vorhergesagter Wert minus höchste Meldung. Zeitfehler = "
+               "Minute der vorhergesagten Spitze minus Minute der gemessenen (positiv: im "
+               "Modell später). Je Mittel und mittlerer Betrag."), ""]
         zeilen = []
         for n in mit_pa:
             kz = pa.kennzahlen(pd.read_parquet(pa.datei(n)))
@@ -562,22 +722,79 @@ def bericht(namen: list[str] | None = None) -> Path:
                 zeilen.append([n, z.raum, str(z.ungestoert), _z(z.fehler_mittel, 2, " K", True),
                                _z(z.fehler_betrag, 2, " K"), _z(100 * z.eine_stufe, 0, " %"),
                                _z(100 * z.gleiche_stufe, 0, " %"),
+                               _z(getattr(z, "zeitfehler_mittel", np.nan), 0, " min", True),
+                               _z(getattr(z, "zeitfehler_betrag", np.nan), 0, " min"),
                                _z(z.spitze_spaeter_min, 0, " min", True),
                                _z(z.betrag_ende, 2, " K")])
-        t += _tab(["Variante", "Raum", "Ereignisse", "Fehler (Mittel)", "mittlerer Betrag",
-                   "≤ 1 Stufe", "dieselbe Stufe", "später", "ab Pulsende (Betrag)"], zeilen)
+        t += _tab(["Variante", "Raum", "Ereignisse", "Höhenfehler (Mittel)",
+                   "Höhenfehler (Betrag)", "≤ 1 Stufe", "dieselbe Stufe", "Zeitfehler (Mittel)",
+                   "Zeitfehler (Betrag)", "Zeitfehler (Median)", "ab Pulsende (Betrag)"], zeilen)
 
+    mit_neu = [n for n in namen if (_lade("map", n) or {}).get("neue")]
+    if mit_neu:
+        t += ["## Neue Größen der Bausteine", "",
+              ("Totbereich (`u0`, Raumwert), Dauer des Kalibrier-Stoßes (`kal_dauer`, min) und "
+               "Zusatzverlust beim Lüften (`k_fenster`, je Minute; mal 60 mal dem Unterschied "
+               "Raum − außen ergibt K/h). In Klammern die Standardabweichung aus der "
+               "Hesse-Matrix, soweit bestimmt."), ""]
+        zeilen = []
+        for n in mit_neu:
+            m = _lade("map", n)
+            for k in raeume:
+                f = m["fits"][k]
+                for g in m["neue"]:
+                    if g not in f["werte"] or g not in f["frei"]:
+                        continue
+                    sd = f["sigma"].get(g)
+                    zeilen.append([n, k, g, f"{f['werte'][g]:.3g}".replace(".", ","),
+                                   f"{sd:.2g}".replace(".", ",") if isinstance(sd, (int, float))
+                                   and math.isfinite(sd) else "–",
+                                   "an der Grenze" if g in f["am_rand"] else ""])
+        t += _tab(["Variante", "Raum", "Größe", "Wert", "Standardabweichung", "Hinweis"], zeilen)
+    mit_abschnitten = [n for n in namen if _lade("abschnitte", n) is not None]
+    for n in mit_abschnitten:
+        ab = _lade("abschnitte", n)
+        t += [f"## Totbereich je Kalibrier-Abschnitt („{n}“)", "",
+              ("„geschätzt“: Im Abschnitt war das Ventil im Training offen; sonst gilt der "
+               "Raumwert. „offen“: Minuten mit offenem Ventil im Training."), ""]
+        zeilen, punkte = [], []
+        for k in raeume:
+            for z in ab.get(k, []):
+                zeilen.append([k, str(z["abschnitt"]), z["beginn"], _z(z["leerweg"], 0),
+                               _z(z["schliessweg"], 0), _z(z["spannung_mv"], 0),
+                               str(z["offen_min"]), _z(100 * z["totbereich"], 0, " %"),
+                               "ja" if z["geschaetzt"] else "nein"])
+                if z["geschaetzt"]:
+                    punkte.append(z)
+        t += _tab(["Raum", "Abschnitt", "Beginn", "Leerweg", "Schließweg", "Schließ-Spannung (mV)",
+                   "offen", "Totbereich", "geschätzt"], zeilen)
+        if len(punkte) >= 4:
+            y = np.array([z["totbereich"] for z in punkte])
+            teile = []
+            for g, text_ in (("leerweg", "Leerweg"), ("schliessweg", "Schließweg"),
+                             ("spannung_mv", "Schließ-Spannung")):
+                x = np.array([z[g] for z in punkte])
+                ok = np.isfinite(x) & np.isfinite(y)
+                r = (float(np.corrcoef(x[ok], y[ok])[0, 1])
+                     if ok.sum() >= 4 and np.std(x[ok]) > 0 and np.std(y[ok]) > 0 else np.nan)
+                teile.append(f"{text_} {_z(r, 2, '', True)}")
+            t += [(f"Zusammenhang des Totbereichs mit den Kalibrierwerten über {len(punkte)} "
+                   "geschätzte Abschnitte aller Räume (Korrelation): " + ", ".join(teile)
+                   + ". Bei so wenigen Abschnitten ist das ein Hinweis, kein Beleg."), ""]
     mit_profil = [n for n in namen if _lade("profil", n) is not None]
     if mit_profil:
         t += ["## Bestimmbarkeit (Profil von log L + log Prior)", "",
               ("Je Größe: Einteilung nach dem Profil; in Klammern, ob die Daten allein (ohne "
                "Prior) die Größe nach beiden Seiten begrenzen."), ""]
+        profil_spalten = list(dict.fromkeys(
+            [*PROFIL_GROESSEN, *(g for n in mit_profil
+                                 for raum_p in _lade("profil", n).values() for g in raum_p)]))
         zeilen = []
         for n in mit_profil:
             pr = _lade("profil", n)
             for k in raeume:
                 zelle = []
-                for g in PROFIL_GROESSEN:
+                for g in profil_spalten:
                     p = pr.get(k, {}).get(g)
                     if p is None:
                         zelle.append("–")
@@ -592,7 +809,7 @@ def bericht(namen: list[str] | None = None) -> Path:
                     kurz = p["klasse"].split(" (")[0]
                     zelle.append(f"{kurz} ({daten})")
                 zeilen.append([n, k, *zelle])
-        t += _tab(["Variante", "Raum", *PROFIL_GROESSEN], zeilen)
+        t += _tab(["Variante", "Raum", *profil_spalten], zeilen)
 
     mit_res = [n for n in namen if _lade("residuen", n) is not None]
     if mit_res:
@@ -607,7 +824,7 @@ def bericht(namen: list[str] | None = None) -> Path:
             for k in raeume:
                 for ph in PHASEN:
                     b = rs[k]["befunde"].get(ph)
-                    if not b or b["n"] < 30:
+                    if not b or b["n"] < (10 if ph == NACH_LUEFTEN else 30):
                         continue
                     ref = rs[k]["referenz"].get(ph, {})
 
@@ -618,7 +835,8 @@ def bericht(namen: list[str] | None = None) -> Path:
                     zeilen.append([n, k, ph, str(b["n"]),
                                    _z(b["mittel"], 2, "", True) + spanne("mittel"),
                                    _z(b["streuung"], 2) + spanne("streuung"),
-                                   ", ".join(dg.auffaellig(b, ref or None)) or "–"])
+                                   (", ".join(dg.auffaellig(b, ref or None)) or "–")
+                                   if "acf1" in b else "–"])
         t += _tab(["Variante", "Raum", "Phase", "n", "Mittel", "Streuung", "auffällig"], zeilen)
     mit_stoerung = [n for n in FORM if _lade("stoerung", n) is not None]
     if mit_stoerung:
@@ -672,7 +890,7 @@ def bericht(namen: list[str] | None = None) -> Path:
 def lauf(eng, schritte: list[str], namen: list[str], kerne: int = 4, ausgabe=print) -> None:
     # Namen ohne Leerzeichen erlauben („Basis2“): Lab-Läufe werden ohne Anführungszeichen
     # gestartet
-    kurz = {n.replace(" ", "").lower(): n for n in (*VARIANTEN, *FORM)}
+    kurz = {n.replace(" ", "").lower(): n for n in (*VARIANTEN, *FORM, *BAUSTEINE)}
     namen = [bessere_b() + OHNE if n == "ohne" else kurz.get(n.replace(" ", "").lower(), n)
              for n in namen]
     for s in schritte:
@@ -688,6 +906,8 @@ def lauf(eng, schritte: list[str], namen: list[str], kerne: int = 4, ausgabe=pri
             profile(namen, kerne, ausgabe)
         elif s == "residuen":
             residuen(namen, kerne, ausgabe)
+        elif s == "abschnitte":
+            abschnitte(namen, kerne, ausgabe)
         elif s == "stoerung":
             stoerung(namen, kerne, ausgabe)
         elif s == "stoerfaktor":

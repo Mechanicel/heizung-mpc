@@ -222,6 +222,11 @@ def kennzahlen(alle: pd.DataFrame) -> pd.DataFrame:
                 "betrag_blueprint_ende": betrag("fehler_blueprint_ende"),
                 "spitze_spaeter_min": float((s["spitze_modell_nach_min"]
                                              - s["spitze_nach_min"]).median()),
+                # Zeitfehler: Lage der vorhergesagten Spitze minus Lage der gemessenen (min)
+                "zeitfehler_mittel": float((s["spitze_modell_nach_min"]
+                                            - s["spitze_nach_min"]).mean()),
+                "zeitfehler_betrag": float((s["spitze_modell_nach_min"]
+                                            - s["spitze_nach_min"]).abs().mean()),
             })
     return pd.DataFrame(zeilen)
 

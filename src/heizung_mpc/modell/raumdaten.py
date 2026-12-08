@@ -158,11 +158,80 @@ class RaumDaten:
             return self.t_nb
         return np.nan_to_num(self.fuehler, nan=self.t0)
 
+    def messung(self, fenster: bool = False, kalibrierung: bool = False
+                ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+        """(Messwerte, Messrauschen, Richtung der Meldung). Ohne Angabe die Messungen nach den
+        üblichen Ausschlüssen. Mit `fenster` zählen auch die Minuten mit offenem Fenster, mit
+        `kalibrierung` die des Kalibrier-Fensters – jeweils nur, wenn sie allein deshalb
+        ausgeschlossen sind (für Modelle, die Lüften bzw. den Kalibrier-Stoß selbst abbilden)."""
+        if not (fenster or kalibrierung):
+            return self.y, self.sigma, self.richtung
+        return self.speicher.zuletzt(f"messung{int(fenster)}{int(kalibrierung)}", None,
+                                     lambda: _messung_erweitert(self, fenster, kalibrierung))
+
+    def kalibrier_minuten(self) -> np.ndarray:
+        """Minuten (Positionen), in denen ein neuer Kalibrier-Abschnitt des Ventils beginnt."""
+        if self.abschnitt is None:
+            return np.empty(0, dtype=np.int64)
+        return self.speicher.zuletzt(
+            "kalibrier_minuten", None,
+            lambda: (np.flatnonzero(np.diff(self.abschnitt) != 0) + 1).astype(np.int64))
+
+    def fenster_antrieb(self) -> np.ndarray:
+        """Je Minute mit offenem Fenster: Raumtemperatur beim Öffnen (letzte Meldung davor)
+        minus Außentemperatur, mindestens 0; sonst 0. Der zusätzliche Verlust beim Lüften ist
+        im Modell proportional dazu – ohne Blick auf spätere Meldungen."""
+        return self.speicher.zuletzt("fenster_antrieb", None, lambda: _fenster_antrieb(self))
+
     @property
     def t0(self) -> float:
         """Erster Fühlerwert (Startwert des Filters)."""
         return self.speicher.zuletzt(
             "t0", None, lambda: float(self.fuehler[~np.isnan(self.fuehler)][0]))
+
+
+GRUND_KALIBRIERUNG = "Kalibrier-Fenster"  # Beginn des Ausschluss-Grunds der Aufbereitung
+
+
+def _spalte(df: pd.DataFrame, name: str, ersatz: bool) -> np.ndarray:
+    if name not in df.columns:
+        return np.full(len(df), ersatz, dtype=bool)
+    return df[name].fillna(False).to_numpy(dtype=bool)
+
+
+def _messung_erweitert(d: RaumDaten, fenster: bool, kalibrierung: bool):
+    """Messungen wie in `_lade_raumdaten`, aber auch in Minuten, die nur wegen des offenen
+    Fensters bzw. nur wegen des Kalibrier-Fensters ausgeschlossen sind."""
+    df = d.df
+    if len(df) != len(d.u) or "fuehler_korr" not in df.columns:
+        return d.y, d.sigma, d.richtung  # ohne Minutenraster (Tests, verlängerte Daten)
+    sonst = (~_spalte(df, "lueften_vermutet", False) & ~_spalte(df, "kochen", False)
+             & _spalte(df, "fuehler_lebt", True) & df["modus"].notna().to_numpy()
+             & df["ventil"].notna().to_numpy() & df["heizt"].notna().to_numpy())
+    ausschluss = _spalte(df, "ausschluss", False)
+    offen = _spalte(df, "fenster_offen", False)
+    nur_kal = np.zeros(len(df), dtype=bool)
+    if kalibrierung and "ausschluss_grund" in df.columns:
+        nur_kal = (ausschluss & df["ausschluss_grund"].fillna("").astype(str)
+                   .str.startswith(GRUND_KALIBRIERUNG).to_numpy())
+    ok = sonst & (~ausschluss | nur_kal) & (~offen | fenster)
+    ok |= d.fit_ok  # nie weniger als die üblichen Messungen
+    return messungen(df["fuehler_korr"], pd.Series(ok, index=df.index), mit_richtung=True)
+
+
+def _fenster_antrieb(d: RaumDaten) -> np.ndarray:
+    offen = _spalte(d.df, "fenster_offen", False) if len(d.df) == len(d.u) else None
+    erg = np.zeros(len(d.u))
+    if offen is None or not offen.any():
+        return erg
+    letzte = pd.Series(d.fuehler).ffill().to_numpy()  # letzte Meldung bis zu jeder Minute
+    beginn = np.flatnonzero(offen & ~np.r_[False, offen[:-1]])
+    ende = np.flatnonzero(offen & ~np.r_[offen[1:], False]) + 1
+    for a, e in zip(beginn, ende, strict=True):
+        t_raum = letzte[a - 1] if a > 0 else letzte[a]
+        if np.isfinite(t_raum):
+            erg[a:e] = np.clip(t_raum - d.t_aussen[a:e], 0.0, None)
+    return erg
 
 
 def messungen(fuehler: pd.Series, fit_ok: pd.Series, mit_richtung: bool = False):

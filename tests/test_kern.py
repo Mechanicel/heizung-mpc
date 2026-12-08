@@ -150,9 +150,11 @@ def _raumdaten(seed: int = 11) -> RaumDaten:
     fuehler = pd.Series(e["y"]).ffill().to_numpy()
     richtung = np.sign(np.nan_to_num(np.diff(fuehler, prepend=fuehler[0]))) * ~np.isnan(e["y"])
     abschnitt = (np.arange(N) >= N // 2).astype(np.int64)
+    fenster = np.zeros(N, dtype=bool)
+    fenster[300:320] = fenster[610:640] = True  # zweimal gelüftet
+    df = pd.DataFrame({"fenster_offen": fenster}, index=idx)
     return RaumDaten("WZ", idx, e["u"], e["t_aussen"], e["sonne"], e["minute_tag"], e["y"],
-                     e["sigma"], np.ones(N, bool), fuehler, pd.DataFrame(index=idx), richtung,
-                     e["t_nb"], abschnitt)
+                     e["sigma"], np.ones(N, bool), fuehler, df, richtung, e["t_nb"], abschnitt)
 
 
 FAELLE = {
@@ -208,7 +210,8 @@ def test_modell_schneller_weg_wie_allgemeiner_weg(fall: str, monkeypatch) -> Non
 ALLE_GROESSEN = [*(p.name for p in rm.PARAMETER), "hk_exp", "f_fenster", "wandverlust"]
 VOLL = {"u0": 0.1, "u0_d0": 0.02, "u0_d1": -0.03, "fuehler_versatz": 0.05, "k_nw": 0.001,
         "k_fest": 0.001, "tau_steig": 40.0, "steig_verz": 10.0, "tau_wa": 4000.0,
-        "a_c1": 0.05, "a_s1": -0.04, "a_c2": 0.03, "a_s2": 0.02, "f_fenster": 1.2}
+        "a_c1": 0.05, "a_s1": -0.04, "a_c2": 0.03, "a_s2": 0.02, "f_fenster": 1.2,
+        "kal_dauer": 4.5, "k_fenster": 0.004}
 
 
 def _anders(name: str, w: dict[str, float]) -> float:

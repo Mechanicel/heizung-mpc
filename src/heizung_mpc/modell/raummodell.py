@@ -113,6 +113,10 @@ PARAMETER: tuple[Param, ...] = (
     # Störgrößen-Zustand (nur in den Strukturen …d und …dr): Rauschen je Minute und
     # Zeitkonstante der Rückkehr zu 0. Zur Größenordnung: 3e-4 K/min je √min lässt d in einer
     # Stunde um etwa 0,14 K/h wandern.
+    # Bekannte Ereignisse (PLAN.md „Unerklärte Wärme erklären“), nur wenn ausdrücklich
+    # geschätzt: Kalibrier-Stoß (Ventil fährt ganz auf, ohne dass HA es zeigt) und Lüften
+    Param("kal_dauer", 0.0, 30.0, False, 3.0, "min", "Dauer des Kalibrier-Stoßes bei 100 %"),
+    Param("k_fenster", 0.0, 0.05, False, 0.005, "1/min", "Zusatzverlust bei offenem Fenster"),
     Param("q_d", 1e-6, 0.01, True, 3e-4, "K/min/√min", "Rauschen Störgröße"),
     Param("tau_d", 10.0, 1e4, True, 240.0, "min", "Rückkehr der Störgröße zu 0"),
 )
@@ -185,7 +189,7 @@ GRENZEN_WEIT: dict[str, tuple[float, float]] = {
     "totzeit": (0.0, 30.0), "u0": (0.0, 0.6), "fuehler_versatz": (0.0, 0.2),
     "k_nb": (0.0, 0.3), "k_nw": (0.0, 0.2), "k_fest": (0.0, 0.05),
     "q_h": (1e-4, 10.0), "q_a": (1e-4, 1.0), "q_w": (1e-6, 1.0),
-    "q_d": (1e-7, 0.05), "tau_d": (5.0, 1e5),
+    "q_d": (1e-7, 0.05), "tau_d": (5.0, 1e5), "k_fenster": (0.0, 0.2),
 }
 _weit = False
 
@@ -257,7 +261,7 @@ def ableitung_wert_nach_z(name: str, wert: float) -> float:
 
 # nur vorhanden, wenn ausdrücklich geschätzt
 OPTIONAL = ("steig_verz", "tau_steig", *(f"u0_d{j}" for j in range(MAX_ABSCHNITTE)),
-            "q_d", "tau_d")
+            "q_d", "tau_d", "kal_dauer", "k_fenster")
 
 
 def startwerte() -> dict[str, float]:
@@ -370,6 +374,24 @@ def totbereich_verlauf(w: dict[str, float], abschnitt: np.ndarray | None) -> flo
 def prior_totbereich(w: dict[str, float]) -> float:
     """−log-Prior der Abschnitts-Abweichungen: Σ δ² / (2·PRIOR_SD_U0²)."""
     return sum(v * v for n, v in w.items() if n.startswith("u0_d")) / (2 * PRIOR_SD_U0**2)
+
+
+def kalibrier_stoss(u: np.ndarray, minuten: np.ndarray, dauer: float) -> np.ndarray:
+    """Wirksame Öffnung mit Kalibrier-Stoß: In den `dauer` Minuten vor jedem Kalibrierzeitpunkt
+    (Positionen `minuten`) steht das Ventil ganz offen; der angebrochene Teil einer Minute
+    zählt anteilig. Der Zeitpunkt ist der, an dem die neuen Kalibrierwerte gemeldet werden –
+    das Öffnen liegt davor."""
+    if dauer <= 0 or len(minuten) == 0:
+        return u
+    u = u.copy()
+    ganz = int(np.floor(dauer))
+    rest = dauer - ganz
+    for i in minuten:
+        a = max(int(i) - ganz, 0)
+        u[a:int(i)] = 1.0
+        if rest > 0 and a - 1 >= 0:
+            u[a - 1] = max(u[a - 1], rest)
+    return u
 
 
 def verzoegert(u: np.ndarray, totzeit: float) -> np.ndarray:

@@ -84,20 +84,25 @@ def _trainiere_map(d, r: Rezept, train: tuple[pd.Timestamp, pd.Timestamp]
         geb = prior.gebaeude().get(d.kuerzel)
         fest = {n: r.start[n] for n in (*GEMEINSAM, *r.fest) if n in r.start}
         fest |= prior.raum_fest_aus_gebaeude(geb)
-        zusatz = tuple(r.zusatz)
+        # Totbereich je Kalibrier-Abschnitt ("b") bzw. mit Prior um 0 ("0")
+        start, zusatz, neu, st_tot = prior.totbereich_zusatz(
+            r.totbereich, d, train, dict(r.start), tuple(r.zusatz))
         # Maßstäbe der Priors stehen wie der Verlust-Maßstab in den Startwerten (aus der
         # gemeinsamen MAP-Schätzung aller Räume); fehlen sie, gelten die Priors aus Schritt 1
-        st = prior.strafe(r.struktur, [p for p in prior.priors_raum(
+        st_raum = prior.strafe(r.struktur, [p for p in prior.priors_raum(
             r.struktur, geb, r.start.get("prior_skala_verlust"), zusatz,
             skala_hk=r.start.get("prior_skala_hk"), tau_hk_gem=r.start.get("prior_tau_hk_gem"))
             if p.groesse not in fest])
+        st = st_raum if st_tot is None else (lambda w: st_raum(w) + st_tot(w))
         still = lambda s: None
-        fit = schaetze(d, r.struktur, start=dict(r.start) | fest, fest=fest, hesse=False,
+        fit = schaetze(d, r.struktur, start=start | fest, fest=fest, hesse=False,
                        powell=False, train=train, zusatz=zusatz, ausgabe=still, strafe=st)
         werte = fit.werte
         if r.nachtraining:
-            werte, _ = mehrschritt_fit(d, r.struktur, fit.werte, (*fest, *r.nachtraining_fest),
-                                       train, zusatz, ausgabe=still,
-                                       horizonte=np.array(r.nachtraining), strafe=st)
+            # die Abweichungen je Abschnitt bleiben im Nachtraining fest (wie ohne Priors)
+            werte, _ = mehrschritt_fit(d, r.struktur, fit.werte,
+                                       (*fest, *r.nachtraining_fest, *neu), train, zusatz,
+                                       ausgabe=still, horizonte=np.array(r.nachtraining),
+                                       strafe=st)
         c = kalibriere(Modell(rm.STRUKTUREN[r.struktur], werte), d, train)
         return werte, fit.werte, c

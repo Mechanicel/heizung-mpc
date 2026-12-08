@@ -53,7 +53,7 @@ def _zeitraum(train_iso: tuple[str, str]) -> Zeitraum:
 def _w_map(k: str, struktur: str, start: dict, fest: dict, train_iso: tuple[str, str],
            zusatz: tuple, skala: float | None, hesse: bool, powell: bool,
            grenzen: dict | None = None, skala_hk: float | None = None,
-           tau_hk_gem: float | None = None) -> dict:
+           tau_hk_gem: float | None = None, totbereich: str = "") -> dict:
     """Ein Raum: MAP-Fit mit weiten Grenzen und den Priors des Raums."""
     rm.setze_weite_grenzen(True)
     rm.GRENZEN_WEIT.update({n: (float(v[0]), float(v[1])) for n, v in (grenzen or {}).items()})
@@ -65,8 +65,12 @@ def _w_map(k: str, struktur: str, start: dict, fest: dict, train_iso: tuple[str,
     pr = [p for p in prior.priors_raum(struktur, geb, skala, tuple(zusatz), skala_hk=skala_hk,
                                        tau_hk_gem=tau_hk_gem)
           if p.groesse not in fest]
-    st = prior.strafe(struktur, pr)
-    e = schaetze(lade_raumdaten(k), struktur, start=start | fest, fest=fest, hesse=hesse,
+    st_raum = prior.strafe(struktur, pr)
+    d = lade_raumdaten(k)
+    start, zusatz, _neu, st_tot = prior.totbereich_zusatz(
+        totbereich, d, _zeitraum(train_iso), start, tuple(zusatz))
+    st = st_raum if st_tot is None else (lambda w: st_raum(w) + st_tot(w))
+    e = schaetze(d, struktur, start=start | fest, fest=fest, hesse=hesse,
                  powell=powell, train=_zeitraum(train_iso), zusatz=tuple(zusatz),
                  ausgabe=prot.append, strafe=st)
     return {"k": k, "fit": e.als_dict(), "log_prior": -st(e.werte),
@@ -106,7 +110,7 @@ def map_alle(raeume: list[str], strukturen: dict[str, str], start: dict[str, dic
              kerne: int = 4, ausgabe=print, runden: int = 4,
              gemeinsam: dict[str, list[str]] | None = None,
              skala: float | None = None, grenzen: dict | None = None,
-             hk: tuple[str, ...] = ()) -> dict:
+             hk: tuple[str, ...] = (), totbereich: dict[str, str] | None = None) -> dict:
     """MAP für alle Räume. `fest[k]`: Werte, die im Raum k fest bleiben (Hausheizprofil,
     ggf. `hk_exp`, abgeschaltete Bausteine). `gemeinsam`: Größe → Räume, für die ein
     gemeinsamer Wert geschätzt wird (Standard: `gemeinsam_standard`). `skala`: Maßstab des
@@ -115,7 +119,9 @@ def map_alle(raeume: list[str], strukturen: dict[str, str], start: dict[str, dic
     Priors je Raum. `grenzen`: einzelne weite Grenzen ersetzen (z. B. Rauschgrenzen).
     `hk`: Heizkörper-Priors (PLAN.md): "groesse" = `r_h` nach Größe mit gemeinsamem Maßstab,
     "tau_gemeinsam" = gemeinsame Abkühlzeit mit schmaler Abweichung je Raum. Maßstab und
-    gemeinsame Abkühlzeit werden wie der Verlust-Maßstab aus den Räumen nachgeführt."""
+    gemeinsame Abkühlzeit werden wie der Verlust-Maßstab aus den Räumen nachgeführt.
+    `totbereich`: je Raum "b" (Raumwert + Abweichung je Kalibrier-Abschnitt), "0" (Raumwert
+    mit Prior um 0) oder nichts; siehe `prior.totbereich_zusatz`."""
     with rm.weite_grenzen(grenzen):
         geb = prior.gebaeude()
         gemeinsam = gemeinsam_standard(raeume) if gemeinsam is None else gemeinsam
@@ -134,6 +140,7 @@ def map_alle(raeume: list[str], strukturen: dict[str, str], start: dict[str, dic
                     prior.tau_hk_gemeinsam(werte) if "tau_gemeinsam" in hk else None)
 
         skala_hk, tau_gem = hk_werte()
+        tot = totbereich or {}
         ziel_alt = -np.inf
         bestes = None
         for runde in range(1, (runden if gem else 1) + 1):
@@ -141,7 +148,8 @@ def map_alle(raeume: list[str], strukturen: dict[str, str], start: dict[str, dic
                 gem = _fit_gemeinsam(daten, strukturen, werte, gem, gemeinsam, train)
             auftraege = [(k, strukturen[k], werte[k] | gem_fuer(k, gem, gemeinsam),
                           fest[k] | gem_fuer(k, gem, gemeinsam), train_iso, zusatz[k], skala,
-                          False, False, grenzen, skala_hk, tau_gem) for k in raeume]
+                          False, False, grenzen, skala_hk, tau_gem, tot.get(k, ""))
+                         for k in raeume]
             res = {r["k"]: r for r in verteile(_w_map, auftraege, kerne, lambda s: None)}
             werte = {k: res[k]["fit"]["werte"] for k in raeume}
             ziel = (sum(res[k]["fit"]["ll"] + res[k]["log_prior"] for k in raeume)
@@ -161,8 +169,8 @@ def map_alle(raeume: list[str], strukturen: dict[str, str], start: dict[str, dic
             skala_hk, tau_gem = hk_werte()
         _ziel, werte, gem, skala, skala_hk, tau_gem = bestes
         auftraege = [(k, strukturen[k], werte[k], fest[k] | gem_fuer(k, gem, gemeinsam),
-                      train_iso, zusatz[k], skala, True, False, grenzen, skala_hk, tau_gem)
-                     for k in raeume]
+                      train_iso, zusatz[k], skala, True, False, grenzen, skala_hk, tau_gem,
+                      tot.get(k, "")) for k in raeume]
         res = {r["k"]: r for r in verteile(_w_map, auftraege, kerne, lambda s: None)}
         return {"fits": {k: res[k]["fit"] for k in raeume}, "gemeinsam": gem, "skala": skala,
                 "skala_hk": skala_hk, "tau_hk_gem": tau_gem,
