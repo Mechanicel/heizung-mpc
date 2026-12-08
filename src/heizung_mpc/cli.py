@@ -260,6 +260,31 @@ def _heizkoerper_pruefung(args) -> int:
     return 0
 
 
+def _vorpruefung(args) -> int:
+    """Vorprüfungen ohne Modell: Verzug, Hub je Öffnung, Nachbarräume, Verlauf nach dem Heizen
+    (PLAN.md „Unerklärte Wärme erklären“, Schritt 2); nur Labor."""
+    from . import heizkoerperpruefung as hp
+    from . import stoerfaktor as sf
+    from .bewertung import vorpruefung
+    from .konfig import nur_dev
+
+    nur_dev("Die Vorprüfung")
+    if not args.nur_bericht:
+        eng = _engine()
+        e1, b2 = hp._lade("map", "E1"), hp._lade("map", hp.V_B2)
+        if e1 is None or b2 is None:
+            print("Fehler: erst B2 und E1 schätzen (heizkoerper-pruefung --schritte map).",
+                  file=sys.stderr)
+            return 1
+        vorpruefung.rechne(
+            eng, {k: hp._zahlen(f["werte"]) for k, f in e1["fits"].items()},
+            {k: (b2["strukturen"][k], hp._zahlen(f["werte"])) for k, f in b2["fits"].items()},
+            float(b2["gem_profil"]["p_ende"]), sf.lade(eng) if sf.vorhanden(eng) else None,
+            ausgabe=_ausgabe)
+    print(f"Bericht: {vorpruefung.bericht()}")
+    return 0
+
+
 def _messen(args) -> int:
     """Referenzläufe für Laufzeit und Regressionstest auf eingefrorenem Datenstand; nur Labor."""
     from pathlib import Path
@@ -508,6 +533,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--varianten", nargs="+", default=["Basis 2", "B1", "B2"],
                    help="Basis 2, B1, B2 oder „ohne“ (die bessere von B1/B2 ohne Totbereich)")
     p.add_argument("--kerne", type=int, default=4)
+    p = befehl("vorpruefung", _vorpruefung, "Vorprüfungen ohne Modell (Verzug, Hub je Öffnung, "
+               "Nachbarräume, Verlauf nach dem Heizen); nur Labor")
+    p.add_argument("--nur-bericht", action="store_true", help="nichts rechnen, Bericht neu")
     p = befehl("messen", _messen, "Referenzläufe (Laufzeit, Regressionstest) auf einem "
                "eingefrorenen Datenstand; nur Labor")
     p.add_argument("was", choices=("einfrieren", "nachtraining", "walkforward", "modellbau",
