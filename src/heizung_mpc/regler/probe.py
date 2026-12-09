@@ -169,7 +169,7 @@ def _tab(kopf: list[str], zeilen: list[list[str]]) -> list[str]:
 def bericht(ergebnisse: list[dict], von: pd.Timestamp, bis: pd.Timestamp,
             ziel_unter_soll: float | None = None) -> Path:
     v = Vorgaben() if ziel_unter_soll is None else Vorgaben(ziel_unter_soll=ziel_unter_soll)
-    name = "probe" if ziel_unter_soll is None else f"probe_ziel_{ziel_unter_soll:.1f}"
+    datei = "probe" if ziel_unter_soll is None else f"probe_ziel_{ziel_unter_soll:.1f}"
     t = ["# Probe des Planers auf den bisherigen Tagen", "",
          (f"Zeitraum {von:%d.%m. %H:%M} bis {bis:%d.%m. %H:%M}. Strecke = aktives Modell ohne "
           "Rauschen, echte Eingänge und echtes Soll; der Planer sieht nur die Fühlermeldungen "
@@ -250,10 +250,10 @@ def bericht(ergebnisse: list[dict], von: pd.Timestamp, bis: pd.Timestamp,
     t.append("")
     ziel = modell_ordner() / "regler"
     ziel.mkdir(parents=True, exist_ok=True)
-    (ziel / f"{name}.md").write_text("\n".join(t) + "\n", encoding="utf-8")
+    (ziel / f"{datei}.md").write_text("\n".join(t) + "\n", encoding="utf-8")
     pd.DataFrame([{"raum": e["k"], **p} for e in ergebnisse for p in e["pulse"]]).to_parquet(
-        ziel / f"{name}_pulse.parquet")
-    return ziel / f"{name}.md"
+        ziel / f"{datei}_pulse.parquet")
+    return ziel / f"{datei}.md"
 
 
 def rechne(eng, tage: int = 3, kerne: int = 4, ausgabe=print,
