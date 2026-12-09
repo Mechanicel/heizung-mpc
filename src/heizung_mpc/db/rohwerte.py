@@ -50,6 +50,7 @@ ZAHLEN = (
 BOOLS = (
     "fuehler_lebt", "thermostat_aus", "heizt", "fenster_offen", "lueften_vermutet",
     "nach_lueften", "hausheizung_pause_annahme", "kochen", "ausschluss", "fit_ok",
+    "modell_steuert",  # Schalter „Modell steuert“ an (Migration 0005); sonst regelt der Blueprint
 )
 BOOLS_MIT_LUECKE = ("thermostat_aus", "heizt", "fenster_offen")  # <NA> bleibt erhalten
 TEXTE = ("modus", "hvac_action", "ausschluss_grund")

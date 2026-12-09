@@ -26,7 +26,13 @@ import pandas as pd
 
 from .. import db
 from ..db import rohwerte
-from ..entitaeten import FENSTER, MIT_VERLUST_KORREKTUR, RAEUME, eigene_fensterkontakte
+from ..entitaeten import (
+    FENSTER,
+    MIT_VERLUST_KORREKTUR,
+    RAEUME,
+    eigene_fensterkontakte,
+    regler_schalter,
+)
 from ..konfig import KONFIG_ORDNER, TZ
 from .sonne import sonnenhoehe
 
@@ -191,6 +197,18 @@ def _bool_text(s: pd.Series, wahr: str) -> pd.Series:
     return s.map(lambda v: pd.NA if v is None or pd.isna(v) else v == wahr).astype("boolean")
 
 
+def steuert_verlauf(roh: pd.DataFrame, kuerzel: str, gitter: pd.DatetimeIndex,
+                    schalter: str | None = None) -> pd.Series:
+    """Wer hat gesteuert? Je Minute True, wenn der Schalter „Modell steuert“ des Raums an war
+    (dann die direkte Steuerung mit dem Modell), sonst False (der Blueprint). Ohne Schalter in
+    der privaten Konfiguration, vor seiner ersten Meldung und bei unbekanntem Zustand: False."""
+    schalter = schalter or regler_schalter().get(kuerzel)
+    if not schalter:
+        return pd.Series(False, index=gitter)
+    an = auf_raster(_bool_text(verlauf(roh, schalter), "on"), gitter).astype("boolean")
+    return an.fillna(False).astype(bool)
+
+
 def fenster_verlauf(roh: pd.DataFrame, kuerzel: str, gitter: pd.DatetimeIndex,
                     eigene: tuple[str, ...] | None = None) -> pd.Series:
     """Fenster offen je Minute (nullable bool). Grundlage ist der Eintrag des Raums in
@@ -335,6 +353,8 @@ def bereite_raum_auf(
     df["extern"] = mess(f"number.thermostat_{r}_external_temperature_input")
     # spiegelt nur den externen Wert, kein Ersatz für die Heizkörpertemperatur
     df["trv_lokal"] = mess(f"sensor.thermostat_{r}_local_temperature")
+
+    df["modell_steuert"] = steuert_verlauf(roh, kuerzel, gitter)
 
     # Fenster (WZ/AZ: ohne eigenen Kontakt ist alle_fenster_offen nur ein grober Hinweis)
     df["fenster_offen"] = fenster_verlauf(roh, kuerzel, gitter)

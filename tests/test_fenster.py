@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from heizung_mpc import entitaeten
-from heizung_mpc.daten.aufbereitung import fenster_verlauf, raster
+from heizung_mpc.daten.aufbereitung import fenster_verlauf, raster, steuert_verlauf
 from heizung_mpc.konfig import TZ
 
 T0 = pd.Timestamp("2030-01-01 00:00", tz=TZ)
@@ -78,3 +78,24 @@ def test_fenster_gilt_als_offen_wenn_ein_kontakt_offen_ist() -> None:
     assert pd.isna(f.iloc[92]) and f.iloc[96] and pd.isna(f.iloc[100]) and not f.iloc[112]
     assert str(f.dtype) == "boolean" and len(f) == len(g)
     assert json.dumps(sorted(set(roh["entity_id"]))).count("binary_sensor") == 3
+
+
+def test_markierung_wer_gesteuert_hat(tmp_path) -> None:
+    schalter = "input_boolean.beispiel_steuert_wohnzimmer"
+    g = raster(T0, T0 + pd.Timedelta(minutes=120))
+    roh = pd.DataFrame([
+        _zeile(schalter, 30, "off"), _zeile(schalter, 40, "on"), _zeile(schalter, 70, "off"),
+        _zeile(schalter, 80, "on"), _zeile(schalter, 90, "unavailable"),
+        _zeile(schalter, 100, "on")])
+    s = steuert_verlauf(roh, "WZ", g, schalter=schalter)
+    assert s.dtype == bool and not s.iloc[:40].any()  # vor der ersten Meldung: Blueprint
+    assert s.iloc[45] and not s.iloc[75] and s.iloc[85] and s.iloc[105]
+    assert not s.iloc[95]  # unbekannt zählt als Blueprint
+    assert not steuert_verlauf(roh.iloc[:0], "WZ", g, schalter=schalter).any()
+    # Namen aus der privaten Konfiguration; ohne Datei gibt es keine Markierung
+    assert entitaeten.regler_schalter(tmp_path / "fehlt.toml") == {}
+    datei = tmp_path / "regler.toml"
+    datei.write_text('schalter = "input_boolean.beispiel_steuert_{raum}"\n', encoding="utf-8")
+    assert entitaeten.regler_schalter(datei)["WZ"] == schalter
+    datei.write_text('schalter = "switch.irgendwas_{raum}"\n', encoding="utf-8")
+    assert entitaeten.regler_schalter(datei) == {}

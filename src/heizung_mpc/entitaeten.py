@@ -83,6 +83,18 @@ def regler_helfer(datei: Path | None = None) -> list[str]:
     return erg
 
 
+def regler_schalter(datei: Path | None = None) -> dict[str, str]:
+    """Schalter „Modell steuert“ je Raum-Kürzel aus der privaten Konfiguration (`regler.toml`);
+    ohne Datei leer."""
+    datei = datei or KONFIG_ORDNER / "regler.toml"
+    if not datei.exists():
+        return {}
+    muster = str(tomllib.loads(datei.read_text(encoding="utf-8")).get("schalter", ""))
+    if not (muster.startswith("input_boolean.") and "{raum}" in muster):
+        return {}
+    return {k: muster.format(raum=r) for k, r in RAEUME.items()}
+
+
 def raeume_mit_kontakt() -> tuple[str, ...]:
     """Räume mit eigenem Fensterkontakt (fest oder aus der privaten Konfiguration)."""
     eigene = eigene_fensterkontakte()

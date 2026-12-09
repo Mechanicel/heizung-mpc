@@ -159,3 +159,32 @@ def test_je_tag_und_bericht(aufheizen) -> None:
     text = rg.bericht({"WZ": rg.kennzahlen(aufheizen)}, {"WZ": rg.aufheizen(aufheizen)},
                       {"WZ": tage}, aufheizen.index[0], aufheizen.index[-1])
     assert "## Aufheizen" in text and "100 min" in text and "| WZ |" in text
+
+
+def test_kennzahlen_getrennt_nach_modell_und_blueprint() -> None:
+    df = raster(2880, soll=20.0, fuehler=20.0)
+    assert rg.nach_regler(df) == {} and rg.nach_regler_je_tag(df).empty  # ohne Markierung
+    df["modell_steuert"] = False
+    assert rg.nach_regler(df) == {}  # das Modell hat nie gesteuert
+    df.iloc[1440:, df.columns.get_loc("modell_steuert")] = True  # zweiter Tag: Modell
+    # Blueprint: eine Heizphase mit Nachstellen und Überschwingen, Modell: zwei kurze Pulse
+    heize(df, 100, [40.0, 60.0, 60.0])
+    df.iloc[110:200, df.columns.get_loc("fuehler")] = 20.4
+    heize(df, 1500, [35.0, 35.0])
+    heize(df, 1800, [35.0])
+    df.iloc[2000:2100, df.columns.get_loc("fuehler")] = 19.8
+    k = rg.nach_regler(df)
+    assert set(k) == {"Modell", "Blueprint"}
+    assert k["Blueprint"]["tage"] == pytest.approx(1.0) and k["Modell"]["tage"] == pytest.approx(1.0)
+    assert k["Blueprint"]["heizphasen_je_tag"] == 1 and k["Blueprint"]["nachstellen_je_tag"] == 1
+    assert k["Blueprint"]["bewegungen_je_tag"] == 3 and k["Blueprint"]["ueber_eigen"] > 0
+    assert k["Blueprint"]["ueber_max_eigen"] == pytest.approx(0.4)
+    assert k["Modell"]["heizphasen_je_tag"] == 2 and k["Modell"]["bewegungen_je_tag"] == 4
+    assert k["Modell"]["ueber_eigen"] == 0 and k["Modell"]["zu_kalt"] > 0
+    assert k["Modell"]["stufen_je_h"] > 0 and k["Blueprint"]["zu_kalt"] == 0
+    tage = rg.nach_regler_je_tag(df)
+    assert list(tage["regler"]) == ["Modell"] and tage["tag"].iloc[0].day == 8
+    text = rg.bericht({}, {}, {}, df.index[0], df.index[-1], regler={"WZ": k},
+                      regler_tage={"WZ": tage})
+    assert "## Modell-Regler neben Blueprint" in text and "| Blueprint | 24,0 h |" in text
+    assert "## Modell-Regler" not in rg.bericht({}, {}, {}, df.index[0], df.index[-1])

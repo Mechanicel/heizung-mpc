@@ -285,6 +285,70 @@ def je_tag(df: pd.DataFrame, regel: Regel = STANDARD) -> pd.DataFrame:
     return pd.DataFrame(zeilen).set_index("tag") if zeilen else pd.DataFrame()
 
 
+def nach_regler(df: pd.DataFrame, regel: Regel = STANDARD) -> dict[str, dict]:
+    """Kennzahlen getrennt danach, wer gesteuert hat („Modell“: Schalter „Modell steuert“ an,
+    sonst „Blueprint“). Leer, wenn das Modell im Zeitraum nie gesteuert hat. Haltezeit und
+    Stufenwechsel zählen nur innerhalb zusammenhängender Zeiten desselben Reglers."""
+    if "modell_steuert" not in df.columns:
+        return {}
+    modell = df["modell_steuert"].fillna(False).to_numpy(dtype=bool)
+    if not modell.any():
+        return {}
+    m = je_minute(df, regel)
+    # beim Wechsel des Reglers beginnt ein neuer Abschnitt (kein Zählen über den Wechsel)
+    wechsel_nr = np.r_[0, np.cumsum(modell[1:] != modell[:-1])]
+    m["abschnitt"] = m["abschnitt"].to_numpy() * 100000 + wechsel_nr
+    erg = {}
+    for name, maske in (("Modell", modell), ("Blueprint", ~modell)):
+        g = m[maske]
+        if g.empty:
+            continue
+        a = _anteile(g)
+        tage = len(g) / 1440.0
+        stunden = max(a["halte_min"] / 60.0, 1e-9)
+        pendeln, stufen = _pendeln(g)
+        ueber = g["fuehler"].to_numpy() - df["soll"].to_numpy(dtype=float)[maske]
+        eigen = g["halten"].to_numpy() & g["eigen"].to_numpy()
+        erg[name] = a | {
+            "tage": tage, "bewegungen_je_tag": float(g["bewegung"].sum()) / tage,
+            "heizphasen_je_tag": float(g["oeffnen"].sum()) / tage,
+            "nachstellen_je_tag": float(g["nachstellen"].sum()) / tage,
+            "pendeln_je_h": pendeln / stunden, "stufen_je_h": stufen / stunden,
+            "ueber_max_eigen": (float(np.nanmax(ueber[eigen])) if eigen.any()
+                                and np.isfinite(ueber[eigen]).any() else np.nan)}
+    return erg
+
+
+def nach_regler_je_tag(df: pd.DataFrame, regel: Regel = STANDARD) -> pd.DataFrame:
+    """Dasselbe je Kalendertag, ab dem ersten Tag, an dem das Modell gesteuert hat: eine Zeile
+    je Tag und Regler."""
+    if "modell_steuert" not in df.columns or not df["modell_steuert"].fillna(False).any():
+        return pd.DataFrame()
+    erster = df.index[df["modell_steuert"].fillna(False).to_numpy(dtype=bool)][0].normalize()
+    zeilen = []
+    for tag, g in df[df.index >= erster].groupby(df[df.index >= erster].index.normalize()):
+        for name, k in nach_regler(g, regel).items():
+            zeilen.append({"tag": tag, "regler": name, **k})
+        if not g["modell_steuert"].fillna(False).any():
+            k = kennzahlen_kurz(g, regel)
+            zeilen.append({"tag": tag, "regler": "Blueprint", **k})
+    return pd.DataFrame(zeilen)
+
+
+def kennzahlen_kurz(df: pd.DataFrame, regel: Regel = STANDARD) -> dict:
+    """Die Kennzahlen von `nach_regler` für einen Zeitraum mit nur einem Regler."""
+    m = je_minute(df, regel)
+    a = _anteile(m)
+    tage = len(m) / 1440.0
+    stunden = max(a["halte_min"] / 60.0, 1e-9)
+    pendeln, stufen = _pendeln(m)
+    return a | {"tage": tage, "bewegungen_je_tag": float(m["bewegung"].sum()) / tage,
+                "heizphasen_je_tag": float(m["oeffnen"].sum()) / tage,
+                "nachstellen_je_tag": float(m["nachstellen"].sum()) / tage,
+                "pendeln_je_h": pendeln / stunden, "stufen_je_h": stufen / stunden,
+                "ueber_max_eigen": np.nan}
+
+
 # ---------------------------------------------------------------- Bericht
 
 
@@ -303,15 +367,58 @@ def _tabelle(kopf: list[str], zeilen: list[list[str]]) -> list[str]:
             *("| " + " | ".join(z) + " |" for z in zeilen), ""]
 
 
+REGLER_KOPF = ["Regler", "Zeit", "Haltezeit", "am Soll", "zu kalt", "davon in der Pause",
+               "Überschwingen eigen", "höchster Wert über Soll (eigen)", "Überschwingen fremd",
+               "Stufenwechsel je h", "Bewegungen je Tag", "Heizphasen je Tag",
+               "Nachstellen je Tag"]
+
+
+def _regler_zeile(erste: str, k) -> list[str]:
+    wert = k.get if isinstance(k, dict) else lambda n: getattr(k, n)
+    return [erste, _zahl(wert("tage") * 24, 1, " h"), _zahl(wert("halte_min") / 60, 1, " h"),
+            _prozent(wert("am_soll")), _prozent(wert("zu_kalt")),
+            _prozent(wert("zu_kalt_pause")), _prozent(wert("ueber_eigen")),
+            _zahl(wert("ueber_max_eigen"), 1, " K"), _prozent(wert("ueber_fremd")),
+            _zahl(wert("stufen_je_h"), 2), _zahl(wert("bewegungen_je_tag"), 0),
+            _zahl(wert("heizphasen_je_tag"), 0), _zahl(wert("nachstellen_je_tag"), 0)]
+
+
+def regler_abschnitt(regler: dict[str, dict[str, dict]],
+                     regler_tage: dict[str, pd.DataFrame]) -> list[str]:
+    """Abschnitt „Modell-Regler neben Blueprint“ des Berichts (leer, solange das Modell nie
+    gesteuert hat)."""
+    if not any(regler.values()):
+        return []
+    t = ["## Modell-Regler neben Blueprint", "",
+         ("Dieselben Kennzahlen getrennt danach, wer gesteuert hat: „Modell“ sind die Minuten "
+          "mit eingeschaltetem Schalter „Modell steuert“, „Blueprint“ alle übrigen des "
+          "Zeitraums. Anteile beziehen sich auf die Haltezeit des jeweiligen Reglers; "
+          "Bewegungen und Heizphasen sind auf einen Tag (24 h) seiner Zeit hochgerechnet. Bei "
+          "wenigen Stunden sind die Zahlen noch nicht belastbar."), ""]
+    for r, k in regler.items():
+        if not k:
+            continue
+        t += [f"### {r}", ""]
+        t += _tabelle(REGLER_KOPF, [_regler_zeile(name, werte) for name, werte in k.items()])
+        d = regler_tage.get(r)
+        if d is not None and len(d):
+            t += _tabelle(["Tag", *REGLER_KOPF],
+                          [[f"{z.tag:%d.%m.}", *_regler_zeile(z.regler, z)]
+                           for z in d.itertuples()])
+    return t
+
+
 def bericht(kenn: dict[str, dict], vorgaenge: dict[str, pd.DataFrame],
             tage: dict[str, pd.DataFrame], von: pd.Timestamp, bis: pd.Timestamp,
-            regel: Regel = STANDARD) -> str:
+            regel: Regel = STANDARD, regler: dict[str, dict[str, dict]] | None = None,
+            regler_tage: dict[str, pd.DataFrame] | None = None) -> str:
     """Bericht in Markdown: eine Tabelle je Kennzahlgruppe, Räume als Zeilen."""
     raeume = list(kenn)
     t = ["# Regelgüte des heutigen Reglers (Vergleichsbasis)", "", db.stand_zeile(), "",
          (f"Zeitraum: {von:%d.%m.%Y %H:%M} bis {bis:%d.%m.%Y %H:%M} "
           f"({_zahl((bis - von).total_seconds() / 86400, 1)} Tage). Begriffe und Regelziel: "
           "`bewertung/regelguete.py` und PLAN.md („Zielkennzahl“)."), "",
+         *regler_abschnitt(regler or {}, regler_tage or {}),
          "## Aufheizen", "",
          ("Vom Soll-Sprung nach oben bis zur ersten Meldung am Soll. Gestörte Vorgänge "
           "(Lüften, Lücken) stehen nur in der Zahl; die übrigen Spalten zählen die "
@@ -385,6 +492,7 @@ def lauf(eng, raeume: list[str], von: pd.Timestamp | None = None,
     """Kennzahlen aller Räume rechnen und den Bericht schreiben (liest nur)."""
     von = AB_STANDARD if von is None else von
     kenn, vorgaenge, tage = {}, {}, {}
+    regler, regler_tage = {}, {}
     ende = von
     for r in raeume:
         df = minuten(r, eng)
@@ -396,6 +504,11 @@ def lauf(eng, raeume: list[str], von: pd.Timestamp | None = None,
             ausgabe(f"  {r}: keine Daten im Zeitraum")
             continue
         kenn[r], vorgaenge[r], tage[r] = kennzahlen(df), aufheizen(df), je_tag(df)
+        regler[r], regler_tage[r] = nach_regler(df), nach_regler_je_tag(df)
+        for name, k in regler[r].items():
+            ausgabe(f"  {r} {name}: {_zahl(k['tage'] * 24, 1)} h, am Soll "
+                    f"{_prozent(k['am_soll'])}, Überschwingen eigen {_prozent(k['ueber_eigen'])}, "
+                    f"{_zahl(k['bewegungen_je_tag'], 0)} Bewegungen je Tag")
         ende = max(ende, df.index[-1] + pd.Timedelta(minutes=1))
         k = kenn[r]
         ausgabe(f"  {r}: am Soll {_prozent(k['am_soll'])}, Überschwingen eigen "
@@ -403,5 +516,6 @@ def lauf(eng, raeume: list[str], von: pd.Timestamp | None = None,
                 f"je Tag, {_zahl(k['bewegungen_je_heizphase'], 1)} je Heizphase")
     ziel = daten_ordner() / "regelguete" / "bericht_regelguete.md"
     ziel.parent.mkdir(parents=True, exist_ok=True)
-    ziel.write_text(bericht(kenn, vorgaenge, tage, von, ende), encoding="utf-8")
+    ziel.write_text(bericht(kenn, vorgaenge, tage, von, ende, regler=regler,
+                            regler_tage=regler_tage), encoding="utf-8")
     return ziel
