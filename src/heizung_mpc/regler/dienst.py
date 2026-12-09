@@ -44,9 +44,10 @@ TAKT_S = 60
 VERSATZ_S = 10  # so viele Sekunden nach der vollen Minute beginnt eine Runde
 MAX_ALTER_MIN = 4  # ältere Daten: nicht planen
 ZIEL_RECHENZEIT_S = 2.0  # Planung aller Räume je Runde; darüber wird es gemeldet
-DATEN_FEHLEN_MIN = 20  # so lange ohne frische Daten: gesteuerten Raum zurückgeben
+DATEN_FEHLEN_MIN = 6  # so lange ohne frische Daten: gesteuerten Raum zurückgeben
+NICHT_GESTEUERT_MIN = 5  # Schalter an, aber der Dienst kann den Raum so lange nicht steuern
 # in dieser Zeit holt der Dienst keine Daten (der tägliche Lauf braucht die Sperre)
-TAEGLICH_VON, TAEGLICH_BIS = (4, 28), (4, 40)
+TAEGLICH_VON, TAEGLICH_BIS = (4, 30), (4, 32)
 WARTEN_NEU_MIN = 15  # ein unveränderter Grund fürs Warten wird so oft neu protokolliert
 RUECKBLICK_MIN = 360  # Minuten für die Abbruch-Kriterien
 
@@ -59,6 +60,9 @@ class RaumZustand:
     letzter_eintrag: pd.Timestamp | None = None
     kontrolle: dict | None = None  # ausgelöster Puls, der noch geprüft wird
     steuert_seit: pd.Timestamp | None = None  # seit wann der Schalter (für den Dienst) an ist
+    schalter: str | None = None  # zuletzt gelesener Zustand des Schalters
+    schalter_unbekannt_seit: pd.Timestamp | None = None
+    letzter_erfolg: pd.Timestamp | None = None  # letzte Runde, die den Raum behandelt hat
 
 
 def json_fest(wert):
@@ -183,47 +187,90 @@ def lage(d, m, soll_jetzt: float, pulse: list[tuple[pd.Timestamp, int]],
 def runde(eng, ha, schreiber: Schreiber | None, namen: Namen | None,
           zustand: dict[str, RaumZustand], jetzt: pd.Timestamp, ausgabe=print,
           daten_holen: bool = True) -> dict[str, Entscheidung | None]:
-    """Eine Runde für alle Räume. Rückgabe: Entscheidung je Raum (None = nicht geplant)."""
+    """Eine Runde für alle Räume. Rückgabe: Entscheidung je Raum (None = nicht geplant).
+
+    Der Schalter „Modell steuert“ wird in jeder Runde frisch aus Home Assistant gelesen. Das
+    Lebenszeichen wird erst am Ende einer vollständigen Runde gedrückt: Scheitert die Runde
+    (kein Zugriff auf Home Assistant, kein Datenabruf), bleibt es aus, und der Wächter gibt
+    nach 5 min alle Räume zurück. Kann der Dienst einen einzelnen eingeschalteten Raum länger
+    als `NICHT_GESTEUERT_MIN` nicht steuern oder dessen Schalter nicht lesen, gibt er ihn
+    selbst zurück."""
     zustaende = {s["entity_id"]: s for s in ha.get("/api/states")}
-    if schreiber is not None:
-        try:
-            schreiber.lebenszeichen()
-        except Exception as e:  # noqa: BLE001 – ohne Lebenszeichen übernimmt der Wächter
-            ausgabe(f"Lebenszeichen fehlgeschlagen: {type(e).__name__}")
     if daten_holen:
         still = lambda s: None
         exportiere_db(ha, eng, parquet=False, ausgabe=still)
         bereite_auf(eng, ausgabe=still)
     erg: dict[str, Entscheidung | None] = {}
     beginn = time.perf_counter()
+    schreibend = namen is not None and schreiber is not None
     # geladene Minuten für diese Runde behalten: Jeder Raum braucht auch die Fühler der
     # anderen Räume; ohne den Zwischenspeicher würde jede Tabelle viermal gelesen
     with zwischenspeicher():
         for k in RAEUME:
             z = zustand.setdefault(k, RaumZustand())
-            steuert = namen is not None and schreiber is not None and (
-                zustaende.get(namen.schalter[k]) or {}).get("state") == "on"
+            schalter = (zustaende.get(namen.schalter[k]) or {}).get("state") if namen else None
+            steuert = schreibend and schalter == "on"
             puls_laeuft = namen is not None and (
                 zustaende.get(namen.puls[k]) or {}).get("state") == "on"
+            z.schalter = schalter
+            z.steuert_seit = (z.steuert_seit or jetzt) if steuert else None
+            if schreibend and schalter not in ("on", "off"):
+                # Schalter nicht lesbar: Nach 5 min vorsorglich ausschalten (löst den Push aus)
+                z.schalter_unbekannt_seit = z.schalter_unbekannt_seit or jetzt
+                if _minuten(jetzt, z.schalter_unbekannt_seit) > NICHT_GESTEUERT_MIN:
+                    _gib_zurueck(eng, schreiber, k, jetzt, ausgabe,
+                                 f"Schalterzustand seit {NICHT_GESTEUERT_MIN} min nicht lesbar")
+                    z.schalter_unbekannt_seit = jetzt
+                erg[k] = None
+                continue
+            z.schalter_unbekannt_seit = None
             try:
-                erg[k] = _raum(eng, k, z, steuert, puls_laeuft, zustaende, schreiber, namen, jetzt,
-                               ausgabe)
+                erg[k] = _raum(eng, k, z, steuert, puls_laeuft, zustaende, schreiber, namen,
+                               jetzt, ausgabe)
+                z.letzter_erfolg = jetzt
             except Exception as e:  # noqa: BLE001 – ein Raum darf die anderen nicht aufhalten
                 erg[k] = None
-                ausgabe(f"{k}: Fehler {type(e).__name__}: {e}")
-                protokolliere(eng, k, "fehler", steuert, {"fehler": f"{type(e).__name__}: {e}"[:500]})
+                fehler = f"{type(e).__name__}: {e}"[:300]
+                ausgabe(f"{k}: Fehler {fehler}")
+                protokolliere(eng, k, "fehler", steuert, {"fehler": fehler})
+                seit = z.letzter_erfolg or z.steuert_seit or jetzt
+                if steuert and _minuten(jetzt, max(seit, z.steuert_seit or seit)) > \
+                        NICHT_GESTEUERT_MIN:
+                    _gib_zurueck(eng, schreiber, k, jetzt, ausgabe,
+                                 f"Dienst kann den Raum seit über {NICHT_GESTEUERT_MIN} min "
+                                 f"nicht steuern ({type(e).__name__})")
     dauer = time.perf_counter() - beginn
     if dauer > ZIEL_RECHENZEIT_S:
         ausgabe(f"Planung aller Räume brauchte {dauer:.1f} s (Ziel: unter "
                 f"{ZIEL_RECHENZEIT_S:.0f} s)")
+    if schreiber is not None:
+        try:
+            schreiber.lebenszeichen()
+        except Exception as e:  # noqa: BLE001 – ohne Lebenszeichen übernimmt der Wächter
+            ausgabe(f"Lebenszeichen fehlgeschlagen: {type(e).__name__}")
     return erg
+
+
+def _minuten(jetzt: pd.Timestamp, seit: pd.Timestamp) -> float:
+    return (jetzt - seit).total_seconds() / 60.0
+
+
+def _gib_zurueck(eng, schreiber: Schreiber, k: str, jetzt: pd.Timestamp, ausgabe,
+                 grund: str) -> None:
+    """Raum an den Blueprint zurückgeben (Grund in den Helfer, Schalter aus) und festhalten."""
+    try:
+        schreiber.zurueck(k, f"{jetzt:%d.%m. %H:%M} Dienst: {grund}")
+    except Exception as e:  # noqa: BLE001 – dann bleibt nur der Wächter
+        ausgabe(f"{k}: Rückschaltung fehlgeschlagen ({type(e).__name__}) – {grund}")
+        return
+    protokolliere(eng, k, "zurueck", True, {"grund": grund})
+    ausgabe(f"{k}: zurück an den Blueprint – {grund}")
 
 
 def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaende: dict,
           schreiber: Schreiber | None, namen: Namen | None, jetzt: pd.Timestamp,
           ausgabe) -> Entscheidung | None:
     d = lade_raumdaten(k, eng=eng)
-    z.steuert_seit = (z.steuert_seit or jetzt) if steuert else None
     alter = (jetzt - d.index[-1]).total_seconds() / 60
     m, c, modell_id = aktives_modell(eng, k)
     soll = soll_wert(zustaende, k, namen)
@@ -263,10 +310,8 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
             return None
     if alter > MAX_ALTER_MIN:
         if steuert and schreiber is not None and alter > DATEN_FEHLEN_MIN:
-            grund = f"seit {alter:.0f} min keine frischen Daten"
-            schreiber.zurueck(k, f"{jetzt:%d.%m. %H:%M} Dienst: {grund}")
-            protokolliere(eng, k, "zurueck", True, {"grund": grund})
-            ausgabe(f"{k}: zurück an den Blueprint – {grund}")
+            _gib_zurueck(eng, schreiber, k, jetzt, ausgabe,
+                         f"seit {alter:.0f} min keine frischen Daten")
             return None
         _warten(eng, k, z, steuert, jetzt, f"Daten {alter:.0f} min alt", {})
         return None

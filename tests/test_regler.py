@@ -317,14 +317,14 @@ def test_dienst_loest_den_puls_nur_bei_eingeschaltetem_schalter_aus(monkeypatch,
     n, ha, s, protokoll = _dienst(monkeypatch, tmp_path, d, "off")
     zustand: dict = {}
     erg = dienst.runde(None, ha, s, n, zustand, jetzt, lambda t: None, daten_holen=False)
-    assert erg["WZ"].art == "puls" and s.aufrufe == [("lebenszeichen",)]
+    assert erg["WZ"].art == "puls" and s.aufrufe == [("lebenszeichen",)]  # am Ende der Runde
     assert protokoll[-1][1:3] == ("puls", False) and protokoll[-1][3]["modell_id"] == 7
     # Schalter an: genau ein Aufruf des Puls-Skripts, danach Sperre bis zur Spitze
     n, ha, s, protokoll = _dienst(monkeypatch, tmp_path, d, "on")
     zustand = {}
     erg = dienst.runde(None, ha, s, n, zustand, jetzt, lambda t: None, daten_holen=False)
     e = erg["WZ"]
-    assert s.aufrufe == [("lebenszeichen",), ("puls", "WZ", e.oeffnung, e.dauer_s)]
+    assert s.aufrufe == [("puls", "WZ", e.oeffnung, e.dauer_s), ("lebenszeichen",)]
     assert zustand["WZ"].gesperrt_bis == jetzt + pd.Timedelta(minutes=e.spitze_min)
     assert zustand["WZ"].pulse == [(jetzt, e.dauer_s)]
     erg = dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=1),
@@ -342,14 +342,14 @@ def test_dienst_gibt_den_raum_bei_abbruch_zurueck(monkeypatch, tmp_path) -> None
     n, ha, s, protokoll = _dienst(monkeypatch, tmp_path, d, "on")
     jetzt = d.index[-1] + pd.Timedelta(seconds=10)
     erg = dienst.runde(None, ha, s, n, {}, jetzt, lambda t: None, daten_holen=False)
-    assert erg["WZ"] is None and s.aufrufe[1][:2] == ("zurueck", "WZ")
-    assert "Lebenszeichen" in s.aufrufe[1][2] and protokoll[-1][1] == "zurueck"
+    assert erg["WZ"] is None and s.aufrufe[0][:2] == ("zurueck", "WZ")
+    assert "Lebenszeichen" in s.aufrufe[0][2] and protokoll[-1][1] == "zurueck"
     # veraltete Daten: nicht planen; nach 20 min ohne frische Daten zurückgeben
     n, ha, s, protokoll = _dienst(monkeypatch, tmp_path, _daten(19.0), "on")
     spaet = jetzt + pd.Timedelta(minutes=30)
     erg = dienst.runde(None, ha, s, n, {}, spaet, lambda t: None, daten_holen=False)
-    assert erg["WZ"] is None and s.aufrufe[1][:2] == ("zurueck", "WZ")
-    assert "keine frischen Daten" in s.aufrufe[1][2]
+    assert erg["WZ"] is None and s.aufrufe[0][:2] == ("zurueck", "WZ")
+    assert "keine frischen Daten" in s.aufrufe[0][2]
 
 
 def test_dienst_ohne_namen_schreibt_nichts(monkeypatch, tmp_path) -> None:
@@ -448,5 +448,54 @@ def test_abbruch_test_mit_testwert(monkeypatch, tmp_path) -> None:
     n, ha, s, _protokoll = _dienst(monkeypatch, tmp_path, d, "on")
     jetzt = d.index[-1] + pd.Timedelta(seconds=10)
     dienst.runde(None, ha, s, n, {}, jetzt, lambda t: None, daten_holen=False)
-    assert s.aufrufe[1][:2] == ("zurueck", "WZ") and "Testwert" in s.aufrufe[1][2]
+    assert s.aufrufe[0][:2] == ("zurueck", "WZ") and "Testwert" in s.aufrufe[0][2]
     assert not (tmp_path / dienst.TESTDATEI).exists()  # gilt genau einmal
+
+
+def test_schalter_an_aber_raum_nicht_steuerbar_geht_zurueck(monkeypatch, tmp_path) -> None:
+    d = _daten(19.0)
+    n, ha, s, protokoll = _dienst(monkeypatch, tmp_path, d, "on")
+
+    def kaputt(eng, k):
+        raise RuntimeError("kein Modell")
+
+    monkeypatch.setattr(dienst, "aktives_modell", kaputt)
+    zustand: dict = {}
+    jetzt = d.index[-1] + pd.Timedelta(seconds=10)
+    for minute in range(5):  # fünf Minuten lang nur Fehler: noch keine Rückschaltung
+        dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=minute),
+                     lambda t: None, daten_holen=False)
+    assert not [a for a in s.aufrufe if a[0] == "zurueck"]
+    assert [a[0] for a in s.aufrufe] == ["lebenszeichen"] * 5  # der Dienst lebt
+    dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=6), lambda t: None,
+                 daten_holen=False)
+    zurueck = [a for a in s.aufrufe if a[0] == "zurueck"]
+    assert len(zurueck) == 1 and "nicht steuern" in zurueck[0][2]
+    assert protokoll[-1][1] == "zurueck"
+
+
+def test_schalter_nicht_lesbar_geht_nach_fuenf_minuten_zurueck(monkeypatch, tmp_path) -> None:
+    d = _daten(19.0)
+    n, ha, s, _protokoll = _dienst(monkeypatch, tmp_path, d, "unavailable")
+    zustand: dict = {}
+    jetzt = d.index[-1] + pd.Timedelta(seconds=10)
+    erg = dienst.runde(None, ha, s, n, zustand, jetzt, lambda t: None, daten_holen=False)
+    assert erg["WZ"] is None and not [a for a in s.aufrufe if a[0] != "lebenszeichen"]
+    dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=6), lambda t: None,
+                 daten_holen=False)
+    zurueck = [a for a in s.aufrufe if a[0] == "zurueck"]
+    assert len(zurueck) == 1 and "nicht lesbar" in zurueck[0][2]
+
+
+def test_kein_lebenszeichen_wenn_die_runde_scheitert(monkeypatch, tmp_path) -> None:
+    d = _daten(19.0)
+    n, ha, s, _protokoll = _dienst(monkeypatch, tmp_path, d, "on")
+
+    def kein_abruf(*args, **kwargs):
+        raise RuntimeError("Home Assistant antwortet nicht")
+
+    monkeypatch.setattr(dienst, "exportiere_db", kein_abruf)
+    with pytest.raises(RuntimeError):
+        dienst.runde(None, ha, s, n, {}, d.index[-1] + pd.Timedelta(seconds=10),
+                     lambda t: None, daten_holen=True)
+    assert s.aufrufe == []  # ohne Daten kein Lebenszeichen: Der Wächter übernimmt
