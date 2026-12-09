@@ -273,6 +273,36 @@ def _kandidaten(args) -> int:
     return 0
 
 
+def _regler(args) -> int:
+    """Direkte Steuerung mit dem Modell: der Dienst (PLAN.md). Ohne private Konfiguration der
+    Helfer oder mit --probe wird nur geplant und protokolliert, nichts geschrieben."""
+    from .daten.ha import HaClient, fehlertext
+    from .regler import dienst, namen
+    from .regler.schreiben import Schreiber
+
+    n = namen.lade()
+    schreiber = None if (n is None or args.probe) else Schreiber(n)
+    with HaClient() as ha:
+        try:
+            dienst.lauf(_engine(), ha, schreiber, n, ausgabe=_ausgabe, runden=args.runden)
+        except Exception as e:
+            meldung, abgelehnt = fehlertext(e)
+            if not abgelehnt:
+                raise
+            # kein Neustart in der Schleife: Wiederholte Fehlversuche sperren die Adresse
+            print(f"Home Assistant lehnt den Zugang ab ({meldung}) – Regler beendet.",
+                  file=sys.stderr)
+    return 0
+
+
+def _regler_probe(args) -> int:
+    """Planer im geschlossenen Kreis auf den bisherigen Tagen (ohne Home Assistant)."""
+    from .regler import probe
+
+    print(f"Bericht: {probe.rechne(_engine(), tage=args.tage, kerne=args.kerne, ausgabe=_ausgabe)}")
+    return 0
+
+
 def _vorpruefung(args) -> int:
     """Vorprüfungen ohne Modell: Verzug, Hub je Öffnung, Nachbarräume, Verlauf nach dem Heizen
     (PLAN.md „Unerklärte Wärme erklären“, Schritt 2); nur Labor."""
@@ -555,6 +585,15 @@ def _parser() -> argparse.ArgumentParser:
                    help="Kombinationen wie E1+E3+H1 (Standard: alle)")
     p.add_argument("--wahl", nargs="*", default=[], metavar="RAUM=KOMBINATION",
                    help="für `aktivieren`: z. B. WZ=E1+E3 (Standard: Auswahl nach der Regel)")
+    p.add_argument("--kerne", type=int, default=4)
+    p = befehl("regler", _regler, "direkte Steuerung mit dem Modell: planen, Pulse auslösen "
+               "(nur in Räumen mit eingeschaltetem Schalter), Abbruch prüfen, protokollieren")
+    p.add_argument("--probe", action="store_true",
+                   help="nur planen und protokollieren, nichts nach Home Assistant schreiben")
+    p.add_argument("--runden", type=int, default=None, help="nach so vielen Runden enden")
+    p = befehl("regler-probe", _regler_probe, "Planer im geschlossenen Kreis auf den "
+               "bisherigen Tagen (Strecke = aktives Modell), Bericht mit Vergleich")
+    p.add_argument("--tage", type=int, default=3)
     p.add_argument("--kerne", type=int, default=4)
     p = befehl("vorpruefung", _vorpruefung, "Vorprüfungen ohne Modell (Verzug, Hub je Öffnung, "
                "Nachbarräume, Verlauf nach dem Heizen); nur Labor")

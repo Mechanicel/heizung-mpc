@@ -1,0 +1,23 @@
+[Unit]
+Description=Heizungs-MPC: Regler (direkte Steuerung mit dem Modell, Blueprint als Rückfall)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=@BENUTZER@
+WorkingDirectory=@PROJEKT@
+EnvironmentFile=@PROJEKT@/.env
+ExecStart=@UV@ run --no-sync heizung-mpc regler
+# Nach einem Absturz neu starten; bleibt der Dienst aus, gibt der Wächter in Home Assistant
+# nach 5 min alle Räume an den Blueprint zurück. Ein sauberes Ende (z. B. abgelehnter Token)
+# wird nicht neu gestartet.
+Restart=on-failure
+RestartSec=20
+# Home Assistant läuft auf demselben Server: Rechenlast zurückstellen
+Nice=10
+CPUWeight=30
+IOWeight=30
+MemoryHigh=900M
+
+[Install]
+WantedBy=multi-user.target

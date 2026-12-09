@@ -66,6 +66,23 @@ def eigene_fensterkontakte(datei: Path | None = None) -> dict[str, tuple[str, ..
     return erg
 
 
+def regler_helfer(datei: Path | None = None) -> list[str]:
+    """Helfer der direkten Steuerung, deren Verlauf mit abgerufen wird (Schalter „Modell
+    steuert“, „Puls läuft“, Soll-Hilfswert je Raum): So bleibt in den Rohdaten, wer wann
+    gesteuert hat. Namen aus der privaten Konfiguration (`regler.toml`); ohne Datei keine."""
+    datei = datei or KONFIG_ORDNER / "regler.toml"
+    if not datei.exists():
+        return []
+    daten = tomllib.loads(datei.read_text(encoding="utf-8"))
+    erlaubt = {"schalter": "input_boolean.", "puls": "input_boolean.", "soll": "input_number."}
+    erg = []
+    for schluessel, anfang in erlaubt.items():
+        muster = str(daten.get(schluessel, ""))
+        if muster.startswith(anfang) and "{raum}" in muster:
+            erg += [muster.format(raum=r) for r in RAEUME.values()]
+    return erg
+
+
 def raeume_mit_kontakt() -> tuple[str, ...]:
     """Räume mit eigenem Fensterkontakt (fest oder aus der privaten Konfiguration)."""
     eigene = eigene_fensterkontakte()
@@ -146,7 +163,7 @@ def globale_entitaeten() -> list[str]:
     """Entitäten ohne festen Raum im Namen: `GLOBAL` und die raumeigenen Fensterkontakte der
     privaten Konfiguration."""
     eigene = [e for kontakte in eigene_fensterkontakte().values() for e in kontakte]
-    return list(dict.fromkeys([*GLOBAL, *eigene]))
+    return list(dict.fromkeys([*GLOBAL, *eigene, *regler_helfer()]))
 
 
 def alle_entitaeten() -> list[str]:

@@ -1,0 +1,11 @@
+# Namen der Helfer und des Puls-Skripts für die direkte Steuerung – Beispiel. Die echte Datei
+# liegt als `regler.toml` in der privaten Konfiguration (privat/config bzw. KONFIG_DIR).
+# `{raum}` wird durch den Raumnamen der Entitäten ersetzt (wohnzimmer, schlafzimmer, …).
+# Ohne diese Datei plant der Regler nur zur Probe und schreibt nichts nach Home Assistant.
+
+puls_skript = "script.beispiel_puls"
+lebenszeichen = "input_button.beispiel_lebenszeichen"
+schalter = "input_boolean.beispiel_steuert_{raum}"
+soll = "input_number.beispiel_soll_{raum}"
+puls = "input_boolean.beispiel_puls_{raum}"
+grund = "input_text.beispiel_rueckschaltung_{raum}"

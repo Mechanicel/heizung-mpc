@@ -1,0 +1,258 @@
+"""Der Regler als Dienst: jede Minute Daten holen, je Raum planen, Puls auslösen, Abbruch-
+Kriterien prüfen, alles protokollieren (PLAN.md „Direkte Steuerung mit dem Modell“).
+
+Ablauf einer Runde:
+1. Zustände aus Home Assistant lesen (Schalter „Modell steuert“, Soll-Hilfswert, „Puls läuft“).
+2. Lebenszeichen drücken (der Wächter in Home Assistant gibt sonst nach 5 min alle Räume an
+   den Blueprint zurück).
+3. Neues aus dem Verlauf holen und das Minutenraster fortschreiben (wie der tägliche Lauf,
+   nur für die letzten Minuten).
+4. Je Raum mit dem aktiven Modell planen. Nur wenn der Schalter des Raums an ist, wird das
+   Puls-Skript gestartet; sonst wird nur protokolliert („Probe“).
+5. Für gesteuerte Räume die Abbruch-Kriterien prüfen; bei einem Treffer den Raum zurückgeben.
+
+Ohne private Konfiguration der Helfer (`regler.toml`) läuft der Dienst nur als Probe und
+schreibt nichts nach Home Assistant. Geöffnet und geschlossen wird das Ventil ausschließlich
+vom Puls-Skript in Home Assistant.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+from sqlalchemy import text
+
+from .. import db
+from ..bewertung.bewerten import aktives_modell
+from ..daten.aufbereitung import bereite_auf
+from ..daten.export import exportiere_db
+from ..daten.ha import fehlertext
+from ..entitaeten import RAEUME
+from ..konfig import TZ
+from ..modell.raumdaten import lade_raumdaten
+from . import abbruch
+from .namen import Namen
+from .planer import Entscheidung, Vorgaben, plane
+from .schreiben import Schreiber
+
+TAKT_S = 60
+VERSATZ_S = 10  # so viele Sekunden nach der vollen Minute beginnt eine Runde
+MAX_ALTER_MIN = 4  # ältere Daten: nicht planen
+DATEN_FEHLEN_MIN = 20  # so lange ohne frische Daten: gesteuerten Raum zurückgeben
+# in dieser Zeit holt der Dienst keine Daten (der tägliche Lauf braucht die Sperre)
+TAEGLICH_VON, TAEGLICH_BIS = (4, 28), (4, 40)
+WARTEN_NEU_MIN = 15  # ein unveränderter Grund fürs Warten wird so oft neu protokolliert
+RUECKBLICK_MIN = 360  # Minuten für die Abbruch-Kriterien
+
+
+@dataclass
+class RaumZustand:
+    gesperrt_bis: pd.Timestamp | None = None  # bis die vorhergesagte Spitze vorbei ist
+    pulse: list[tuple[pd.Timestamp, int]] = field(default_factory=list)  # (Start, Dauer s)
+    letzter_grund: str = ""
+    letzter_eintrag: pd.Timestamp | None = None
+    kontrolle: dict | None = None  # ausgelöster Puls, der noch geprüft wird
+    steuert_seit: pd.Timestamp | None = None  # seit wann der Schalter (für den Dienst) an ist
+
+
+def protokolliere(eng, raum: str, art: str, steuert: bool, daten: dict) -> None:
+    with eng.begin() as c:
+        c.execute(text("INSERT INTO regler_protokoll (raum, art, steuert, daten) "
+                       "VALUES (:r, :a, :s, CAST(:d AS jsonb))"),
+                  {"r": raum, "a": art, "s": steuert, "d": json.dumps(daten, default=str)})
+
+
+def lade_pulse(eng, seit: pd.Timestamp) -> dict[str, list[tuple[pd.Timestamp, int]]]:
+    """Ausgelöste Modell-Pulse seit `seit` aus dem Protokoll (nach einem Neustart)."""
+    with eng.connect() as c:
+        zeilen = c.execute(text(
+            "SELECT raum, ts, daten FROM regler_protokoll WHERE art = 'puls' AND steuert "
+            "AND ts >= :t ORDER BY ts"), {"t": seit.tz_convert("UTC")}).all()
+    erg: dict[str, list] = {k: [] for k in RAEUME}
+    for z in zeilen:
+        erg.setdefault(z.raum, []).append((pd.Timestamp(z.ts).tz_convert(TZ),
+                                           int(z.daten.get("dauer_s", 0))))
+    return erg
+
+
+def _zahl(zustaende: dict, entitaet: str, attribut: str | None = None) -> float:
+    s = zustaende.get(entitaet) or {}
+    wert = (s.get("attributes") or {}).get(attribut) if attribut else s.get("state")
+    try:
+        return float(wert)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def soll_wert(zustaende: dict, kuerzel: str, namen: Namen | None) -> float:
+    """Soll des Raums: der Hilfswert des Blueprints; fehlt er, das Soll am Thermostat (nur im
+    Modus heat – bei offenem Fenster zeigt es den Frostschutz)."""
+    if namen is not None:
+        wert = _zahl(zustaende, namen.soll[kuerzel])
+        if np.isfinite(wert) and wert > 0:
+            return wert
+    klima = f"climate.thermostat_{RAEUME[kuerzel]}"
+    if (zustaende.get(klima) or {}).get("state") == "heat":
+        return _zahl(zustaende, klima, "temperature")
+    return float("nan")
+
+
+def lage(d, m, soll_jetzt: float, pulse: list[tuple[pd.Timestamp, int]],
+         steuert_seit: pd.Timestamp | None = None) -> abbruch.Lage:
+    """Die letzten Stunden eines Raums für die Abbruch-Kriterien."""
+    n = min(RUECKBLICK_MIN, len(d.u))
+    df = d.df.iloc[-n:]
+    fuehler = pd.Series(d.fuehler[-n:]).ffill().to_numpy()
+    soll = df["soll"].where(~df["thermostat_aus"].fillna(False).astype(bool)).ffill().to_numpy(
+        dtype=float).copy()
+    if np.isfinite(soll_jetzt):
+        soll[-1] = soll_jetzt
+    lueften = d.fenster_offen()[-n:] | d.lueften_erkannt()[0][-n:]
+    pause = m.a_verlauf(d)[-n:] < Vorgaben().pause_a
+    puls = np.zeros(n, dtype=bool)
+    zeit = d.index[-n:]
+    for start, dauer in pulse:
+        puls |= np.asarray((zeit >= start.floor("min"))
+                           & (zeit <= start + pd.Timedelta(seconds=dauer)))
+    alter = df["lebenszeichen_alter_min"].iloc[-1] if "lebenszeichen_alter_min" in df else 0.0
+    gesteuert = (np.asarray(zeit >= steuert_seit) if steuert_seit is not None
+                 else np.ones(n, dtype=bool))
+    return abbruch.Lage(fuehler, soll, lueften, pause, puls, gesteuert,
+                        float(alter) if pd.notna(alter) else 0.0)
+
+
+def runde(eng, ha, schreiber: Schreiber | None, namen: Namen | None,
+          zustand: dict[str, RaumZustand], jetzt: pd.Timestamp, ausgabe=print,
+          daten_holen: bool = True) -> dict[str, Entscheidung | None]:
+    """Eine Runde für alle Räume. Rückgabe: Entscheidung je Raum (None = nicht geplant)."""
+    zustaende = {s["entity_id"]: s for s in ha.get("/api/states")}
+    if schreiber is not None:
+        try:
+            schreiber.lebenszeichen()
+        except Exception as e:  # noqa: BLE001 – ohne Lebenszeichen übernimmt der Wächter
+            ausgabe(f"Lebenszeichen fehlgeschlagen: {type(e).__name__}")
+    if daten_holen:
+        still = lambda s: None
+        exportiere_db(ha, eng, parquet=False, ausgabe=still)
+        bereite_auf(eng, ausgabe=still)
+    erg: dict[str, Entscheidung | None] = {}
+    for k in RAEUME:
+        z = zustand.setdefault(k, RaumZustand())
+        steuert = namen is not None and schreiber is not None and (
+            zustaende.get(namen.schalter[k]) or {}).get("state") == "on"
+        puls_laeuft = namen is not None and (
+            zustaende.get(namen.puls[k]) or {}).get("state") == "on"
+        try:
+            erg[k] = _raum(eng, k, z, steuert, puls_laeuft, zustaende, schreiber, namen, jetzt,
+                           ausgabe)
+        except Exception as e:  # noqa: BLE001 – ein Raum darf die anderen nicht aufhalten
+            erg[k] = None
+            ausgabe(f"{k}: Fehler {type(e).__name__}: {e}")
+            protokolliere(eng, k, "fehler", steuert, {"fehler": f"{type(e).__name__}: {e}"[:500]})
+    return erg
+
+
+def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaende: dict,
+          schreiber: Schreiber | None, namen: Namen | None, jetzt: pd.Timestamp,
+          ausgabe) -> Entscheidung | None:
+    d = lade_raumdaten(k, eng=eng)
+    z.steuert_seit = (z.steuert_seit or jetzt) if steuert else None
+    alter = (jetzt - d.index[-1]).total_seconds() / 60
+    m, c, modell_id = aktives_modell(eng, k)
+    soll = soll_wert(zustaende, k, namen)
+    r = RAEUME[k]
+    ist = {"ventil": _zahl(zustaende, f"number.thermostat_{r}_valve_opening_degree"),
+           "hvac_action": ((zustaende.get(f"climate.thermostat_{r}") or {})
+                           .get("attributes") or {}).get("hvac_action"),
+           "fuehler": _zahl(zustaende, f"sensor.temperatursensor_{r}_temperature")}
+    # ausgelösten Puls prüfen: Hat das Ventil geöffnet, heizt das Thermostat, ist wieder zu?
+    if z.kontrolle is not None:
+        ende = z.kontrolle["start"] + pd.Timedelta(seconds=z.kontrolle["dauer_s"])
+        phase = "läuft" if jetzt < ende else "danach"
+        protokolliere(eng, k, "kontrolle", steuert, {"phase": phase, **ist,
+                                                     "puls_laeuft": puls_laeuft})
+        if jetzt >= ende + pd.Timedelta(minutes=2):
+            z.kontrolle = None
+    # Abbruch-Kriterien nur für gesteuerte Räume
+    if steuert and schreiber is not None and alter <= MAX_ALTER_MIN:
+        grund = abbruch.pruefe(lage(d, m, soll, z.pulse, z.steuert_seit))
+        if grund:
+            text_ = f"{jetzt:%d.%m. %H:%M} Dienst: {grund}"
+            schreiber.zurueck(k, text_)
+            protokolliere(eng, k, "zurueck", True, {"grund": grund})
+            ausgabe(f"{k}: zurück an den Blueprint – {grund}")
+            return None
+    if alter > MAX_ALTER_MIN:
+        if steuert and schreiber is not None and alter > DATEN_FEHLEN_MIN:
+            grund = f"seit {alter:.0f} min keine frischen Daten"
+            schreiber.zurueck(k, f"{jetzt:%d.%m. %H:%M} Dienst: {grund}")
+            protokolliere(eng, k, "zurueck", True, {"grund": grund})
+            ausgabe(f"{k}: zurück an den Blueprint – {grund}")
+            return None
+        _warten(eng, k, z, steuert, jetzt, f"Daten {alter:.0f} min alt", {})
+        return None
+    if puls_laeuft or (z.gesperrt_bis is not None and jetzt < z.gesperrt_bis):
+        return None  # ein Puls läuft oder wirkt nach: nicht nachstellen
+    e = plane(d, m, c, soll)
+    if e.art != "puls":
+        _warten(eng, k, z, steuert, jetzt, e.grund, {"soll": soll, "temperatur": e.temperatur,
+                                                     "ohne_puls": e.ohne_puls})
+        return e
+    daten = e.als_dict() | {"modell_id": modell_id, "vorher": ist}
+    if steuert and schreiber is not None:
+        schreiber.puls(k, e.oeffnung, e.dauer_s)
+        z.pulse.append((jetzt, e.dauer_s))
+        z.kontrolle = {"start": jetzt, "dauer_s": e.dauer_s}
+    protokolliere(eng, k, "puls", steuert, daten)
+    z.gesperrt_bis = jetzt + pd.Timedelta(minutes=max(e.spitze_min, 1))
+    z.letzter_grund = ""
+    ausgabe(f"{k}: {'Puls' if steuert else 'Probe'} {e.oeffnung} % für {e.dauer_s} s "
+            f"(jetzt {e.temperatur:.2f}, Soll {soll:.1f}, Spitze {e.spitze:.2f} in "
+            f"{e.spitze_min} min, obere Grenze {e.oben:.2f})")
+    return e
+
+
+def _warten(eng, k: str, z: RaumZustand, steuert: bool, jetzt: pd.Timestamp, grund: str,
+            daten: dict) -> None:
+    """Warten nur protokollieren, wenn sich der Grund ändert oder alle 15 min."""
+    alt = z.letzter_eintrag is None or (jetzt - z.letzter_eintrag) >= pd.Timedelta(
+        minutes=WARTEN_NEU_MIN)
+    if grund != z.letzter_grund or alt:
+        protokolliere(eng, k, "plan", steuert, {"grund": grund, **daten})
+        z.letzter_grund, z.letzter_eintrag = grund, jetzt
+
+
+def _taeglicher_lauf(jetzt: pd.Timestamp) -> bool:
+    return TAEGLICH_VON <= (jetzt.hour, jetzt.minute) <= TAEGLICH_BIS
+
+
+def lauf(eng, ha, schreiber: Schreiber | None, namen: Namen | None, ausgabe=print,
+         runden: int | None = None, schlafe=time.sleep) -> None:
+    """Die Schleife des Dienstes. `runden`: nach so vielen Runden enden (Tests, Probe)."""
+    jetzt = pd.Timestamp.now(tz=TZ)
+    zustand = {k: RaumZustand(pulse=p) for k, p in lade_pulse(
+        eng, jetzt - pd.Timedelta(minutes=RUECKBLICK_MIN)).items()}
+    ausgabe("Regler gestartet: " + ("mit Schreibzugriff über die Erlaubnisliste"
+                                    if schreiber is not None else "nur Probe, kein Schreiben"))
+    n = 0
+    while runden is None or n < runden:
+        jetzt = pd.Timestamp.now(tz=TZ)
+        try:
+            runde(eng, ha, schreiber, namen, zustand, jetzt, ausgabe,
+                  daten_holen=not _taeglicher_lauf(jetzt))
+        except db.LaeuftSchon:
+            ausgabe("Datenlauf belegt – diese Runde ohne Planung")
+        except Exception as e:
+            if fehlertext(e)[1]:
+                raise  # Zugang abgelehnt: nicht weiter versuchen (Sperre der Adresse)
+            ausgabe(f"Runde fehlgeschlagen: {type(e).__name__}: {e}")
+        n += 1
+        if runden is not None and n >= runden:
+            break
+        jetzt = pd.Timestamp.now(tz=TZ)
+        schlafe(max(5.0, TAKT_S - (jetzt.second + jetzt.microsecond / 1e6) + VERSATZ_S)
+                if jetzt.second >= VERSATZ_S else VERSATZ_S - jetzt.second)

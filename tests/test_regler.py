@@ -1,0 +1,346 @@
+"""Direkte Steuerung: Erlaubnisliste, Namen, Planer, Abbruch-Kriterien, Dienst (synthetisch,
+mit neutralen Namen; kein Home Assistant, keine Datenbank)."""
+
+import json
+
+import httpx
+import numpy as np
+import pandas as pd
+import pytest
+
+from heizung_mpc.modell import raummodell as rm
+from heizung_mpc.modell.raumdaten import RaumDaten, messungen
+from heizung_mpc.modell.schaetzung import Modell
+from heizung_mpc.regler import abbruch, dienst, namen, planer, probe
+from heizung_mpc.regler.schreiben import NichtErlaubt, Schreiber
+
+BEISPIEL = '''
+puls_skript = "script.beispiel_puls"
+lebenszeichen = "input_button.beispiel_lebenszeichen"
+schalter = "input_boolean.beispiel_steuert_{raum}"
+soll = "input_number.beispiel_soll_{raum}"
+puls = "input_boolean.beispiel_puls_{raum}"
+grund = "input_text.beispiel_rueckschaltung_{raum}"
+'''
+C = {"ruhig": [1.5, 1.5], "Änderung": [2.0, 2.0]}
+
+
+def _namen(tmp_path) -> namen.Namen:
+    datei = tmp_path / "regler.toml"
+    datei.write_text(BEISPIEL, encoding="utf-8")
+    return namen.lade(datei)
+
+
+# ---------------------------------------------------------------- Namen und Erlaubnisliste
+
+
+def test_namen_aus_der_datei(tmp_path) -> None:
+    assert namen.lade(tmp_path / "fehlt.toml") is None
+    n = _namen(tmp_path)
+    assert n.schalter["WZ"] == "input_boolean.beispiel_steuert_wohnzimmer"
+    assert n.soll["KU"] == "input_number.beispiel_soll_kuche" and len(n.lesend()) == 12
+    datei = tmp_path / "regler.toml"
+    datei.write_text(BEISPIEL.replace("script.beispiel_puls", "switch.irgendwas"),
+                     encoding="utf-8")
+    with pytest.raises(ValueError, match="puls_skript"):
+        namen.lade(datei)
+    datei.write_text(BEISPIEL.replace("steuert_{raum}", "steuert"), encoding="utf-8")
+    with pytest.raises(ValueError, match="Platzhalter"):
+        namen.lade(datei)
+
+
+def test_schreiber_ruft_nur_was_auf_der_erlaubnisliste_steht(tmp_path) -> None:
+    aufrufe = []
+
+    def antworte(anfrage: httpx.Request) -> httpx.Response:
+        aufrufe.append((anfrage.url.path, json.loads(anfrage.content)))
+        return httpx.Response(200, json=[])
+
+    s = Schreiber(_namen(tmp_path), httpx.Client(base_url="http://ha.invalid",
+                                                 transport=httpx.MockTransport(antworte)))
+    s.lebenszeichen()
+    s.puls("WZ", 35, 65)
+    s.zurueck("KU", "Test: " + "x" * 400)
+    assert aufrufe[0] == ("/api/services/input_button/press",
+                          {"entity_id": "input_button.beispiel_lebenszeichen"})
+    assert aufrufe[1] == ("/api/services/script/turn_on", {
+        "entity_id": "script.beispiel_puls",
+        "variables": {"raum": "wohnzimmer", "oeffnung": 35, "dauer": 65}})
+    assert aufrufe[2][0] == "/api/services/input_text/set_value"
+    assert aufrufe[2][1]["entity_id"] == "input_text.beispiel_rueckschaltung_kuche"
+    assert len(aufrufe[2][1]["value"]) == 250
+    assert aufrufe[3] == ("/api/services/input_boolean/turn_off",
+                          {"entity_id": "input_boolean.beispiel_steuert_kuche"})
+    # alles andere wird abgelehnt, bevor eine Anfrage entsteht
+    for domaene, dienst_, entitaet in (
+            ("input_boolean", "turn_on", "input_boolean.beispiel_steuert_kuche"),
+            ("number", "set_value", "number.thermostat_kuche_valve_opening_degree"),
+            ("climate", "set_temperature", "climate.thermostat_kuche"),
+            ("input_boolean", "turn_off", "input_boolean.beispiel_puls_kuche"),
+            ("script", "turn_on", "script.etwas_anderes"),
+            ("automation", "turn_off", "automation.raumheizung")):
+        with pytest.raises(NichtErlaubt):
+            s._rufe(domaene, dienst_, entitaet)
+    for oeffnung, dauer in ((5, 60), (101, 60), (30, 2), (30, 1801)):
+        with pytest.raises(NichtErlaubt):
+            s.puls("WZ", oeffnung, dauer)
+    assert len(aufrufe) == 4
+    assert {d for d, _ in s.erlaubt} == {"script", "input_button", "input_text",
+                                         "input_boolean"}
+
+
+# ---------------------------------------------------------------- Planer
+
+
+def _daten(temperatur: float = 19.0, n: int = 900, fenster_ab: int | None = None) -> RaumDaten:
+    """Ein Raum, der seit Stunden bei `temperatur` steht (tagsüber, Hausheizung läuft)."""
+    idx = pd.date_range("2030-01-07 06:00", periods=n, freq="min", tz="Europe/Berlin")
+    fuehler = np.full(n, temperatur)
+    offen = np.zeros(n, bool)
+    if fenster_ab is not None:
+        offen[fenster_ab:] = True
+    df = pd.DataFrame({
+        "fuehler_korr": fuehler, "fenster_offen": pd.array(offen, dtype="boolean"),
+        "ausschluss": False, "lueften_vermutet": False, "kochen": False, "fuehler_lebt": True,
+        "modus": pd.array(["heat"] * n, dtype="string"), "ventil": 0.0,
+        "heizt": pd.array([False] * n, dtype="boolean"), "soll": 20.0,
+        "thermostat_aus": pd.array([False] * n, dtype="boolean"),
+        "lebenszeichen_alter_min": 1.0}, index=idx)
+    ok = pd.Series(~offen, index=idx)
+    y, sigma, richtung = messungen(df["fuehler_korr"], ok, True)
+    return RaumDaten("WZ", idx, np.zeros(n), np.full(n, 5.0), np.zeros(n),
+                     ((idx.hour * 60 + idx.minute).to_numpy()).astype(float), y, sigma,
+                     ok.to_numpy(), fuehler, df, richtung, None, np.zeros(n, dtype=np.int64))
+
+
+def _modell(**werte) -> Modell:
+    return Modell(rm.STRUKTUREN["LHW"], rm.startwerte() | {"u0": 0.12} | werte)
+
+
+def test_puls_profil_zaehlt_die_angebrochene_minute_anteilig() -> None:
+    assert planer.puls_profil(0.4, 120, 0.1).tolist() == [0.4, 0.4]
+    p = planer.puls_profil(0.4, 65, 0.1)
+    assert len(p) == 2 and p[0] == 0.4
+    # wirksam (nach dem Totbereich) ist die zweite Minute 5/60 der vollen Öffnung
+    wirksam = lambda u: max(u - 0.1, 0.0) / 0.9
+    assert wirksam(p[1]) == pytest.approx(wirksam(0.4) * 5 / 60)
+    assert planer.puls_profil(0.4, 30, 0.0).tolist() == [0.2]
+    assert len(planer.dauern(planer.Vorgaben())) == 355
+
+
+def test_untergrenze_haelt_abstand_zum_totbereich() -> None:
+    d, v = _daten(), planer.Vorgaben()
+    u_min, u0 = planer.untergrenze(d, _modell(), v)
+    assert u0 == pytest.approx(0.12) and u_min == pytest.approx(0.25)  # 0,12 + 0,10 → 25 %
+    assert planer.untergrenze(d, _modell(u0=0.0), v)[0] == pytest.approx(0.10)
+    # frisch kalibriert: mehr Abstand
+    import dataclasses
+
+    abschnitt = (np.arange(len(d.u)) >= len(d.u) - 100).astype(np.int64)
+    frisch = dataclasses.replace(d, abschnitt=abschnitt)
+    assert planer.untergrenze(frisch, _modell(), v)[0] == pytest.approx(0.35)
+
+
+def test_planer_waehlt_einen_puls_zum_ziel_unter_der_oberen_grenze() -> None:
+    d, m = _daten(19.0), _modell()
+    e = planer.plane(d, m, C, soll=20.0)
+    assert e.art == "puls" and e.grund == "unter dem Ziel"
+    assert 25 <= e.oeffnung <= 100 and 30 <= e.dauer_s <= 1800 and e.dauer_s % 5 == 0
+    assert e.oben <= 20.1 + 1e-9 and e.spitze <= 19.9 + 0.05 and e.spitze > e.ohne_puls + 0.05
+    assert e.spitze_min >= 1 and len(e.verlauf) >= 60 and e.kandidaten
+    # bei Gleichstand der kleinste Motorweg: keine kleinere Öffnung kommt gleich nah ans Ziel
+    naeher = [k for k in e.kandidaten if k["oeffnung"] < e.oeffnung
+              and abs(k["spitze"] - 19.9) <= abs(e.spitze - 19.9) + 0.02]
+    assert not naeher
+    daten = e.als_dict()
+    assert json.dumps(daten) and daten["oeffnung"] == e.oeffnung
+    # ein längerer Puls derselben Öffnung überschritte Ziel oder Grenze, ein kürzerer bliebe
+    # weiter darunter: Die Vorhersage steigt mit der Dauer
+    kurz = planer.plane(d, m, C, soll=19.6)
+    assert kurz.art == "puls" and kurz.spitze < e.spitze
+
+
+def test_planer_wartet_mit_begruendung() -> None:
+    m = _modell()
+    assert planer.plane(_daten(20.2), m, C, 20.0).grund == "am Ziel"
+    assert planer.plane(_daten(19.0, fenster_ab=880), m, C, 20.0).grund.startswith("Fenster")
+    assert planer.plane(_daten(19.0), m, C, float("nan")).grund.startswith("kein Soll")
+    # nachts (Pause der Hausheizung laut Modell) wird nicht geheizt …
+    nachts = _daten(19.0, n=1320)  # endet um 03:59
+    assert nachts.index[-1].hour == 3
+    e = planer.plane(nachts, m, C, 20.0)
+    assert e.art == "warten" and "Nachtpause" in e.grund
+    # … außer der Raum ist 1,5 K oder mehr unter Soll (Auskühlschutz): dann wird geplant
+    kalt = planer.plane(_daten(18.2, n=1320), m, C, 20.0)
+    assert "Nachtpause" not in kalt.grund
+
+
+# ---------------------------------------------------------------- Abbruch-Kriterien
+
+
+def _lage(n: int = 300, **felder) -> abbruch.Lage:
+    grund = {"fuehler": np.full(n, 20.0), "soll": np.full(n, 20.0),
+             "lueften": np.zeros(n, bool), "pause": np.zeros(n, bool),
+             "modell_puls": np.zeros(n, bool), "gesteuert": np.ones(n, bool),
+             "fuehler_alter_min": 1.0}
+    return abbruch.Lage(**(grund | felder))
+
+
+def test_abbruch_bei_ueberschwingen_nur_nach_eigenem_heizen() -> None:
+    warm = np.full(300, 20.0)
+    warm[-10:] = 20.5
+    assert abbruch.pruefe(_lage(fuehler=warm)) is None  # kein eigener Puls: Sonne, Kochen …
+    puls = np.zeros(300, bool)
+    puls[-40:-35] = True
+    assert "Überschwingen" in abbruch.pruefe(_lage(fuehler=warm, modell_puls=puls))
+    alt = np.zeros(300, bool)
+    alt[50:55] = True  # Puls vor über 90 min
+    assert abbruch.pruefe(_lage(fuehler=warm, modell_puls=alt)) is None
+    # das Soll wurde nach dem Puls gesenkt: kein Überschwingen des Reglers
+    soll = np.full(300, 20.6)
+    soll[-20:] = 20.0
+    assert abbruch.pruefe(_lage(fuehler=warm, modell_puls=puls, soll=soll)) is None
+    genau = np.full(300, 20.4)  # genau 0,4 K darüber zählt noch nicht
+    assert abbruch.pruefe(_lage(fuehler=genau, modell_puls=puls)) is None
+
+
+def test_abbruch_bei_zwei_stunden_zu_kalt_mit_ausnahmen() -> None:
+    kalt = np.full(300, 20.0)
+    kalt[-125:] = 19.5
+    assert "unter Soll" in abbruch.pruefe(_lage(fuehler=kalt))
+    kurz = np.full(300, 20.0)
+    kurz[-110:] = 19.5
+    assert abbruch.pruefe(_lage(fuehler=kurz)) is None
+    # die Zeit vor der Übernahme zählt nicht
+    seit = np.zeros(300, bool)
+    seit[-100:] = True
+    assert abbruch.pruefe(_lage(fuehler=kalt, gesteuert=seit)) is None
+    # Lüften (und 30 min danach) sowie die Nachtpause zählen nicht mit
+    lueften = np.zeros(300, bool)
+    lueften[-125:-100] = True
+    assert abbruch.pruefe(_lage(fuehler=kalt, lueften=lueften)) is None
+    pause = np.zeros(300, bool)
+    pause[-60:] = True
+    assert abbruch.pruefe(_lage(fuehler=kalt, pause=pause)) is None
+    # Aufheizphase nach einem Soll-Sprung: bis zum ersten Erreichen, höchstens 90 min
+    soll = np.full(300, 18.0)
+    soll[-125:] = 20.0
+    sprung = np.full(300, 18.0)
+    assert abbruch.pruefe(_lage(fuehler=sprung, soll=soll)) is None  # 125 − 90 = 35 min
+    soll[-215:] = 20.0
+    assert "unter Soll" in abbruch.pruefe(_lage(fuehler=sprung, soll=soll))  # 215 − 90 = 125
+
+
+def test_abbruch_bei_stummem_fuehler() -> None:
+    assert "Lebenszeichen" in abbruch.pruefe(_lage(fuehler_alter_min=75.0))
+    assert abbruch.pruefe(_lage(fuehler_alter_min=30.0)) is None
+    assert abbruch.pruefe(_lage(n=0)) is None
+
+
+# ---------------------------------------------------------------- Dienst
+
+
+class _Ha:
+    def __init__(self, zustaende: dict) -> None:
+        self.zustaende = zustaende
+
+    def get(self, pfad: str):
+        assert pfad == "/api/states"
+        return [{"entity_id": e, **z} for e, z in self.zustaende.items()]
+
+
+class _Schreiber:
+    def __init__(self) -> None:
+        self.aufrufe: list[tuple] = []
+
+    def lebenszeichen(self) -> None:
+        self.aufrufe.append(("lebenszeichen",))
+
+    def puls(self, k, oeffnung, dauer_s) -> None:
+        self.aufrufe.append(("puls", k, oeffnung, dauer_s))
+
+    def zurueck(self, k, grund) -> None:
+        self.aufrufe.append(("zurueck", k, grund))
+
+
+def _dienst(monkeypatch, tmp_path, d: RaumDaten, schalter: str):
+    n = _namen(tmp_path)
+    protokoll: list[tuple] = []
+    monkeypatch.setattr(dienst, "lade_raumdaten", lambda k, eng=None: d)
+    monkeypatch.setattr(dienst, "aktives_modell", lambda eng, k: (_modell(), C, 7))
+    monkeypatch.setattr(dienst, "protokolliere",
+                        lambda eng, raum, art, steuert, daten: protokoll.append(
+                            (raum, art, steuert, daten)))
+    monkeypatch.setattr(dienst, "RAEUME", {"WZ": "wohnzimmer"})
+    zustaende = {n.schalter["WZ"]: {"state": schalter}, n.puls["WZ"]: {"state": "off"},
+                 n.soll["WZ"]: {"state": "20.0"}}
+    return n, _Ha(zustaende), _Schreiber(), protokoll
+
+
+def test_dienst_loest_den_puls_nur_bei_eingeschaltetem_schalter_aus(monkeypatch, tmp_path) -> None:
+    d = _daten(19.0)
+    jetzt = d.index[-1] + pd.Timedelta(seconds=10)
+    # Schalter aus: planen und protokollieren, aber kein Skript
+    n, ha, s, protokoll = _dienst(monkeypatch, tmp_path, d, "off")
+    zustand: dict = {}
+    erg = dienst.runde(None, ha, s, n, zustand, jetzt, lambda t: None, daten_holen=False)
+    assert erg["WZ"].art == "puls" and s.aufrufe == [("lebenszeichen",)]
+    assert protokoll[-1][1:3] == ("puls", False) and protokoll[-1][3]["modell_id"] == 7
+    # Schalter an: genau ein Aufruf des Puls-Skripts, danach Sperre bis zur Spitze
+    n, ha, s, protokoll = _dienst(monkeypatch, tmp_path, d, "on")
+    zustand = {}
+    erg = dienst.runde(None, ha, s, n, zustand, jetzt, lambda t: None, daten_holen=False)
+    e = erg["WZ"]
+    assert s.aufrufe == [("lebenszeichen",), ("puls", "WZ", e.oeffnung, e.dauer_s)]
+    assert zustand["WZ"].gesperrt_bis == jetzt + pd.Timedelta(minutes=e.spitze_min)
+    assert zustand["WZ"].pulse == [(jetzt, e.dauer_s)]
+    erg = dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=1),
+                       lambda t: None, daten_holen=False)
+    assert erg["WZ"] is None and len([a for a in s.aufrufe if a[0] == "puls"]) == 1
+    assert any(p[1] == "kontrolle" for p in protokoll)  # der Puls wird nachverfolgt
+
+
+def test_dienst_gibt_den_raum_bei_abbruch_zurueck(monkeypatch, tmp_path) -> None:
+    import dataclasses
+
+    d = _daten(19.0)
+    df = d.df.assign(lebenszeichen_alter_min=90.0)
+    d = dataclasses.replace(d, df=df)
+    n, ha, s, protokoll = _dienst(monkeypatch, tmp_path, d, "on")
+    jetzt = d.index[-1] + pd.Timedelta(seconds=10)
+    erg = dienst.runde(None, ha, s, n, {}, jetzt, lambda t: None, daten_holen=False)
+    assert erg["WZ"] is None and s.aufrufe[1][:2] == ("zurueck", "WZ")
+    assert "Lebenszeichen" in s.aufrufe[1][2] and protokoll[-1][1] == "zurueck"
+    # veraltete Daten: nicht planen; nach 20 min ohne frische Daten zurückgeben
+    n, ha, s, protokoll = _dienst(monkeypatch, tmp_path, _daten(19.0), "on")
+    spaet = jetzt + pd.Timedelta(minutes=30)
+    erg = dienst.runde(None, ha, s, n, {}, spaet, lambda t: None, daten_holen=False)
+    assert erg["WZ"] is None and s.aufrufe[1][:2] == ("zurueck", "WZ")
+    assert "keine frischen Daten" in s.aufrufe[1][2]
+
+
+def test_dienst_ohne_namen_schreibt_nichts(monkeypatch, tmp_path) -> None:
+    d = _daten(19.0)
+    _n, ha, _s, protokoll = _dienst(monkeypatch, tmp_path, d, "on")
+    ha.zustaende["climate.thermostat_wohnzimmer"] = {
+        "state": "heat", "attributes": {"temperature": 20.0, "hvac_action": "idle"}}
+    erg = dienst.runde(None, ha, None, None, {}, d.index[-1] + pd.Timedelta(seconds=10),
+                       lambda t: None, daten_holen=False)
+    assert erg["WZ"].art == "puls" and protokoll[-1][2] is False
+    assert dienst.soll_wert(ha.zustaende, "WZ", None) == 20.0
+    ha.zustaende["climate.thermostat_wohnzimmer"]["state"] = "off"
+    assert np.isnan(dienst.soll_wert(ha.zustaende, "WZ", None))
+
+
+# ---------------------------------------------------------------- Probe im geschlossenen Kreis
+
+
+def test_probe_haelt_den_raum_unter_der_oberen_grenze() -> None:
+    d = _daten(19.0, n=1500)
+    von = d.index[0] + pd.Timedelta(hours=24)
+    erg = probe.probe_raum(d, _modell(), C, von, d.index[-1])
+    assert erg["pulse"], "der Planer heizt, wenn der Raum unter dem Ziel liegt"
+    assert all(25 <= p["oeffnung"] <= 100 and p["dauer_s"] >= 30 for p in erg["pulse"])
+    k = erg["modell"]
+    assert k["heizphasen"] == len(erg["pulse"]) and k["ueber_max"] <= 0.2 + 1e-9
+    assert erg["heute"]["heizphasen"] == 0 and 0 < erg["tage"] < 1
