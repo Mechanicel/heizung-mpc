@@ -351,7 +351,8 @@ def regler_stand(eng: Engine) -> dict | None:
     takt = regler_takt()
     for k, s in erg.items():
         s["takt"] = (takt.get("raeume") or {}).get(k)
-        s["runde"] = {x: takt.get(x) for x in ("zeit", "dauer_s", "lebenszeichen")}
+        s["runde"] = {x: takt.get(x) for x in ("zeit", "dauer_s", "lebenszeichen",
+                                               "daten_frisch")}
     for k, s in erg.items():
         puls = s["puls"]
         if puls is None or not puls["daten"].get("verlauf"):

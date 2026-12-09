@@ -6,7 +6,9 @@ Ablauf einer Runde:
 2. Lebenszeichen drücken (der Wächter in Home Assistant gibt sonst nach 5 min alle Räume an
    den Blueprint zurück).
 3. Neues aus dem Verlauf holen und das Minutenraster fortschreiben (wie der tägliche Lauf,
-   nur für die letzten Minuten).
+   nur für die letzten Minuten). Hält gerade ein anderer Datenlauf die Sperre, wartet die
+   Runde bis zu `SPERRE_WARTEN_S` und plant sonst mit den vorhandenen Daten (solange sie
+   nicht älter als `MAX_ALTER_MIN` sind); das Lebenszeichen wird trotzdem gedrückt.
    Am Ende der Runde wird je Raum der „letzte Takt“ abgelegt (Datei im Datenordner, jede
    Runde überschrieben): Die Seite „Regler“ zeigt daraus den Stand von jetzt, das Protokoll
    in der Datenbank hält weiter nur Änderungen fest.
@@ -51,8 +53,7 @@ MAX_ALTER_MIN = 4  # ältere Daten: nicht planen
 ZIEL_RECHENZEIT_S = 2.0  # Planung aller Räume je Runde; darüber wird es gemeldet
 DATEN_FEHLEN_MIN = 6  # so lange ohne frische Daten: gesteuerten Raum zurückgeben
 NICHT_GESTEUERT_MIN = 5  # Schalter an, aber der Dienst kann den Raum so lange nicht steuern
-# in dieser Zeit holt der Dienst keine Daten (der tägliche Lauf braucht die Sperre)
-TAEGLICH_VON, TAEGLICH_BIS = (4, 30), (4, 32)
+SPERRE_WARTEN_S = 30.0  # so lange wartet eine Runde auf die Sperre „datenlauf“
 WARTEN_NEU_MIN = 15  # ein unveränderter Grund fürs Warten wird so oft neu protokolliert
 RUECKBLICK_MIN = 360  # Minuten für die Abbruch-Kriterien
 
@@ -69,6 +70,7 @@ class RaumZustand:
     schalter_unbekannt_seit: pd.Timestamp | None = None
     letzter_erfolg: pd.Timestamp | None = None  # letzte Runde, die den Raum behandelt hat
     takt: dict = field(default_factory=dict)  # Stand dieser Runde (für die Seite „Regler“)
+    modell_id: int | None = None  # Modell, mit dem zuletzt geplant wurde
     zaehler: dict = field(default_factory=dict)  # Entscheidungen des Tages nach Art und Grund
     zaehler_tag: str = ""  # lokales Datum, zu dem die Zähler gehören
 
@@ -114,11 +116,11 @@ def _zaehle(z: RaumZustand, jetzt: pd.Timestamp) -> None:
 
 
 def schreibe_takt(zustand: dict[str, RaumZustand], jetzt: pd.Timestamp, dauer_s: float,
-                  lebenszeichen: bool | None) -> None:
+                  lebenszeichen: bool | None, daten_frisch: bool = True) -> None:
     """Stand aller Räume nach dieser Runde ablegen (überschreibt die vorige Runde). Ein Fehler
     beim Schreiben darf die Regelung nicht aufhalten."""
     stand = {"zeit": jetzt.isoformat(), "dauer_s": round(dauer_s, 2),
-             "lebenszeichen": lebenszeichen,
+             "lebenszeichen": lebenszeichen, "daten_frisch": daten_frisch,
              "raeume": {k: z.takt | {"zaehler": z.zaehler, "zaehler_tag": z.zaehler_tag}
                         for k, z in zustand.items() if z.takt}}
     datei = takt_datei()
@@ -259,10 +261,11 @@ def runde(eng, ha, schreiber: Schreiber | None, namen: Namen | None,
     als `NICHT_GESTEUERT_MIN` nicht steuern oder dessen Schalter nicht lesen, gibt er ihn
     selbst zurück."""
     zustaende = {s["entity_id"]: s for s in ha.get("/api/states")}
+    frisch = True
     if daten_holen:
-        still = lambda s: None
-        exportiere_db(ha, eng, parquet=False, ausgabe=still)
-        bereite_auf(eng, ausgabe=still)
+        frisch = hole_daten(ha, eng)
+        if not frisch:
+            ausgabe("Datenlauf belegt – diese Runde plant mit den vorhandenen Daten")
     erg: dict[str, Entscheidung | None] = {}
     beginn = time.perf_counter()
     schreibend = namen is not None and schreiber is not None
@@ -329,8 +332,23 @@ def runde(eng, ha, schreiber: Schreiber | None, namen: Namen | None,
         except Exception as e:  # noqa: BLE001 – ohne Lebenszeichen übernimmt der Wächter
             gedrueckt = False
             ausgabe(f"Lebenszeichen fehlgeschlagen: {type(e).__name__}")
-    schreibe_takt(zustand, jetzt, dauer, gedrueckt)
+    schreibe_takt(zustand, jetzt, dauer, gedrueckt, frisch)
     return erg
+
+
+def hole_daten(ha, eng, warte_s: float | None = None) -> bool:
+    """Neues aus Home Assistant holen und das Minutenraster fortschreiben. Hält ein anderer
+    Datenlauf die Sperre, wird bis zu `warte_s` gewartet; False, wenn es dabei bleibt (dann
+    plant die Runde mit den vorhandenen Daten)."""
+    still = lambda s: None
+    ende = time.monotonic() + (SPERRE_WARTEN_S if warte_s is None else warte_s)
+    rest = lambda: max(ende - time.monotonic(), 0.0)
+    try:
+        exportiere_db(ha, eng, parquet=False, ausgabe=still, warten=rest())
+        bereite_auf(eng, ausgabe=still, warten=rest())
+    except db.LaeuftSchon:
+        return False
+    return True
 
 
 def _minuten(jetzt: pd.Timestamp, seit: pd.Timestamp) -> float:
@@ -355,6 +373,13 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
     d = lade_raumdaten(k, eng=eng)
     alter = (jetzt - d.index[-1]).total_seconds() / 60
     m, c, modell_id = aktives_modell(eng, k)
+    if modell_id != z.modell_id:
+        # festhalten, mit welchem Modell geplant wird – auch den Wechsel mitten am Tag nach
+        # dem Nachtraining (alt = None: erste Runde nach dem Start des Dienstes)
+        protokolliere(eng, k, "modell", steuert, {"alt": z.modell_id, "neu": modell_id})
+        if z.modell_id is not None:
+            ausgabe(f"{k}: aktives Modell gewechselt: #{z.modell_id} → #{modell_id}")
+        z.modell_id = modell_id
     soll = soll_wert(zustaende, k, namen)
     r = RAEUME[k]
     ist = {"ventil": _zahl(zustaende, f"number.thermostat_{r}_valve_opening_degree"),
@@ -417,6 +442,7 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
         _warten(eng, k, z, steuert, jetzt, e.grund, {
             "soll": soll, "temperatur": e.temperatur, "ohne_puls": e.ohne_puls,
             "kosten": e.kosten, "kosten_nichts": e.kosten_nichts, "kandidaten": e.kandidaten,
+            "modell_id": modell_id,
             "rechenzeit_ms": e.rechenzeit_ms, "ram_mb": e.ram_mb, "plaene": e.plaene})
         return e
     daten = e.als_dict() | {"modell_id": modell_id, "vorher": ist}
@@ -448,10 +474,6 @@ def _warten(eng, k: str, z: RaumZustand, steuert: bool, jetzt: pd.Timestamp, gru
         z.letzter_grund, z.letzter_eintrag = grund, jetzt
 
 
-def _taeglicher_lauf(jetzt: pd.Timestamp) -> bool:
-    return TAEGLICH_VON <= (jetzt.hour, jetzt.minute) <= TAEGLICH_BIS
-
-
 def lauf(eng, ha, schreiber: Schreiber | None, namen: Namen | None, ausgabe=print,
          runden: int | None = None, schlafe=time.sleep) -> None:
     """Die Schleife des Dienstes. `runden`: nach so vielen Runden enden (Tests, Probe)."""
@@ -465,10 +487,7 @@ def lauf(eng, ha, schreiber: Schreiber | None, namen: Namen | None, ausgabe=prin
     while runden is None or n < runden:
         jetzt = pd.Timestamp.now(tz=TZ)
         try:
-            runde(eng, ha, schreiber, namen, zustand, jetzt, ausgabe,
-                  daten_holen=not _taeglicher_lauf(jetzt))
-        except db.LaeuftSchon:
-            ausgabe("Datenlauf belegt – diese Runde ohne Planung")
+            runde(eng, ha, schreiber, namen, zustand, jetzt, ausgabe)
         except Exception as e:
             if fehlertext(e)[1]:
                 raise  # Zugang abgelehnt: nicht weiter versuchen (Sperre der Adresse)

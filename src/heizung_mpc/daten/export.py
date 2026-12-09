@@ -99,15 +99,18 @@ def exportiere_db(
     voll: bool = False,
     parquet: bool | None = None,
     ausgabe=print,
+    warten: bool | float = False,
 ) -> dict:
     """Holt alles Neue aus HA in `rohwerte`. `voll=True` holt ab `von` (Standard: erster Tag)
-    erneut – Doppelte entstehen trotzdem nicht."""
+    erneut – Doppelte entstehen trotzdem nicht. `warten`: so viele Sekunden auf die Sperre
+    warten, wenn gerade ein anderer Datenlauf läuft."""
     jetzt = (jetzt or datetime.now(UTC)).astimezone(UTC)
     erster = zeitraum(von or ERSTER_TAG).start
     parquet = lade_konfig().parquet_archiv if parquet is None else parquet
     neu_gesamt = 0
     fruehester = jetzt
-    with db.lauf(eng, "export", {"voll": voll, "von": str(von or ERSTER_TAG)}) as lauf:
+    with db.lauf(eng, "export", {"voll": voll, "von": str(von or ERSTER_TAG)},
+                 warten=warten) as lauf:
         conn = lauf.conn
         zustaende = hole_aktuelle_zustaende(ha)
         if parquet:

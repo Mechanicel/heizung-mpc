@@ -1,12 +1,17 @@
 """Gesamtablauf „Daten aktualisieren“: export → aufbereiten → bewerten → Regelgüte.
 
-Jeder Schritt ist ein eigener Datenlauf (Sperre, Protokoll in `laeufe`). Dieselbe Funktion
+Jeder Schritt ist ein eigener Datenlauf (Sperre, Protokoll in `laeufe`). Abruf und
+Aufbereitung halten die Sperre „datenlauf“ nur kurz und warten bis zu `SPERRE_WARTEN_S` auf
+sie (der Regler holt sie jede Minute für etwa eine Sekunde); die Bewertung läuft unter der
+eigenen Sperre „auswertung“ und hält den Abruf des Reglers nicht auf. Dieselbe Funktion
 nutzt später die Oberfläche (Knopf „Daten aktualisieren“); `ausgabe` meldet den Fortschritt.
 """
 
 from __future__ import annotations
 
 from .entitaeten import RAEUME
+
+SPERRE_WARTEN_S = 90.0
 
 
 def aktualisieren(eng, ha, ausgabe=print, raeume: list[str] | None = None) -> dict:
@@ -16,9 +21,9 @@ def aktualisieren(eng, ha, ausgabe=print, raeume: list[str] | None = None) -> di
 
     raeume = raeume or list(RAEUME)
     ausgabe("1/3 Export aus Home Assistant (nur lesend)")
-    exp = exportiere_db(ha, eng, ausgabe=ausgabe)
+    exp = exportiere_db(ha, eng, ausgabe=ausgabe, warten=SPERRE_WARTEN_S)
     ausgabe("2/3 Aufbereiten")
-    minuten = bereite_auf(eng, ausgabe=ausgabe)
+    minuten = bereite_auf(eng, ausgabe=ausgabe, warten=SPERRE_WARTEN_S)
     from .db import modelle as dbm
 
     mit_modell = [k for k in raeume if dbm.lade_final(eng, k) is not None]

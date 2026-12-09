@@ -383,8 +383,30 @@ def _regler_zeile(erste: str, k) -> list[str]:
             _zahl(wert("heizphasen_je_tag"), 0), _zahl(wert("nachstellen_je_tag"), 0)]
 
 
+def modellwechsel(eng, von: pd.Timestamp) -> dict[str, list[tuple]]:
+    """Mit welchem Modell der Regler geplant hat: je Raum (Zeit, altes Modell, neues Modell)
+    aus dem Protokoll des Reglers; leer, wenn es das Protokoll nicht gibt."""
+    from sqlalchemy import text
+
+    from ..konfig import TZ
+
+    try:
+        with eng.connect() as c:
+            zeilen = c.execute(text(
+                "SELECT raum, ts, daten FROM regler_protokoll WHERE art = 'modell' "
+                "AND ts >= :t ORDER BY ts"), {"t": von.tz_convert("UTC")}).all()
+    except Exception:  # noqa: BLE001 – Datenbank ohne die Tabelle
+        return {}
+    erg: dict[str, list[tuple]] = {}
+    for z in zeilen:
+        erg.setdefault(z.raum, []).append((pd.Timestamp(z.ts).tz_convert(TZ),
+                                           z.daten.get("alt"), z.daten.get("neu")))
+    return erg
+
+
 def regler_abschnitt(regler: dict[str, dict[str, dict]],
-                     regler_tage: dict[str, pd.DataFrame]) -> list[str]:
+                     regler_tage: dict[str, pd.DataFrame],
+                     wechsel: dict[str, list[tuple]] | None = None) -> list[str]:
     """Abschnitt „Modell-Regler neben Blueprint“ des Berichts (leer, solange das Modell nie
     gesteuert hat)."""
     if not any(regler.values()):
@@ -399,6 +421,12 @@ def regler_abschnitt(regler: dict[str, dict[str, dict]],
         if not k:
             continue
         t += [f"### {r}", ""]
+        liste = (wechsel or {}).get(r) or []
+        if liste:
+            t += ["Modell des Reglers: " + "; ".join(
+                f"{zeit:%d.%m. %H:%M} " + (f"#{alt} → #{neu}" if alt is not None
+                                           else f"#{neu} (Start des Dienstes)")
+                for zeit, alt, neu in liste) + ".", ""]
         t += _tabelle(REGLER_KOPF, [_regler_zeile(name, werte) for name, werte in k.items()])
         d = regler_tage.get(r)
         if d is not None and len(d):
@@ -411,14 +439,15 @@ def regler_abschnitt(regler: dict[str, dict[str, dict]],
 def bericht(kenn: dict[str, dict], vorgaenge: dict[str, pd.DataFrame],
             tage: dict[str, pd.DataFrame], von: pd.Timestamp, bis: pd.Timestamp,
             regel: Regel = STANDARD, regler: dict[str, dict[str, dict]] | None = None,
-            regler_tage: dict[str, pd.DataFrame] | None = None) -> str:
+            regler_tage: dict[str, pd.DataFrame] | None = None,
+            wechsel: dict[str, list[tuple]] | None = None) -> str:
     """Bericht in Markdown: eine Tabelle je Kennzahlgruppe, Räume als Zeilen."""
     raeume = list(kenn)
     t = ["# Regelgüte des heutigen Reglers (Vergleichsbasis)", "", db.stand_zeile(), "",
          (f"Zeitraum: {von:%d.%m.%Y %H:%M} bis {bis:%d.%m.%Y %H:%M} "
           f"({_zahl((bis - von).total_seconds() / 86400, 1)} Tage). Begriffe und Regelziel: "
           "`bewertung/regelguete.py` und PLAN.md („Zielkennzahl“)."), "",
-         *regler_abschnitt(regler or {}, regler_tage or {}),
+         *regler_abschnitt(regler or {}, regler_tage or {}, wechsel),
          "## Aufheizen", "",
          ("Vom Soll-Sprung nach oben bis zur ersten Meldung am Soll. Gestörte Vorgänge "
           "(Lüften, Lücken) stehen nur in der Zahl; die übrigen Spalten zählen die "
@@ -517,5 +546,6 @@ def lauf(eng, raeume: list[str], von: pd.Timestamp | None = None,
     ziel = daten_ordner() / "regelguete" / "bericht_regelguete.md"
     ziel.parent.mkdir(parents=True, exist_ok=True)
     ziel.write_text(bericht(kenn, vorgaenge, tage, von, ende, regler=regler,
-                            regler_tage=regler_tage), encoding="utf-8")
+                            regler_tage=regler_tage, wechsel=modellwechsel(eng, von)),
+                    encoding="utf-8")
     return ziel

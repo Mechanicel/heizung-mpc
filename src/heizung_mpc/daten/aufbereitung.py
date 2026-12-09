@@ -458,19 +458,20 @@ WARMUP = pd.Timedelta(hours=3)
 LOOKBACK = pd.Timedelta(hours=24)
 
 
-def bereite_auf(eng, voll: bool = False, ausgabe=print, aus_dateien: bool = True
-                ) -> dict[str, int]:
+def bereite_auf(eng, voll: bool = False, ausgabe=print, aus_dateien: bool = True,
+                warten: bool | float = False) -> dict[str, int]:
     """Rohwerte aus der Datenbank → Minutenraster je Raum (Tabelle `minuten`).
 
     Inkrementell: nur der neue Zeitraum plus Vorlauf wird neu berechnet und geschrieben.
     `voll=True` rechnet alles neu (z. B. nach geänderten Ausschlüssen oder Regeln).
     `aus_dateien=False` ignoriert Standort und Ausschlüsse aus privat/config (Tests).
+    `warten`: so viele Sekunden auf die Sperre warten, wenn ein anderer Datenlauf läuft.
     """
     ende = rohwerte.export_ende(eng)
     if ende is None:
         raise RuntimeError("Keine Rohdaten in der Datenbank – erst `export` oder `db-import`.")
     start_daten = rohwerte.erster_rohwert(eng).ceil("min")
-    with db.lauf(eng, "aufbereiten", {"voll": voll}) as lauf:
+    with db.lauf(eng, "aufbereiten", {"voll": voll}, warten=warten) as lauf:
         schreib: dict[str, pd.Timestamp] = {}
         for k in RAEUME:
             letzte = None if voll else rohwerte.letzte_minute(eng, k)

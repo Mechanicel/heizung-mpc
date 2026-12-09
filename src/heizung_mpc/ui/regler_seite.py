@@ -84,6 +84,10 @@ def takt_text(takt: dict | None, runde: dict | None, jetzt: pd.Timestamp | None 
         puls += "; ein Puls ist ab sofort möglich"
     zeilen.append(f"Ventil {_z(takt.get('ventil'), 0)} %, Thermostat "
                   f"{takt.get('hvac_action') or '–'}, {puls}.")
+    if runde and runde.get("daten_frisch") is False:
+        zeilen.append("Hinweis: In der letzten Runde lief ein anderer Datenlauf; geplant "
+                      f"wurde mit den vorhandenen Daten ({_z(takt.get('daten_alter_min'), 0)} "
+                      "min alt).")
     if runde and runde.get("lebenszeichen") is False:
         zeilen.append("ACHTUNG: Das Lebenszeichen konnte in der letzten Runde nicht gedrückt "
                       "werden.")

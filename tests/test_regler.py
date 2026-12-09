@@ -511,7 +511,7 @@ def test_letzter_takt_wird_jede_runde_ueberschrieben(monkeypatch, tmp_path) -> N
     for minute in range(3):
         dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=minute),
                      lambda t: None, daten_holen=False)
-    assert len(protokoll) == 1  # nur die Änderung
+    assert [p[1] for p in protokoll] == ["modell", "plan"]  # nur die Änderung
     stand = json.loads((tmp_path / "letzter_takt.json").read_text(encoding="utf-8"))
     takt = stand["raeume"]["WZ"]
     assert pd.Timestamp(stand["zeit"]) == jetzt + pd.Timedelta(minutes=2)  # jede Runde neu
@@ -587,3 +587,90 @@ def test_seite_regler_zeigt_den_letzten_takt() -> None:
                            "0 Fehler, 2 Rückschaltungen.")
     assert "12× Fühler meldet über Soll; 2× Puls läuft" in text
     assert "Takte ohne Puls" not in zaehler_text({}, takt, jetzt + pd.Timedelta(days=1))
+
+
+def test_belegte_sperre_haelt_den_regler_nicht_auf(monkeypatch, tmp_path) -> None:
+    from heizung_mpc import db
+
+    d = _daten(19.0)
+    n, ha, s, _protokoll = _dienst(monkeypatch, tmp_path, d, "on")
+    wartezeiten = []
+
+    def belegt(*args, warten=False, **kwargs):
+        wartezeiten.append(warten)
+        raise db.LaeuftSchon("Ein anderer Datenlauf läuft schon (Lauf 7, nachtraining).")
+
+    monkeypatch.setattr(dienst, "exportiere_db", belegt)
+    monkeypatch.setattr(dienst, "SPERRE_WARTEN_S", 3.0)
+    meldungen: list[str] = []
+    jetzt = d.index[-1] + pd.Timedelta(seconds=10)
+    erg = dienst.runde(None, ha, s, n, {}, jetzt, meldungen.append, daten_holen=True)
+    # geplant wird mit den vorhandenen Daten (1 min alt), das Lebenszeichen kommt
+    assert erg["WZ"].art == "puls" and s.aufrufe[-1] == ("lebenszeichen",)
+    assert 0 < wartezeiten[0] <= 3.0 and any("vorhandenen Daten" in m for m in meldungen)
+    stand = json.loads((tmp_path / "letzter_takt.json").read_text(encoding="utf-8"))
+    assert stand["daten_frisch"] is False and stand["lebenszeichen"] is True
+    # bleibt die Sperre belegt, bis die Daten zu alt sind: nicht mehr planen, Raum zurückgeben
+    zustand: dict = {}
+    spaet = jetzt + pd.Timedelta(minutes=5)
+    erg = dienst.runde(None, ha, s, n, zustand, spaet, meldungen.append, daten_holen=True)
+    assert erg["WZ"] is None and zustand["WZ"].takt["grund"].startswith("Daten 5 min alt")
+    assert not [a for a in s.aufrufe if a[0] == "zurueck"] and s.aufrufe[-1] == ("lebenszeichen",)
+    dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=7), meldungen.append,
+                 daten_holen=True)
+    zurueck = [a for a in s.aufrufe if a[0] == "zurueck"]
+    assert len(zurueck) == 1 and "keine frischen Daten" in zurueck[0][2]
+
+
+def test_modellwechsel_steht_im_protokoll(monkeypatch, tmp_path) -> None:
+    d = _daten(20.4)
+    n, ha, s, protokoll = _dienst(monkeypatch, tmp_path, d, "on")
+    zustand: dict = {}
+    jetzt = d.index[-1] + pd.Timedelta(seconds=10)
+    meldungen: list[str] = []
+    dienst.runde(None, ha, s, n, zustand, jetzt, meldungen.append, daten_holen=False)
+    assert protokoll[0][1] == "modell" and protokoll[0][3] == {"alt": None, "neu": 7}
+    monkeypatch.setattr(dienst, "aktives_modell", lambda eng, k: (_modell(), C, 9))
+    dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=1), meldungen.append,
+                 daten_holen=False)
+    wechsel = [p for p in protokoll if p[1] == "modell"]
+    assert len(wechsel) == 2 and wechsel[1][2] is True and wechsel[1][3] == {"alt": 7, "neu": 9}
+    assert any("#7 → #9" in m for m in meldungen)
+    dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=2), meldungen.append,
+                 daten_holen=False)
+    assert len([p for p in protokoll if p[1] == "modell"]) == 2  # kein Eintrag ohne Wechsel
+
+
+@pytest.mark.db
+def test_regler_mit_gehaltener_sperre_in_der_datenbank(monkeypatch, tmp_path, test_engine) -> None:
+    """Hält ein anderer Lauf die Sperre „datenlauf“, wartet die Runde kurz, plant dann mit den
+    vorhandenen Daten und drückt das Lebenszeichen; ein Nachtraining (eigene Sperre) hält den
+    Abruf gar nicht auf."""
+    from heizung_mpc import db
+
+    d = _daten(19.0)
+    n, ha, s, _protokoll = _dienst(monkeypatch, tmp_path, d, "on")
+    geholt: list[str] = []
+
+    def abruf(ha_, eng, warten=False, **kwargs):
+        with db.lauf(eng, "export", warten=warten):
+            geholt.append("export")
+
+    def aufbereitung(eng, warten=False, **kwargs):
+        with db.lauf(eng, "aufbereiten", warten=warten):
+            geholt.append("aufbereiten")
+
+    monkeypatch.setattr(dienst, "exportiere_db", abruf)
+    monkeypatch.setattr(dienst, "bereite_auf", aufbereitung)
+    monkeypatch.setattr(dienst, "SPERRE_WARTEN_S", 1.0)
+    jetzt = d.index[-1] + pd.Timedelta(seconds=10)
+    with db.lauf(test_engine, "nachtraining"):  # eigene Sperre: Der Abruf läuft
+        erg = dienst.runde(test_engine, ha, s, n, {}, jetzt, lambda t: None)
+        assert geholt == ["export", "aufbereiten"] and erg["WZ"].art == "puls"
+    geholt.clear()
+    s.aufrufe.clear()
+    with db.lauf(test_engine, "import"):  # hält „datenlauf“
+        erg = dienst.runde(test_engine, ha, s, n, {}, jetzt, lambda t: None)
+    assert geholt == [] and erg["WZ"].art == "puls" and s.aufrufe[-1] == ("lebenszeichen",)
+    stand = json.loads((tmp_path / "letzter_takt.json").read_text(encoding="utf-8"))
+    assert stand["daten_frisch"] is False

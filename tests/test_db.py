@@ -109,3 +109,53 @@ def test_stoerfaktor_mehrere_varianten(test_engine) -> None:
     assert sf.lade(test_engine, variante="C2")["geglaettet"].tolist() == [3.0, 3.0, 3.0]
     assert sf.meta(test_engine)["detektor"] is True
     assert sf.meta(test_engine, "C2")["aufbauend_auf"] == "B2"
+
+
+def test_nachtraining_und_bewertung_haben_eine_eigene_sperre(test_engine) -> None:
+    assert db.sperre_fuer("nachtraining") == db.sperre_fuer("bewerten") == "auswertung"
+    assert db.sperre_fuer("export") == db.sperre_fuer("aufbereiten") == "datenlauf"
+    with db.lauf(test_engine, "nachtraining"):
+        # Abruf und Aufbereitung laufen trotzdem – und schließen das Nachtraining nicht ab
+        with db.lauf(test_engine, "export"):
+            pass
+        with db.lauf(test_engine, "aufbereiten"):
+            pass
+        with test_engine.connect() as c:
+            status = c.execute(text("SELECT status FROM laeufe WHERE art = 'nachtraining'"
+                                    )).scalar()
+        assert status == "läuft"
+        # zwei Auswertungen zugleich gibt es nicht
+        with pytest.raises(db.LaeuftSchon, match="nachtraining"), db.lauf(test_engine,
+                                                                         "bewerten"):
+            pass
+    with db.lauf(test_engine, "export"), db.lauf(test_engine, "bewerten"):
+        pass  # umgekehrt genauso: Die Bewertung wartet nicht auf den Abruf
+    with test_engine.connect() as c:
+        zeilen = {tuple(z) for z in c.execute(text("SELECT art, status FROM laeufe")).all()}
+    assert ("nachtraining", "ok") in zeilen and ("bewerten", "ok") in zeilen
+    assert ("bewerten", "fehler") not in zeilen  # der abgewiesene Start hat nie begonnen
+
+
+def test_lauf_wartet_begrenzt_auf_die_sperre(test_engine) -> None:
+    import threading
+    import time
+
+    haelt = threading.Event()
+
+    def halte() -> None:
+        with db.lauf(test_engine, "import"):
+            haelt.set()
+            time.sleep(1.5)
+
+    faden = threading.Thread(target=halte)
+    faden.start()
+    assert haelt.wait(10)
+    with pytest.raises(db.LaeuftSchon), db.lauf(test_engine, "export", warten=0.2):
+        pass
+    with db.lauf(test_engine, "export", warten=10.0):  # wartet, bis der andere fertig ist
+        pass
+    faden.join()
+    with test_engine.connect() as c:
+        zeilen = [tuple(z) for z in c.execute(text(
+            "SELECT art, status FROM laeufe ORDER BY id")).all()]
+    assert zeilen == [("import", "ok"), ("export", "ok")]
