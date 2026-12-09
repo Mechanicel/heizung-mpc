@@ -9,7 +9,7 @@ Minutenraster des Modells anteilig (wirksame Öffnung × Sekunden/60). Ausgefüh
 Puls, der jetzt beginnt; sonst wird gewartet und in der nächsten Minute neu gerechnet.
 
 Kosten eines Plans = mittlere Kosten je Minute über seinen Zyklus: von jetzt, bis die
-Vorhersage nach der Spitze wieder auf das Ziel (Soll − 0,1 K) gefallen ist – dann wäre der
+Vorhersage nach der Spitze wieder auf das Ziel (das Soll) gefallen ist – dann wäre der
 nächste Puls an der Reihe. Je Minute zählt die quadrierte Abweichung vom Ziel (über dem Ziel
 doppelt), dazu einmal je Puls die Strafe für die beiden Ventilbewegungen. So lassen sich kurze
 Zyklen mit kleinen Pulsen und lange mit großen fair vergleichen. Harte Grenze: Die obere
@@ -48,7 +48,9 @@ from ..modell.schaetzung import Modell
 
 @dataclass(frozen=True)
 class Vorgaben:
-    ziel_unter_soll: float = 0.1  # K: Zielwert bewusst unter Soll
+    # Ziel = Soll (Entscheidung des Nutzers, 09.12.): Soll − 0,1 K läge genau auf einer
+    # Stufengrenze des Fühlers, der dann ständig zwischen zwei Stufen wechselte
+    ziel_unter_soll: float = 0.0
     grenze_ueber_soll: float = 0.1  # K: die obere Grenze der Vorhersage darf so weit über Soll
     # obere 80-%-Grenze = 80. Perzentil der Vorhersage (Entscheidung des Nutzers, 09.12.),
     # bezogen auf das kalibrierte 95-%-Intervall des Modells: 0,8416 / 1,96

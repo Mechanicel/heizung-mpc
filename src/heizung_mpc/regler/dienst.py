@@ -18,6 +18,7 @@ vom Puls-Skript in Home Assistant.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import time
 from dataclasses import dataclass, field
@@ -32,7 +33,7 @@ from ..daten.aufbereitung import bereite_auf
 from ..daten.export import exportiere_db
 from ..daten.ha import fehlertext
 from ..entitaeten import RAEUME
-from ..konfig import TZ
+from ..konfig import TZ, daten_ordner
 from ..modell.raumdaten import lade_raumdaten, zwischenspeicher
 from . import abbruch
 from .namen import Namen
@@ -95,6 +96,26 @@ def lade_pulse(eng, seit: pd.Timestamp) -> dict[str, list[tuple[pd.Timestamp, in
         erg.setdefault(z.raum, []).append((pd.Timestamp(z.ts).tz_convert(TZ),
                                            int(z.daten.get("dauer_s", 0))))
     return erg
+
+
+TESTDATEI = "regler_test.json"
+
+
+def testwert(k: str) -> dict | None:
+    """Abbruch-Test mit Testwert: Liegt im Datenordner die Datei `regler_test.json` mit
+    {"raum": "<Kürzel>", "fuehler_alter_min": <Minuten>}, gilt für diesen Raum einmal dieser
+    Wert als Alter des letzten Lebenszeichens des Fühlers. Die Datei wird dabei gelöscht."""
+    datei = daten_ordner() / TESTDATEI
+    try:
+        if not datei.exists():
+            return None
+        test = json.loads(datei.read_text(encoding="utf-8"))
+        if test.get("raum") != k or "fuehler_alter_min" not in test:
+            return None
+        datei.unlink()
+        return test
+    except (OSError, ValueError):
+        return None
 
 
 def _zahl(zustaende: dict, entitaet: str, attribut: str | None = None) -> float:
@@ -227,7 +248,13 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
             z.kontrolle = None
     # Abbruch-Kriterien nur für gesteuerte Räume
     if steuert and schreiber is not None and alter <= MAX_ALTER_MIN:
-        grund = abbruch.pruefe(lage(d, m, soll, z.pulse, z.steuert_seit))
+        lg = lage(d, m, soll, z.pulse, z.steuert_seit)
+        test = testwert(k)
+        if test is not None:  # Abbruch-Test: ein vorgegebener Wert statt des gemessenen
+            lg = dataclasses.replace(lg, fuehler_alter_min=float(test["fuehler_alter_min"]))
+        grund = abbruch.pruefe(lg)
+        if grund and test is not None:
+            grund += " (Abbruch-Test mit Testwert)"
         if grund:
             text_ = f"{jetzt:%d.%m. %H:%M} Dienst: {grund}"
             schreiber.zurueck(k, text_)

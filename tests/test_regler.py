@@ -436,3 +436,17 @@ def test_protokoll_kennt_keine_nicht_zahlen() -> None:
     assert fest == {"kosten": None, "oben": None, "n": 3, "ok": True,
                     "liste": [1.5, None, {"x": 2.0}], "text": "ä"}
     assert "NaN" not in json.dumps(fest, allow_nan=False)
+
+
+def test_abbruch_test_mit_testwert(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(dienst, "daten_ordner", lambda: tmp_path)
+    assert dienst.testwert("KU") is None
+    (tmp_path / dienst.TESTDATEI).write_text('{"raum": "WZ", "fuehler_alter_min": 90}',
+                                             encoding="utf-8")
+    assert dienst.testwert("KU") is None and (tmp_path / dienst.TESTDATEI).exists()
+    d = _daten(20.0)
+    n, ha, s, _protokoll = _dienst(monkeypatch, tmp_path, d, "on")
+    jetzt = d.index[-1] + pd.Timedelta(seconds=10)
+    dienst.runde(None, ha, s, n, {}, jetzt, lambda t: None, daten_holen=False)
+    assert s.aufrufe[1][:2] == ("zurueck", "WZ") and "Testwert" in s.aufrufe[1][2]
+    assert not (tmp_path / dienst.TESTDATEI).exists()  # gilt genau einmal
