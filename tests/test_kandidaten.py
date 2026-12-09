@@ -120,6 +120,12 @@ def test_auswahl_je_raum_nach_der_hauptkennzahl(monkeypatch) -> None:
         "E1+E3r": _wf(dict.fromkeys(raeume, 0.05), 0.20),
     }
     monkeypatch.setattr(kd.wf, "lade", lambda name: tabellen[name])
+    # nur Kombinationen mit denselben Testtagen wie „Basis“ zählen als gerechnet
+    monkeypatch.setattr(kd.hp, "_lade", lambda art, name: {})
+    monkeypatch.setattr(kd.hp, "_wf_vorhanden", lambda name: name in tabellen)
+    tabellen["E1+H1"] = tabellen["E1"][tabellen["E1"]["testtag"] == "2030-01-07"]
+    assert kd.gerechnet() == ["E1", "E1+E3", "E1+E3r"]
+    del tabellen["E1+H1"]
     monkeypatch.setattr(kd, "gerechnet", lambda namen=None: [n for n in tabellen if n != "Basis"])
     wahl = kd.auswahl()
     # WZ und AZ: „Lüften erkannt“ zählt dort und hat die kleinste Hauptkennzahl

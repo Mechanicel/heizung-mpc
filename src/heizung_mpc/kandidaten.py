@@ -138,9 +138,14 @@ def ordner() -> Path:
 
 
 def gerechnet(namen: tuple[str, ...] | list[str] | None = None) -> list[str]:
-    """Kombinationen mit MAP-Schätzung und Walk-Forward."""
-    return [n for n in (namen or ALLE)
-            if hp._lade("map", n) is not None and hp._wf_vorhanden(n)]
+    """Kombinationen mit MAP-Schätzung und einem Walk-Forward über dieselben Testtage wie
+    „Basis“ (die laufende Bewertung rechnet nur die Kandidaten neu; ältere Ergebnisse mit
+    weniger Testtagen zählen dann nicht mehr mit)."""
+    da = [n for n in (namen or ALLE) if hp._lade("map", n) is not None and hp._wf_vorhanden(n)]
+    if not da or not hp._wf_vorhanden(V_BASIS):
+        return da
+    tage = set(wf.lade(V_BASIS)["testtag"].unique())
+    return [n for n in da if set(wf.lade(n)["testtag"].unique()) == tage]
 
 
 # ---------------------------------------------------------------- Kennzahlen und Auswahl
@@ -285,7 +290,9 @@ def _w_profil(k: str, name: str, nur: tuple[str, ...] | None) -> dict:
 
 # ---------------------------------------------------------------- Obergrenze der Stufe-1-Quote
 
-RAUSCH_FAKTOREN = (1.0, 0.5)  # geschätztes Prozessrauschen und halbe Standardabweichung
+# geschätztes Prozessrauschen und halbe Standardabweichung (PLAN.md); dazu als Einordnung ein
+# Viertel
+RAUSCH_FAKTOREN = (1.0, 0.5, 0.25)
 
 
 def _w_obergrenze(k: str, name: str, start_iso: list[str], wiederholungen: int) -> dict:

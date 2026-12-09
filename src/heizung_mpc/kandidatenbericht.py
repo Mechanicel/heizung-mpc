@@ -300,13 +300,16 @@ def schreibe() -> Path:
                "5 Prozentpunkte um den Startwert). „häufig“: 30 min nach jedem beendeten "
                "Heizpuls; „nächtlich“: 04:30. „sicher“: Standardabweichung höchstens 2 und "
                "Abstand zum Endwert höchstens 3 Prozentpunkte, und es bleibt so. Endwert: "
-               "Schätzung mit allen Daten des Abschnitts (höchstens 72 h)."), ""]
+               "Schätzung mit allen Daten des Abschnitts (höchstens 72 h). „nahe am Endwert“: "
+               "nur der Abstand (höchstens 3 Prozentpunkte, dauerhaft), ohne die Bedingung an "
+               "die Standardabweichung; „von Anfang an“ heißt, schon der Raumwert lag so nah."),
+              ""]
         zl = []
         for e in tb["kalibrierungen"]:
             wann = e["kalibrierung"][:16].replace("T", " ")
             if "entfaellt" in e:
                 zl.append([e["k"], str(e["abschnitt"]), wann, "–", "–", "–", "–", "–", "–",
-                           e["entfaellt"]])
+                           "–", "–", e["entfaellt"]])
                 continue
 
             def sicher(schluessel: str, e=e) -> str:
@@ -319,16 +322,32 @@ def schreibe() -> Path:
                 return (f"nach {_z(z['stunden'], 1)} h ({z['pulse']} Pulse, "
                         f"{_z(z['offen_h'], 1)} h offen)")
 
+            def nahe(schluessel: str, e=e) -> str:
+                s = e["einschwingen"].get(schluessel)
+                if s is None or not s["verlauf"]:
+                    return "–"
+                ok = [abs(z["mittel"] - e["endwert"]) <= tn.SICHER_ABSTAND + 1e-9
+                      for z in s["verlauf"]]
+                if not ok[-1]:
+                    return f"nicht in {_z(e['stunden'], 0)} h"
+                ab = max((i + 1 for i, o in enumerate(ok) if not o), default=0)
+                if ab == 0 and abs(e["raumwert"] - e["endwert"]) <= tn.SICHER_ABSTAND + 1e-9:
+                    return "von Anfang an"
+                z = s["verlauf"][ab]
+                return f"nach {_z(z['stunden'], 1)} h ({z['pulse']} Pulse)"
+
             zl.append([e["k"], str(e["abschnitt"]), wann, _z(100 * e["raumwert"], 0, " %"),
                        (_z(100 * e["start_kal"], 0, " %") if e.get("start_kal") is not None
                         else "–"),
                        f"{_z(100 * e['endwert'], 0)} ± {_z(100 * e['endwert_sd'], 0)} %",
+                       nahe("häufig | Raumwert"), nahe("nächtlich | Raumwert"),
                        sicher("häufig | Raumwert"), sicher("häufig | Kalibrierwerte"),
                        sicher("nächtlich | Raumwert"),
                        (f"{e['pulse']} Pulse, {_z(e['offen_h'], 1)} h offen in "
                        f"{_z(e['stunden'], 0)} h")])
         t += _tab(["Raum", "Abschnitt", "Kalibrierung", "Raumwert", "Start aus Kalibrierwerten",
-                   "Endwert", "sicher: häufig", "sicher: häufig, Start aus Kalibrierwerten",
+                   "Endwert", "nahe am Endwert: häufig", "nahe am Endwert: nächtlich",
+                   "sicher: häufig", "sicher: häufig, Start aus Kalibrierwerten",
                    "sicher: nächtlich", "Daten danach"], zl)
         t += ["### Vorhersagegüte in den ersten 48 h nach der Kalibrierung", "",
               ("Hauptkennzahl (60 min, mit Änderung, ohne gestörte Starts) über die Starts "
@@ -349,17 +368,26 @@ def schreibe() -> Path:
                "(0,2-K-Raster, Meldung nur bei Änderung), auf denselben Startpunkten wie die "
                "Stufe-1-Kennzahl; 30 Wiederholungen, Mittel und 90-%-Spanne. „geschätztes "
                "Rauschen“: das Prozessrauschen des Modells (es enthält auch Modellfehler); "
-               "„halbes Rauschen“: halbe Standardabweichung. Die Ventilbefehle sind die "
-               "echten und reagieren nicht auf den erzeugten Verlauf."), ""]
+               "„halbes Rauschen“: halbe Standardabweichung; zur Einordnung auch ein Viertel. "
+               "Die Ventilbefehle sind die echten und reagieren nicht auf den erzeugten "
+               "Verlauf. Liegt der gemessene Wert über der Obergrenze mit geschätztem "
+               "Rauschen, ist das geschätzte Rauschen größer als die Unruhe, die in 60 min "
+               "wirklich auftritt: Es enthält Modellfehler, die sich nicht wie Rauschen "
+               "verhalten, und die echten Ventilbefehle verraten etwas über die echte "
+               "Störung (das Thermostat hat auf sie reagiert), über die erzeugte nicht."), ""]
         quote = lambda e: (f"{_z(100 * e['quote'], 0)} % [{_z(100 * e['quote_von'], 0)}; "
                            f"{_z(100 * e['quote_bis'], 0)}]")
+        viertel = all("0.25" in e for e in og.values())
         t += _tab(["Raum", "Kombination", "Starts", "Stufe 1 gemessen", "Abweichung gemessen",
                    "Obergrenze, geschätztes Rauschen", "Abweichung dabei",
-                   "Obergrenze, halbes Rauschen", "Abweichung dabei"],
+                   "Obergrenze, halbes Rauschen", "Abweichung dabei",
+                   *(("Obergrenze, ein Viertel", "Abweichung dabei") if viertel else ())],
                   [[k, e["name"], str(e["1.0"]["n"]), _z(100 * e["ist"]["stufe1"], 0, " %"),
                     _z(e["ist"]["haupt"], 3, " K"), quote(e["1.0"]),
                     _z(e["1.0"]["abweichung"], 3, " K"), quote(e["0.5"]),
-                    _z(e["0.5"]["abweichung"], 3, " K")] for k, e in og.items()])
+                    _z(e["0.5"]["abweichung"], 3, " K"),
+                    *((quote(e["0.25"]), _z(e["0.25"]["abweichung"], 3, " K"))
+                      if viertel else ())] for k, e in og.items()])
     aktiv = _lade_json("aktiv_labor.json")
     if aktiv:
         t += ["## Aktiv im Labor", "",
