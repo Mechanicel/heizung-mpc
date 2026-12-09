@@ -427,3 +427,12 @@ def test_planer_nutzt_alle_meldungen_auch_aus_ausgenommenen_zeiten() -> None:
     e = planer.plane(blind, _modell(), C, 20.0)
     # er sieht den warmen Raum und heizt nicht
     assert e.art == "warten" and e.grund == "Fühler meldet über Soll" and e.temperatur > 19.9
+
+
+def test_protokoll_kennt_keine_nicht_zahlen() -> None:
+    daten = {"kosten": float("nan"), "oben": float("inf"), "n": np.int64(3), "ok": np.bool_(True),
+             "liste": [1.5, float("nan"), {"x": np.float64(2.0)}], "text": "ä"}
+    fest = dienst.json_fest(daten)
+    assert fest == {"kosten": None, "oben": None, "n": 3, "ok": True,
+                    "liste": [1.5, None, {"x": 2.0}], "text": "ä"}
+    assert "NaN" not in json.dumps(fest, allow_nan=False)

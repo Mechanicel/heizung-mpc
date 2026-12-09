@@ -60,11 +60,28 @@ class RaumZustand:
     steuert_seit: pd.Timestamp | None = None  # seit wann der Schalter (für den Dienst) an ist
 
 
+def json_fest(wert):
+    """Für die Ablage als JSON: Nicht-Zahlen (NaN, ±∞) werden zu null, numpy-Zahlen zu
+    gewöhnlichen."""
+    if isinstance(wert, dict):
+        return {str(k): json_fest(v) for k, v in wert.items()}
+    if isinstance(wert, (list, tuple)):
+        return [json_fest(v) for v in wert]
+    if isinstance(wert, (bool, np.bool_)):
+        return bool(wert)
+    if isinstance(wert, (float, np.floating)):
+        return float(wert) if np.isfinite(wert) else None
+    if isinstance(wert, np.integer):
+        return int(wert)
+    return wert
+
+
 def protokolliere(eng, raum: str, art: str, steuert: bool, daten: dict) -> None:
     with eng.begin() as c:
         c.execute(text("INSERT INTO regler_protokoll (raum, art, steuert, daten) "
                        "VALUES (:r, :a, :s, CAST(:d AS jsonb))"),
-                  {"r": raum, "a": art, "s": steuert, "d": json.dumps(daten, default=str)})
+                  {"r": raum, "a": art, "s": bool(steuert),
+                   "d": json.dumps(json_fest(daten), default=str, allow_nan=False)})
 
 
 def lade_pulse(eng, seit: pd.Timestamp) -> dict[str, list[tuple[pd.Timestamp, int]]]:
