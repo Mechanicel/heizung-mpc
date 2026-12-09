@@ -151,9 +151,11 @@ def test_einfachste_kombination_der_spitzengruppe_gewinnt(monkeypatch) -> None:
         "Basis": _wf(dict.fromkeys(raeume, 0.20), 0.20),
         # beste Hauptkennzahl, aber viele Größen
         "E1+E3+H1+H0b": _wf(dict.fromkeys(raeume, 0.100), 0.20),
-        # kaum schlechter und von Tag zu Tag wechselnd: Intervall der Differenz schließt 0 ein
-        "E1+E3": _wf(dict.fromkeys(raeume, 0.102), 0.20, wechsel=0.03),
-        "E1+E3+H1": _wf(dict.fromkeys(raeume, 0.101), 0.20, wechsel=0.03),
+        # kaum schlechter: obere Grenze der Differenz zur besten unter +0,02 K
+        "E1+E3": _wf(dict.fromkeys(raeume, 0.102), 0.20, wechsel=0.005),
+        "E1+E3+H1": _wf(dict.fromkeys(raeume, 0.101), 0.20, wechsel=0.005),
+        # im Mittel gleich, aber so stark wechselnd, dass die obere Grenze über +0,02 K liegt
+        "E1+H1": _wf(dict.fromkeys(raeume, 0.100), 0.20, wechsel=0.12),
         # klar schlechter: nicht in der Spitzengruppe, obwohl am einfachsten
         "E1": _wf(dict.fromkeys(raeume, 0.15), 0.20),
         "B2": _wf(dict.fromkeys(raeume, 0.19), 0.20),
@@ -166,10 +168,11 @@ def test_einfachste_kombination_der_spitzengruppe_gewinnt(monkeypatch) -> None:
     assert w["beste"] == "E1+E3+H1+H0b" and w["gewaehlt"] == "E1+E3"
     assert [s["name"] for s in w["spitze"]] == ["E1+E3+H1+H0b", "E1+E3+H1", "E1+E3"]
     assert [s["groessen"] for s in w["spitze"]] == [14, 13, 12]
-    assert w["spitze"][2]["von"] < 0 < w["spitze"][2]["bis"]
+    assert 0 < w["spitze"][2]["bis"] <= kd.SPITZE_OBERGRENZE
+    assert w["gegen_beste"]["E1+H1"][2] > kd.SPITZE_OBERGRENZE  # zu unsicher: nicht dabei
     assert "E1" in w["rang"] and w["gegen_beste"]["E1"][1] > 0  # ganzes Intervall über 0
-    # der erste Testtag hat mehr Starts als der zweite: Mittel 0,102 + 0,03 · (0,6 − 0,4)
-    assert abs(w["haupt"] - 0.108) < 1e-9 and abs(w["haupt_beste"] - 0.100) < 1e-9
+    # der erste Testtag hat mehr Starts als der zweite: Mittel 0,102 + 0,005 · (0,6 − 0,4)
+    assert abs(w["haupt"] - 0.103) < 1e-9 and abs(w["haupt_beste"] - 0.100) < 1e-9
     # Gleichstand bei der Zahl der Größen: die kleinere Hauptkennzahl
     monkeypatch.setattr(kd, "groessen", lambda name, raum: 12)
     assert kd.auswahl()["SZ"]["gewaehlt"] == "E1+E3+H1+H0b"

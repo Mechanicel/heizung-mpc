@@ -106,8 +106,8 @@ def schreibe() -> Path:
     # ------------------------------------------------------------ Auswahl
     t += ["## Auswahl je Raum (Regeln 1 und 5)", "",
           ("„beste“: kleinste Hauptkennzahl unter denen, die gegen „Basis“ nicht schlechter "
-           "sind. Spitzengruppe: alle davon, deren gepaarte Differenz zur besten ein "
-           "90-%-Intervall hat, das die 0 einschließt (in Klammern die Zahl der geschätzten "
+           "sind. Spitzengruppe: alle davon, deren gepaarte Differenz zur besten eine obere "
+           "90-%-Grenze von höchstens +0,02 K hat (in Klammern die Zahl der geschätzten "
            "Größen). **Gewählt** ist die Kombination der Spitzengruppe mit den wenigsten "
            "Größen, bei Gleichstand die mit der kleineren Hauptkennzahl."), ""]
     kopf = ["Raum", "gewählt", "Größen", "Hauptkennzahl", "beste", "Hauptkennzahl der besten",

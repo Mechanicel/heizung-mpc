@@ -58,6 +58,8 @@ V_BASIS, V_B2 = hp.V_BASIS, hp.V_B2
 MIT_KONTAKT = raeume_mit_kontakt()
 OHNE_KONTAKT = tuple(k for k in RAEUME if k not in MIT_KONTAKT)
 H = 60  # Horizont der Hauptkennzahl in Minuten
+# Regel 5 (berichtigt am 09.12.): obere 90-%-Grenze der Differenz zur besten in K
+SPITZE_OBERGRENZE = 0.02
 
 _E3 = {"zusatz": ("k_fenster",), "start": {"k_fenster": 0.005}, "neue": ("k_fenster",)}
 _TEILE: dict[str, dict] = {
@@ -231,7 +233,7 @@ def auswahl(namen: list[str] | None = None) -> dict[str, dict]:
     """Auswahl je Raum (PLAN.md, Regeln 1 und 5). Die beste Kombination ist die, die gegen
     „Basis“ im Raum „nicht schlechter“ ist und die kleinste Hauptkennzahl hat. Zur
     Spitzengruppe gehören alle, die die Regel erfüllen und deren gepaarte Differenz zur
-    besten ein 90-%-Intervall hat, das die 0 einschließt. Gewählt wird daraus die mit den
+    besten eine obere 90-%-Grenze von höchstens +0,02 K hat. Gewählt wird daraus die mit den
     wenigsten geschätzten Größen (bei Gleichstand die mit der kleineren Hauptkennzahl);
     liegt die beste nicht unter „Basis“, bleibt es bei „Basis“. Kombinationen mit „Lüften
     erkannt“ zählen nur in Räumen ohne eigenen Kontakt, E3b/E3c nur in denen mit."""
@@ -267,7 +269,7 @@ def auswahl(namen: list[str] | None = None) -> dict[str, dict]:
                     continue
                 von, bis = float(g["90 % von"].iloc[0]), float(g["90 % bis"].iloc[0])
                 z |= {"diff": float(g["Differenz"].iloc[0]), "von": von, "bis": bis}
-                if von <= 0.0 <= bis:
+                if bis <= SPITZE_OBERGRENZE + 1e-12:
                     spitze.append({"name": z["name"], "haupt": z["haupt"],
                                    "groessen": groessen(z["name"], raum),
                                    "diff": z["diff"], "von": von, "bis": bis})

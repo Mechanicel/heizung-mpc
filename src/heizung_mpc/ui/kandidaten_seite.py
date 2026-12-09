@@ -92,7 +92,7 @@ def einrichten(kopf: Callable[[str], None]) -> None:
                 "Hauptkennzahl: mittlere Abweichung der Vorhersage nach 60 min, Starts mit "
                 "Änderung, ohne gestörte Starts (Kochen, Fenster, Lüften bis zum Ziel). "
                 "Spitzengruppe: alle Kombinationen, die gegen „Basis“ nicht schlechter sind "
-                "und deren Differenz zur besten ein 90-%-Intervall hat, das die 0 einschließt. "
+                "und deren Differenz zur besten eine obere 90-%-Grenze von höchstens +0,02 K hat. "
                 "Gewählt ist daraus die Kombination mit den wenigsten geschätzten Größen (bei "
                 "Gleichstand die mit der kleineren Hauptkennzahl). Negative Differenz = besser."
             ).classes("text-slate-600 text-sm")
