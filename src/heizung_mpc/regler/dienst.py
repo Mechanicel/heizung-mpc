@@ -89,6 +89,22 @@ def _zahl(zustaende: dict, entitaet: str, attribut: str | None = None) -> float:
         return float("nan")
 
 
+def _motor(zustaende: dict, raum: str) -> dict:
+    """Rückmeldung des Geräts zum Ventilmotor: Spannung beim letzten Lauf und wann sie zuletzt
+    gemeldet wurde. Die Ventilöffnung in Home Assistant zeigt nur den Befehl; dieser Sensor
+    ändert sich, wenn der Motor wirklich gelaufen ist."""
+    s = zustaende.get(f"sensor.thermostat_{raum}_valve_motor_running_voltage") or {}
+    return {"motor_mv": _zahl(zustaende, f"sensor.thermostat_{raum}_valve_motor_running_voltage"),
+            "motor_gemeldet": s.get("last_reported") or s.get("last_updated")}
+
+
+def motor_bewegt(gemeldet: str | None, seit: pd.Timestamp) -> bool | None:
+    """Hat das Gerät seit `seit` einen Motorlauf gemeldet? None, wenn es die Angabe nicht gibt."""
+    if not gemeldet:
+        return None
+    return bool(pd.Timestamp(gemeldet).tz_convert(TZ) >= seit - pd.Timedelta(seconds=5))
+
+
 def soll_wert(zustaende: dict, kuerzel: str, namen: Namen | None) -> float:
     """Soll des Raums: der Hilfswert des Blueprints; fehlt er, das Soll am Thermostat (nur im
     Modus heat – bei offenem Fenster zeigt es den Frostschutz)."""
@@ -174,13 +190,19 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
     ist = {"ventil": _zahl(zustaende, f"number.thermostat_{r}_valve_opening_degree"),
            "hvac_action": ((zustaende.get(f"climate.thermostat_{r}") or {})
                            .get("attributes") or {}).get("hvac_action"),
-           "fuehler": _zahl(zustaende, f"sensor.temperatursensor_{r}_temperature")}
+           "fuehler": _zahl(zustaende, f"sensor.temperatursensor_{r}_temperature"),
+           **_motor(zustaende, r)}
     # ausgelösten Puls prüfen: Hat das Ventil geöffnet, heizt das Thermostat, ist wieder zu?
     if z.kontrolle is not None:
         ende = z.kontrolle["start"] + pd.Timedelta(seconds=z.kontrolle["dauer_s"])
         phase = "läuft" if jetzt < ende else "danach"
-        protokolliere(eng, k, "kontrolle", steuert, {"phase": phase, **ist,
-                                                     "puls_laeuft": puls_laeuft})
+        # echte Rückmeldung: Hat der Motor nach dem Öffnen bzw. nach dem Schließen gemeldet?
+        bewegt = motor_bewegt(ist["motor_gemeldet"],
+                              z.kontrolle["start"] if phase == "läuft" else ende)
+        protokolliere(eng, k, "kontrolle", steuert, {
+            "phase": phase, **ist, "puls_laeuft": puls_laeuft, "motor_bewegt": bewegt})
+        if phase == "danach" and bewegt is False and jetzt >= ende + pd.Timedelta(minutes=1):
+            ausgabe(f"{k}: Achtung – nach dem Schließen-Befehl keine Meldung des Ventilmotors")
         if jetzt >= ende + pd.Timedelta(minutes=2):
             z.kontrolle = None
     # Abbruch-Kriterien nur für gesteuerte Räume

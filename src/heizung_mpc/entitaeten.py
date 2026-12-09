@@ -108,6 +108,9 @@ def raum_entitaeten(kuerzel: str) -> list[str]:
         f"sensor.thermostat_{r}_closing_steps",
         f"sensor.thermostat_{r}_idle_steps",
         f"sensor.thermostat_{r}_valve_closing_limit_voltage",
+        # vom Gerät gemeldet, wenn der Ventilmotor gelaufen ist (die Öffnung selbst zeigt nur
+        # den Befehl): die einzige echte Rückmeldung zur Ventilbewegung
+        f"sensor.thermostat_{r}_valve_motor_running_voltage",
         f"sensor.temperatursensor_{r}_temperature",
         f"sensor.temperatursensor_{r}_humidity",
         f"sensor.temperatursensor_{r}_last_seen",

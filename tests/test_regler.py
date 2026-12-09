@@ -125,7 +125,7 @@ def test_puls_profil_zaehlt_die_angebrochene_minute_anteilig() -> None:
     wirksam = lambda u: max(u - 0.1, 0.0) / 0.9
     assert wirksam(p[1]) == pytest.approx(wirksam(0.4) * 5 / 60)
     assert planer.puls_profil(0.4, 30, 0.0).tolist() == [0.2]
-    assert len(planer.dauern(planer.Vorgaben())) == 355
+    assert len(planer.dauern(planer.Vorgaben())) == 349  # 60 s bis 30 min in 5-s-Schritten
 
 
 def test_untergrenze_haelt_abstand_zum_totbereich() -> None:
@@ -145,7 +145,7 @@ def test_planer_waehlt_einen_puls_mit_den_kleinsten_kosten() -> None:
     d, m = _daten(19.0), _modell()
     e = planer.plane(d, m, C, soll=20.0)
     assert e.art == "puls" and e.start_min == 0
-    assert 25 <= e.oeffnung <= 100 and 30 <= e.dauer_s <= 1800 and e.dauer_s % 5 == 0
+    assert 25 <= e.oeffnung <= 100 and 60 <= e.dauer_s <= 1800 and e.dauer_s % 5 == 0
     assert e.oben <= 20.1 + 1e-9 and e.spitze > e.ohne_puls + 0.05
     assert e.kosten < e.kosten_nichts and e.spitze_min >= 1 and len(e.verlauf) >= 60
     assert e.kandidaten[0]["oeffnung"] == e.oeffnung and e.kandidaten[0]["dauer_s"] == e.dauer_s
@@ -180,13 +180,22 @@ def test_zyklus_kosten_vergleicht_je_minute_und_haelt_die_obere_grenze() -> None
     k_o = planer.zyklus_kosten(drueber, drueber, np.array([1]), ziel, 99.0, v)[0][0]
     k_u = planer.zyklus_kosten(drunter, drunter, np.array([1]), ziel, 99.0, v)[0][0]
     assert k_o > k_u
+    # ein Puls ohne Wirkung ist nie besser als „nichts tun“ im selben Zeitraum
+    fallend = 19.8 - 0.002 * minute
+    wirkungslos = planer.zyklus_kosten(fallend[None, :], fallend[None, :] + 0.1, np.array([1]),
+                                       ziel, grenze, v, fallend)[0][0]
+    assert np.isinf(wirkungslos)
+    hilft = planer.zyklus_kosten(klein[None, :], klein[None, :] + 0.1, np.array([1]), ziel,
+                                 grenze, v, nichts)[0][0]
+    assert np.isfinite(hilft)
 
 
 def test_planer_wartet_mit_begruendung() -> None:
     m = _modell()
     warm = planer.plane(_daten(20.4), m, C, 20.0)
-    assert warm.art == "warten" and warm.grund in ("nichts tun ist am besten",
-                                                   "kein Puls bleibt unter der oberen Grenze")
+    assert warm.art == "warten" and warm.grund == "Fühler meldet über Soll"
+    knapp = planer.plane(_daten(20.0), m, C, 20.0, planer.Vorgaben(strafe_puls=50.0))
+    assert knapp.art == "warten" and knapp.grund.startswith("kein Puls ist besser")
     assert planer.plane(_daten(19.0, fenster_ab=880), m, C, 20.0).grund.startswith("Fenster")
     assert planer.plane(_daten(19.0), m, C, float("nan")).grund.startswith("kein Soll")
     # nachts (Pause der Hausheizung laut Modell) wird nicht geheizt …
@@ -389,3 +398,32 @@ def test_seite_regler_beschreibt_den_stand() -> None:
     assert zeilen[2].endswith("Test") and zeilen[3].startswith("Heute: 3 Pulse")
     assert raum_text({"letzter": {"ts": ts, "art": "puls", "steuert": False, "daten": {}}})[
         0].startswith("Es steuert: Blueprint")
+
+
+def test_motor_rueckmeldung_aus_dem_zustand() -> None:
+    start = pd.Timestamp("2030-01-07 08:15:12", tz="Europe/Berlin")
+    zustaende = {"sensor.thermostat_kuche_valve_motor_running_voltage": {
+        "state": "1462", "last_updated": "2030-01-07T07:15:14+00:00"}}
+    m = dienst._motor(zustaende, "kuche")
+    assert m["motor_mv"] == 1462.0 and dienst.motor_bewegt(m["motor_gemeldet"], start) is True
+    spaeter = start + pd.Timedelta(seconds=65)
+    assert dienst.motor_bewegt(m["motor_gemeldet"], spaeter) is False  # seit dem Schließen nichts
+    assert dienst.motor_bewegt(None, start) is None
+    assert dienst._motor({}, "kuche")["motor_gemeldet"] is None
+
+
+def test_planer_nutzt_alle_meldungen_auch_aus_ausgenommenen_zeiten() -> None:
+    import dataclasses
+
+    d = _daten(19.0)
+    # die letzten Stunden sind für das Training ausgenommen (z. B. Kochen), der Fühler steigt
+    f = d.fuehler.copy()
+    f[-120:] = 20.4
+    ok = d.fit_ok.copy()
+    ok[-200:] = False
+    y, sigma, richtung = messungen(pd.Series(f, index=d.index), pd.Series(ok, index=d.index), True)
+    blind = dataclasses.replace(d, fuehler=f, y=y, sigma=sigma, richtung=richtung, fit_ok=ok,
+                                df=d.df.assign(fuehler_korr=f, kochen=~ok))
+    e = planer.plane(blind, _modell(), C, 20.0)
+    # er sieht den warmen Raum und heizt nicht
+    assert e.art == "warten" and e.grund == "Fühler meldet über Soll" and e.temperatur > 19.9

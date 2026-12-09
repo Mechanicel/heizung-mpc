@@ -41,8 +41,11 @@ def soll_verlauf(d: RaumDaten) -> np.ndarray:
 
 def _strecke(d: RaumDaten, m_ohne, u: np.ndarray) -> RaumDaten:
     """Verlauf, den das Modell mit dieser Ventilstellung erzeugt, als Fühlermeldungen."""
-    df = d.df.assign(heizt=pd.array(u > 0, dtype="boolean"), ventil=u * 100.0)
-    return dg.simulierte_daten(dataclasses.replace(d, u=u, df=df), m_ohne, 0)
+    # in der Modellwelt gibt es keine Lecks, Ausfälle oder Kochzeiten: alle Meldungen zählen
+    df = d.df.assign(heizt=pd.array(u > 0, dtype="boolean"), ventil=u * 100.0,
+                     ausschluss=False, lueften_vermutet=False, kochen=False)
+    return dg.simulierte_daten(
+        dataclasses.replace(d, u=u, df=df, fit_ok=np.ones(len(u), dtype=bool)), m_ohne, 0)
 
 
 def probe_raum(d: RaumDaten, m, c: dict, von: pd.Timestamp, bis: pd.Timestamp,

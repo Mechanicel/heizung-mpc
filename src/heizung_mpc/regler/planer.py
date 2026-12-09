@@ -13,8 +13,13 @@ Vorhersage nach der Spitze wieder auf das Ziel (Soll − 0,1 K) gefallen ist –
 nächste Puls an der Reihe. Je Minute zählt die quadrierte Abweichung vom Ziel (über dem Ziel
 doppelt), dazu einmal je Puls die Strafe für die beiden Ventilbewegungen. So lassen sich kurze
 Zyklen mit kleinen Pulsen und lange mit großen fair vergleichen. Harte Grenze: Die obere
-Grenze der Vorhersage (oberes Ende des mittleren 80-%-Bereichs, kalibrierte Intervalle)
-bleibt im Zyklus unter Soll + 0,1 K.
+Grenze der Vorhersage (80. Perzentil, kalibrierte Intervalle) bleibt im Zyklus unter
+Soll + 0,1 K. Ein Puls kommt nur in Frage, wenn er über seinen eigenen Zyklus besser ist als
+„nichts tun“ im selben Zeitraum – ein Puls ohne Wirkung kostet nur die Strafe.
+
+Der Planer nutzt alle Meldungen des Fühlers, auch aus Zeiten, die für das Training
+ausgenommen sind (Kochen, Lüften vermutet, Kalibrier-Fenster): Ein Regler muss auf die
+Temperatur reagieren, die wirklich herrscht.
 
 Rechenweg: Der Filter läuft einmal bis jetzt; alle Pläne einer Runde rechnet der übersetzte
 Kern in einem Aufruf (`raummodell.vorhersagen_mehrere` mit eigener Stellgröße je Plan). Die
@@ -37,7 +42,7 @@ import numpy as np
 import pandas as pd
 
 from ..modell import raummodell as rm
-from ..modell.raumdaten import VAR_STUFE, RaumDaten
+from ..modell.raumdaten import SIGMA_STUFE, VAR_STUFE, RaumDaten, messungen
 from ..modell.schaetzung import Modell
 
 
@@ -45,9 +50,9 @@ from ..modell.schaetzung import Modell
 class Vorgaben:
     ziel_unter_soll: float = 0.1  # K: Zielwert bewusst unter Soll
     grenze_ueber_soll: float = 0.1  # K: die obere Grenze der Vorhersage darf so weit über Soll
-    # oberes Ende des mittleren 80-%-Bereichs (90. Perzentil), bezogen auf das kalibrierte
-    # 95-%-Intervall des Modells: 1,2816 / 1,96
-    anteil_oben: float = 1.2816 / 1.96
+    # obere 80-%-Grenze = 80. Perzentil der Vorhersage (Entscheidung des Nutzers, 09.12.),
+    # bezogen auf das kalibrierte 95-%-Intervall des Modells: 0,8416 / 1,96
+    anteil_oben: float = 0.8416 / 1.96
     # Gewichte der Kosten. Abweichung über dem Ziel zählt doppelt („lieber etwas drunter“).
     gewicht_ueber: float = 2.0
     # Strafe je Puls (zwei Ventilbewegungen) in K²·min. Maßstab: 0,02 entspricht einer
@@ -60,7 +65,7 @@ class Vorgaben:
     abstand_frisch: float = 0.20  # in den ersten Tagen nach einer Kalibrierung
     frisch_stunden: float = 72.0
     oeffnung_schritt: float = 0.05
-    dauer_min_s: int = 30
+    dauer_min_s: int = 60  # Mindestdauer, bis die Fahrzeit des Ventils gemessen ist
     dauer_max_s: int = 1800
     dauer_schritt_s: int = 5
     horizont_min: int = 120
@@ -142,11 +147,13 @@ def untergrenze(d: RaumDaten, m: Modell, v: Vorgaben) -> tuple[float, float]:
 
 
 def zyklus_kosten(mu: np.ndarray, oben: np.ndarray, beginn: np.ndarray, ziel: float,
-                  grenze: float, v: Vorgaben) -> tuple[np.ndarray, ...]:
+                  grenze: float, v: Vorgaben, mu_nichts: np.ndarray | None = None
+                  ) -> tuple[np.ndarray, ...]:
     """Je Plan (Zeile; Spalte k = Minute k + 1 ab jetzt): mittlere Kosten je Minute über den
     Zyklus, Länge des Zyklus (min), Minute und Höhe der Spitze, höchste obere Grenze im
     Zyklus. `beginn`: Spalte, ab der der Puls wirkt. Pläne, deren obere Grenze im Zyklus über
-    `grenze` liegt, kosten unendlich."""
+    `grenze` liegt, kosten unendlich – ebenso Pläne, die über ihren Zyklus nicht besser sind
+    als „nichts tun“ im selben Zeitraum (`mu_nichts`: Vorhersage ohne Puls)."""
     n, h = mu.shape
     minute = np.arange(h)[None, :]
     nach_beginn = minute >= beginn[:, None]
@@ -163,6 +170,11 @@ def zyklus_kosten(mu: np.ndarray, oben: np.ndarray, beginn: np.ndarray, ziel: fl
     kosten = ((je_minute * im_zyklus).sum(axis=1) + v.strafe_puls) / (ende + 1)
     hoechste = np.where(im_zyklus & nach_beginn, oben, -np.inf).max(axis=1)
     kosten = np.where(hoechste > grenze, np.inf, kosten)
+    if mu_nichts is not None:
+        abw0 = mu_nichts[None, :] - ziel
+        nichts = ((np.where(abw0 > 0, v.gewicht_ueber, 1.0) * abw0 * abw0) * im_zyklus
+                  ).sum(axis=1) / (ende + 1)
+        kosten = np.where(kosten >= nichts, np.inf, kosten)
     return kosten, ende + 1, k_spitze + 1, spitze, hoechste
 
 
@@ -175,6 +187,17 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
     u_min, u0 = untergrenze(d, m, v)  # auf allen Daten: Kalibrierungen der letzten Tage
     d = d.ausschnitt(ende - pd.Timedelta(hours=v.rueckblick_stunden),
                      ende + pd.Timedelta(minutes=1))
+    # zum Regeln alle Meldungen des Fühlers (nicht nur die des Trainings)
+    alle = np.ones(len(d.u), dtype=bool)
+    y, sigma, richtung = messungen(pd.Series(d.fuehler), pd.Series(alle), mit_richtung=True)
+    # In der letzten Stunde zählt der gehaltene Wert alle 5 min als schwache Messung: Ohne neue
+    # Meldung liegt der Raum weniger als eine Stufe neben der letzten – der Filter soll davon
+    # nicht wegdriften
+    gehalten = pd.Series(d.fuehler).ffill().to_numpy()
+    for i in range(max(len(y) - 60, 0), len(y), 5):
+        if np.isnan(y[i]) and np.isfinite(gehalten[i]):
+            y[i], sigma[i], richtung[i] = gehalten[i], SIGMA_STUFE, 0.0
+    d = dataclasses.replace(d, y=y, sigma=sigma, richtung=richtung, fit_ok=alle)
     s = len(d.u) - 1
     h = v.horizont_min
     ext = d.verlaengere(h + 2)
@@ -187,13 +210,20 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
     ia = m.struktur.mess
     ziel, grenze = soll - v.ziel_unter_soll, soll + v.grenze_ueber_soll
 
-    (_ll, _n, xs, ps, _i, _sv), a_arr = m.lauf(ext, np.zeros(len(ext.u), dtype=bool), True)
-    temperatur = float(xs[s, ia])
+    keine = np.zeros(len(ext.u), dtype=bool)
+    (_ll, _n, xs, ps, _i, _sv), a_arr = m.lauf(ext, keine, True)
     # Die Schätzung darf der letzten Meldung nicht widersprechen: Wäre der Raum mehr als eine
-    # Stufe davon entfernt, hätte der Fühler es gemeldet
+    # Stufe davon entfernt, hätte der Fühler es gemeldet. Liegt sie außerhalb, zählt der Rand
+    # dieses Bandes als Messung von jetzt, und der Filter läuft damit noch einmal.
     gemeldet = d.fuehler[np.isfinite(d.fuehler)]
-    if len(gemeldet):
-        temperatur = float(np.clip(temperatur, gemeldet[-1] - 0.2, gemeldet[-1] + 0.2))
+    letzte = float(gemeldet[-1]) if len(gemeldet) else float("nan")
+    if math.isfinite(letzte) and abs(float(xs[s, ia]) - letzte) > 0.2:
+        y2, sigma2 = ext.y.copy(), ext.sigma.copy()
+        y2[s], sigma2[s] = float(np.clip(xs[s, ia], letzte - 0.2, letzte + 0.2)), 0.03
+        ext = dataclasses.replace(ext, y=y2, sigma=sigma2,
+                                  fit_ok=np.ones(len(ext.u), dtype=bool))
+        (_ll, _n, xs, ps, _i, _sv), a_arr = m.lauf(ext, keine, True)
+    temperatur = float(xs[s, ia])
 
     # wirksame Öffnung der Vergangenheit (wirkt über die Totzeit noch nach), danach 0
     tz = m.werte["totzeit"] if "totzeit" in m.struktur.parameter else 0.0
@@ -247,6 +277,8 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
         erg.grund = "Fenster offen oder Lüften erkannt"
     elif d.u[-1] > 0:
         erg.grund = "Ventil ist offen"
+    elif math.isfinite(letzte) and letzte >= soll + 0.2 - 1e-6:
+        erg.grund = "Fühler meldet über Soll"
     elif float(a_arr[s]) < v.pause_a and not auskuehlen:
         erg.grund = "Nachtpause der Hausheizung laut Modell"
     if erg.grund:
@@ -262,7 +294,7 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
 
     def bewerte(nr: np.ndarray):
         mu, oben = rechne(p_beginn, p_oeffnung, alle_dauern[nr])
-        return (mu, *zyklus_kosten(mu, oben, p_beginn + 1, ziel, grenze, v))
+        return (mu, *zyklus_kosten(mu, oben, p_beginn + 1, ziel, grenze, v, mu0[0]))
 
     lo, hi = np.zeros(n, dtype=np.int64), np.full(n, len(alle_dauern) - 1, dtype=np.int64)
     while int((hi - lo).max()) > 2:
@@ -289,13 +321,10 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
                        "spitze": round(float(spitze[i]), 3), "zyklus_min": int(zyklus[i])}
                       for i in reihenfolge if np.isfinite(kosten[i])]
     if not erg.kandidaten:
-        erg.grund = "kein Puls bleibt unter der oberen Grenze"
+        erg.grund = "kein Puls ist besser als nichts tun (oder die obere Grenze verbietet ihn)"
         return fertig(erg)
     i = int(reihenfolge[0])
     erg.kosten = float(kosten[i])
-    if kosten[i] >= kosten_nichts:
-        erg.grund = "nichts tun ist am besten"
-        return fertig(erg)
     oeffnung, dauer = round(100 * float(p_oeffnung[i])), int(alle_dauern[beste_nr[i]])
     if p_beginn[i] > 0:
         erg.grund = f"Puls in {int(p_beginn[i])} min geplant ({oeffnung} % für {dauer} s)"
