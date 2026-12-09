@@ -138,13 +138,14 @@ def _kennzahlen(fuehler: np.ndarray, soll: np.ndarray, u: np.ndarray, offen: np.
             "abweichung": float(np.abs(abw[stabil]).mean()) if stabil.any() else float("nan")}
 
 
-def _w_raum(k: str, von_iso: str, bis_iso: str) -> dict:
+def _w_raum(k: str, von_iso: str, bis_iso: str, ziel_unter_soll: float | None = None) -> dict:
     from .. import db
 
     eng = db.engine()
     m, c, modell_id = aktives_modell(eng, k)
+    v = Vorgaben() if ziel_unter_soll is None else Vorgaben(ziel_unter_soll=ziel_unter_soll)
     erg = probe_raum(lade_raumdaten(k, eng=eng), m, c, pd.Timestamp(von_iso),
-                     pd.Timestamp(bis_iso))
+                     pd.Timestamp(bis_iso), v)
     for p in erg["pulse"]:
         p["zeit"] = str(p["zeit"])
     kurz, r = erg["modell"], erg["rechnen"]
@@ -165,8 +166,10 @@ def _tab(kopf: list[str], zeilen: list[list[str]]) -> list[str]:
             *("| " + " | ".join(z) + " |" for z in zeilen), ""]
 
 
-def bericht(ergebnisse: list[dict], von: pd.Timestamp, bis: pd.Timestamp) -> Path:
-    v = Vorgaben()
+def bericht(ergebnisse: list[dict], von: pd.Timestamp, bis: pd.Timestamp,
+            ziel_unter_soll: float | None = None) -> Path:
+    v = Vorgaben() if ziel_unter_soll is None else Vorgaben(ziel_unter_soll=ziel_unter_soll)
+    name = "probe" if ziel_unter_soll is None else f"probe_ziel_{ziel_unter_soll:.1f}"
     t = ["# Probe des Planers auf den bisherigen Tagen", "",
          (f"Zeitraum {von:%d.%m. %H:%M} bis {bis:%d.%m. %H:%M}. Strecke = aktives Modell ohne "
           "Rauschen, echte Eingänge und echtes Soll; der Planer sieht nur die Fühlermeldungen "
@@ -247,16 +250,17 @@ def bericht(ergebnisse: list[dict], von: pd.Timestamp, bis: pd.Timestamp) -> Pat
     t.append("")
     ziel = modell_ordner() / "regler"
     ziel.mkdir(parents=True, exist_ok=True)
-    (ziel / "probe.md").write_text("\n".join(t) + "\n", encoding="utf-8")
+    (ziel / f"{name}.md").write_text("\n".join(t) + "\n", encoding="utf-8")
     pd.DataFrame([{"raum": e["k"], **p} for e in ergebnisse for p in e["pulse"]]).to_parquet(
-        ziel / "probe_pulse.parquet")
-    return ziel / "probe.md"
+        ziel / f"{name}_pulse.parquet")
+    return ziel / f"{name}.md"
 
 
-def rechne(eng, tage: int = 3, kerne: int = 4, ausgabe=print) -> Path:
+def rechne(eng, tage: int = 3, kerne: int = 4, ausgabe=print,
+           ziel_unter_soll: float | None = None) -> Path:
     ende = lade_raumdaten("WZ", eng=eng).index[-1].floor("min")
     von = (ende - pd.Timedelta(days=tage)).floor("D")
     ausgabe(f"Probe des Planers: {von:%d.%m.} bis {ende:%d.%m. %H:%M}, {len(RAEUME)} Räume")
-    erg = verteile(_w_raum, [(k, von.isoformat(), ende.isoformat()) for k in RAEUME], kerne,
-                   ausgabe)
-    return bericht(erg, von, ende)
+    erg = verteile(_w_raum, [(k, von.isoformat(), ende.isoformat(), ziel_unter_soll)
+                             for k in RAEUME], kerne, ausgabe)
+    return bericht(erg, von, ende, ziel_unter_soll)

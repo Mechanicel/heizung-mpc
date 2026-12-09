@@ -299,7 +299,8 @@ def _regler_probe(args) -> int:
     """Planer im geschlossenen Kreis auf den bisherigen Tagen (ohne Home Assistant)."""
     from .regler import probe
 
-    print(f"Bericht: {probe.rechne(_engine(), tage=args.tage, kerne=args.kerne, ausgabe=_ausgabe)}")
+    print("Bericht:", probe.rechne(_engine(), tage=args.tage, kerne=args.kerne, ausgabe=_ausgabe,
+                                   ziel_unter_soll=args.ziel_unter_soll))
     return 0
 
 
@@ -595,6 +596,8 @@ def _parser() -> argparse.ArgumentParser:
                "bisherigen Tagen (Strecke = aktives Modell), Bericht mit Vergleich")
     p.add_argument("--tage", type=int, default=3)
     p.add_argument("--kerne", type=int, default=4)
+    p.add_argument("--ziel-unter-soll", type=float, default=None,
+                   help="Vergleichsprobe mit anderem Ziel (K unter Soll; eigener Bericht)")
     p = befehl("vorpruefung", _vorpruefung, "Vorprüfungen ohne Modell (Verzug, Hub je Öffnung, "
                "Nachbarräume, Verlauf nach dem Heizen); nur Labor")
     p.add_argument("--nur-bericht", action="store_true", help="nichts rechnen, Bericht neu")
