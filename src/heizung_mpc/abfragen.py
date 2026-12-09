@@ -302,6 +302,20 @@ def vorhersage_verlauf(eng: Engine, raum: str, zeitpunkt: pd.Timestamp,
 # ---------------------------------------------------------------- Modell
 
 
+def regler_takt() -> dict:
+    """Der letzte Takt des Reglers (vom Dienst jede Runde überschrieben); leer, wenn es ihn
+    nicht gibt."""
+    import json
+
+    from .konfig import modell_ordner
+
+    try:
+        return json.loads((modell_ordner() / "regler" / "letzter_takt.json").read_text(
+            encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def regler_stand(eng: Engine) -> dict | None:
     """Stand der direkten Steuerung je Raum aus dem Protokoll des Reglers: letzter Eintrag,
     letzter (geplanter) Puls mit Vorhersage und Messung seither, letzte Rückschaltung, Zahlen
@@ -328,10 +342,16 @@ def regler_stand(eng: Engine) -> dict | None:
             z = c.execute(text(
                 "SELECT count(*) FILTER (WHERE art = 'puls' AND steuert) AS pulse, "
                 "count(*) FILTER (WHERE art = 'puls' AND NOT steuert) AS probe, "
-                "count(*) FILTER (WHERE art = 'fehler') AS fehler FROM regler_protokoll "
+                "count(*) FILTER (WHERE art = 'fehler') AS fehler, "
+                "count(*) FILTER (WHERE art = 'zurueck') AS zurueck FROM regler_protokoll "
                 "WHERE raum = :r AND ts >= :t"), {"r": k, "t": heute}).first()
-            s["heute"] = {"pulse": z.pulse, "probe": z.probe, "fehler": z.fehler}
+            s["heute"] = {"pulse": z.pulse, "probe": z.probe, "fehler": z.fehler,
+                          "zurueck": z.zurueck}
             erg[k] = s
+    takt = regler_takt()
+    for k, s in erg.items():
+        s["takt"] = (takt.get("raeume") or {}).get(k)
+        s["runde"] = {x: takt.get(x) for x in ("zeit", "dauer_s", "lebenszeichen")}
     for k, s in erg.items():
         puls = s["puls"]
         if puls is None or not puls["daten"].get("verlauf"):

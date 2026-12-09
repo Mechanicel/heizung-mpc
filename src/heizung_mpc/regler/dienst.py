@@ -7,6 +7,9 @@ Ablauf einer Runde:
    den Blueprint zurück).
 3. Neues aus dem Verlauf holen und das Minutenraster fortschreiben (wie der tägliche Lauf,
    nur für die letzten Minuten).
+   Am Ende der Runde wird je Raum der „letzte Takt“ abgelegt (Datei im Datenordner, jede
+   Runde überschrieben): Die Seite „Regler“ zeigt daraus den Stand von jetzt, das Protokoll
+   in der Datenbank hält weiter nur Änderungen fest.
 4. Je Raum mit dem aktiven Modell planen. Nur wenn der Schalter des Raums an ist, wird das
    Puls-Skript gestartet; sonst wird nur protokolliert („Probe“).
 5. Für gesteuerte Räume die Abbruch-Kriterien prüfen; bei einem Treffer den Raum zurückgeben.
@@ -20,8 +23,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -33,7 +38,7 @@ from ..daten.aufbereitung import bereite_auf
 from ..daten.export import exportiere_db
 from ..daten.ha import fehlertext
 from ..entitaeten import RAEUME
-from ..konfig import TZ, daten_ordner
+from ..konfig import TZ, daten_ordner, modell_ordner
 from ..modell.raumdaten import lade_raumdaten, zwischenspeicher
 from . import abbruch
 from .namen import Namen
@@ -63,6 +68,9 @@ class RaumZustand:
     schalter: str | None = None  # zuletzt gelesener Zustand des Schalters
     schalter_unbekannt_seit: pd.Timestamp | None = None
     letzter_erfolg: pd.Timestamp | None = None  # letzte Runde, die den Raum behandelt hat
+    takt: dict = field(default_factory=dict)  # Stand dieser Runde (für die Seite „Regler“)
+    zaehler: dict = field(default_factory=dict)  # Entscheidungen des Tages nach Art und Grund
+    zaehler_tag: str = ""  # lokales Datum, zu dem die Zähler gehören
 
 
 def json_fest(wert):
@@ -79,6 +87,61 @@ def json_fest(wert):
     if isinstance(wert, np.integer):
         return int(wert)
     return wert
+
+
+def takt_datei() -> Path:
+    return modell_ordner() / "regler" / "letzter_takt.json"
+
+
+def grund_kurz(grund: str) -> str:
+    """Grund ohne wechselnde Zahlen, damit gleiche Entscheidungen zusammen gezählt werden."""
+    for anfang, kurz in (("Puls in", "Puls geplant"), ("Daten ", "Daten zu alt"),
+                         ("wartet auf die vorhergesagte Spitze", "wartet auf die Spitze")):
+        if grund.startswith(anfang):
+            return kurz
+    return grund
+
+
+def _zaehle(z: RaumZustand, jetzt: pd.Timestamp) -> None:
+    """Die Entscheidung dieser Runde zum Zähler des Tages (lokale Zeit) nehmen."""
+    tag = f"{jetzt:%Y-%m-%d}"
+    if z.zaehler_tag != tag:
+        z.zaehler, z.zaehler_tag = {}, tag
+    art = z.takt.get("art") or "unbekannt"
+    schluessel = art if art in ("puls", "probe", "fehler", "zurueck") else (
+        f"{art}: {grund_kurz(z.takt.get('grund') or '')}")
+    z.zaehler[schluessel] = z.zaehler.get(schluessel, 0) + 1
+
+
+def schreibe_takt(zustand: dict[str, RaumZustand], jetzt: pd.Timestamp, dauer_s: float,
+                  lebenszeichen: bool | None) -> None:
+    """Stand aller Räume nach dieser Runde ablegen (überschreibt die vorige Runde). Ein Fehler
+    beim Schreiben darf die Regelung nicht aufhalten."""
+    stand = {"zeit": jetzt.isoformat(), "dauer_s": round(dauer_s, 2),
+             "lebenszeichen": lebenszeichen,
+             "raeume": {k: z.takt | {"zaehler": z.zaehler, "zaehler_tag": z.zaehler_tag}
+                        for k, z in zustand.items() if z.takt}}
+    datei = takt_datei()
+    try:
+        datei.parent.mkdir(parents=True, exist_ok=True)
+        neu = datei.with_suffix(".neu")
+        neu.write_text(json.dumps(json_fest(stand), default=str, allow_nan=False,
+                                  ensure_ascii=False), encoding="utf-8")
+        os.replace(neu, datei)
+    except OSError:
+        pass
+
+
+def lade_zaehler(zustand: dict[str, RaumZustand], jetzt: pd.Timestamp) -> None:
+    """Nach einem Neustart die Zähler von heute aus dem letzten Takt übernehmen."""
+    try:
+        stand = json.loads(takt_datei().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    for k, r in (stand.get("raeume") or {}).items():
+        if k in zustand and r.get("zaehler_tag") == f"{jetzt:%Y-%m-%d}":
+            zustand[k].zaehler, zustand[k].zaehler_tag = dict(r.get("zaehler") or {}), r[
+                "zaehler_tag"]
 
 
 def protokolliere(eng, raum: str, art: str, steuert: bool, daten: dict) -> None:
@@ -214,7 +277,16 @@ def runde(eng, ha, schreiber: Schreiber | None, namen: Namen | None,
                 zustaende.get(namen.puls[k]) or {}).get("state") == "on"
             z.schalter = schalter
             z.steuert_seit = (z.steuert_seit or jetzt) if steuert else None
+            z.takt = {
+                "zeit": jetzt.isoformat(), "schalter": schalter, "steuert": bool(steuert),
+                "schalter_seit": (zustaende.get(namen.schalter[k]) or {}).get("last_changed")
+                if namen else None,
+                "steuert_seit": z.steuert_seit, "puls_laeuft": bool(puls_laeuft),
+                "art": "fehler", "grund": "",
+                "letzter_puls": z.pulse[-1][0] if z.pulse else None}
             if schreibend and schalter not in ("on", "off"):
+                z.takt |= {"art": "warten", "grund": "Schalter nicht lesbar"}
+                _zaehle(z, jetzt)
                 # Schalter nicht lesbar: Nach 5 min vorsorglich ausschalten (löst den Push aus)
                 z.schalter_unbekannt_seit = z.schalter_unbekannt_seit or jetzt
                 if _minuten(jetzt, z.schalter_unbekannt_seit) > NICHT_GESTEUERT_MIN:
@@ -228,11 +300,17 @@ def runde(eng, ha, schreiber: Schreiber | None, namen: Namen | None,
                 erg[k] = _raum(eng, k, z, steuert, puls_laeuft, zustaende, schreiber, namen,
                                jetzt, ausgabe)
                 z.letzter_erfolg = jetzt
+                frei = max(z.gesperrt_bis, jetzt) if z.gesperrt_bis is not None else jetzt
+                z.takt |= {"naechster_puls_ab": frei,
+                           "letzter_puls": z.pulse[-1][0] if z.pulse else None}
+                _zaehle(z, jetzt)
             except Exception as e:  # noqa: BLE001 – ein Raum darf die anderen nicht aufhalten
                 erg[k] = None
                 fehler = f"{type(e).__name__}: {e}"[:300]
                 ausgabe(f"{k}: Fehler {fehler}")
                 protokolliere(eng, k, "fehler", steuert, {"fehler": fehler})
+                z.takt |= {"art": "fehler", "grund": fehler}
+                _zaehle(z, jetzt)
                 seit = z.letzter_erfolg or z.steuert_seit or jetzt
                 if steuert and _minuten(jetzt, max(seit, z.steuert_seit or seit)) > \
                         NICHT_GESTEUERT_MIN:
@@ -243,11 +321,15 @@ def runde(eng, ha, schreiber: Schreiber | None, namen: Namen | None,
     if dauer > ZIEL_RECHENZEIT_S:
         ausgabe(f"Planung aller Räume brauchte {dauer:.1f} s (Ziel: unter "
                 f"{ZIEL_RECHENZEIT_S:.0f} s)")
+    gedrueckt = None
     if schreiber is not None:
         try:
             schreiber.lebenszeichen()
+            gedrueckt = True
         except Exception as e:  # noqa: BLE001 – ohne Lebenszeichen übernimmt der Wächter
+            gedrueckt = False
             ausgabe(f"Lebenszeichen fehlgeschlagen: {type(e).__name__}")
+    schreibe_takt(zustand, jetzt, dauer, gedrueckt)
     return erg
 
 
@@ -280,6 +362,9 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
                            .get("attributes") or {}).get("hvac_action"),
            "fuehler": _zahl(zustaende, f"sensor.temperatursensor_{r}_temperature"),
            **_motor(zustaende, r)}
+    z.takt |= {"soll": soll, "fuehler": ist["fuehler"], "ventil": ist["ventil"],
+               "hvac_action": ist["hvac_action"], "daten_alter_min": round(alter, 1),
+               "modell_id": modell_id}
     # ausgelösten Puls prüfen: Hat das Ventil geöffnet, heizt das Thermostat, ist wieder zu?
     if z.kontrolle is not None:
         ende = z.kontrolle["start"] + pd.Timedelta(seconds=z.kontrolle["dauer_s"])
@@ -307,17 +392,27 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
             schreiber.zurueck(k, text_)
             protokolliere(eng, k, "zurueck", True, {"grund": grund})
             ausgabe(f"{k}: zurück an den Blueprint – {grund}")
+            z.takt |= {"art": "zurueck", "grund": grund}
             return None
     if alter > MAX_ALTER_MIN:
         if steuert and schreiber is not None and alter > DATEN_FEHLEN_MIN:
-            _gib_zurueck(eng, schreiber, k, jetzt, ausgabe,
-                         f"seit {alter:.0f} min keine frischen Daten")
+            grund = f"seit {alter:.0f} min keine frischen Daten"
+            _gib_zurueck(eng, schreiber, k, jetzt, ausgabe, grund)
+            z.takt |= {"art": "zurueck", "grund": grund}
             return None
         _warten(eng, k, z, steuert, jetzt, f"Daten {alter:.0f} min alt", {})
+        z.takt |= {"art": "warten", "grund": f"Daten {alter:.0f} min alt"}
         return None
     if puls_laeuft or (z.gesperrt_bis is not None and jetzt < z.gesperrt_bis):
-        return None  # ein Puls läuft oder wirkt nach: nicht nachstellen
+        # ein Puls läuft oder wirkt nach: nicht nachstellen
+        z.takt |= {"art": "warten", "grund": "Puls läuft" if puls_laeuft else (
+            f"wartet auf die vorhergesagte Spitze (bis {z.gesperrt_bis:%H:%M})")}
+        return None
     e = plane(d, m, c, soll)
+    kurve = [x for x in e.verlauf[:90] if np.isfinite(x)]
+    z.takt |= {"art": "kein_puls", "grund": e.grund, "temperatur": e.temperatur,
+               "hoechster": max(kurve) if kurve else None,
+               "tiefster": min(kurve) if kurve else None, "rechenzeit_ms": e.rechenzeit_ms}
     if e.art != "puls":
         _warten(eng, k, z, steuert, jetzt, e.grund, {
             "soll": soll, "temperatur": e.temperatur, "ohne_puls": e.ohne_puls,
@@ -331,6 +426,9 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
         z.kontrolle = {"start": jetzt, "dauer_s": e.dauer_s}
     protokolliere(eng, k, "puls", steuert, daten)
     z.gesperrt_bis = jetzt + pd.Timedelta(minutes=max(e.spitze_min, 1))
+    z.takt |= {"art": "puls" if steuert and schreiber is not None else "probe",
+               "grund": f"{e.oeffnung} % für {e.dauer_s} s", "spitze": e.spitze,
+               "spitze_min": e.spitze_min, "oben": e.oben}
     z.letzter_grund = ""
     ausgabe(f"{k}: {'Puls' if steuert else 'Probe'} {e.oeffnung} % für {e.dauer_s} s "
             f"(jetzt {e.temperatur:.2f}, Soll {soll:.1f}, Spitze {e.spitze:.2f} in "
@@ -360,6 +458,7 @@ def lauf(eng, ha, schreiber: Schreiber | None, namen: Namen | None, ausgabe=prin
     jetzt = pd.Timestamp.now(tz=TZ)
     zustand = {k: RaumZustand(pulse=p) for k, p in lade_pulse(
         eng, jetzt - pd.Timedelta(minutes=RUECKBLICK_MIN)).items()}
+    lade_zaehler(zustand, jetzt)
     ausgabe("Regler gestartet: " + ("mit Schreibzugriff über die Erlaubnisliste"
                                     if schreiber is not None else "nur Probe, kein Schreiben"))
     n = 0

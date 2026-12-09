@@ -195,7 +195,7 @@ def test_planer_wartet_mit_begruendung() -> None:
     warm = planer.plane(_daten(20.4), m, C, 20.0)
     assert warm.art == "warten" and warm.grund == "Fühler meldet über Soll"
     knapp = planer.plane(_daten(20.0), m, C, 20.0, planer.Vorgaben(strafe_puls=50.0))
-    assert knapp.art == "warten" and knapp.grund.startswith("kein Puls ist besser")
+    assert knapp.art == "warten" and knapp.grund.startswith("kein Puls schneidet besser ab als Nichtstun")
     assert planer.plane(_daten(19.0, fenster_ab=880), m, C, 20.0).grund.startswith("Fenster")
     assert planer.plane(_daten(19.0), m, C, float("nan")).grund.startswith("kein Soll")
     # nachts (Pause der Hausheizung laut Modell) wird nicht geheizt …
@@ -305,6 +305,7 @@ def _dienst(monkeypatch, tmp_path, d: RaumDaten, schalter: str):
                         lambda eng, raum, art, steuert, daten: protokoll.append(
                             (raum, art, steuert, daten)))
     monkeypatch.setattr(dienst, "RAEUME", {"WZ": "wohnzimmer"})
+    monkeypatch.setattr(dienst, "takt_datei", lambda: tmp_path / "letzter_takt.json")
     zustaende = {n.schalter["WZ"]: {"state": schalter}, n.puls["WZ"]: {"state": "off"},
                  n.soll["WZ"]: {"state": "20.0"}}
     return n, _Ha(zustaende), _Schreiber(), protokoll
@@ -395,7 +396,7 @@ def test_seite_regler_beschreibt_den_stand() -> None:
     assert zeilen[0].startswith("Es steuert: Modell.") and "am Ziel" in zeilen[0]
     assert "35 % für 65 s" in zeilen[1] and "Spitze 19,88 °C nach 14 min" in zeilen[1]
     assert "gemessen seither höchstens 19,8 °C" in zeilen[1]
-    assert zeilen[2].endswith("Test") and zeilen[3].startswith("Heute: 3 Pulse")
+    assert zeilen[2].endswith("Test") and zeilen[3].startswith("Heute: 3 Pulse gesendet")
     assert raum_text({"letzter": {"ts": ts, "art": "puls", "steuert": False, "daten": {}}})[
         0].startswith("Es steuert: Blueprint")
 
@@ -499,3 +500,90 @@ def test_kein_lebenszeichen_wenn_die_runde_scheitert(monkeypatch, tmp_path) -> N
         dienst.runde(None, ha, s, n, {}, d.index[-1] + pd.Timedelta(seconds=10),
                      lambda t: None, daten_holen=True)
     assert s.aufrufe == []  # ohne Daten kein Lebenszeichen: Der Wächter übernimmt
+
+
+def test_letzter_takt_wird_jede_runde_ueberschrieben(monkeypatch, tmp_path) -> None:
+    d = _daten(20.4)  # Fühler über Soll: Der Grund bleibt gleich, das Protokoll schweigt
+    n, ha, s, protokoll = _dienst(monkeypatch, tmp_path, d, "on")
+    ha.zustaende[n.schalter["WZ"]]["last_changed"] = "2030-01-07T19:40:00+00:00"
+    zustand: dict = {}
+    jetzt = d.index[-1] + pd.Timedelta(seconds=10)
+    for minute in range(3):
+        dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=minute),
+                     lambda t: None, daten_holen=False)
+    assert len(protokoll) == 1  # nur die Änderung
+    stand = json.loads((tmp_path / "letzter_takt.json").read_text(encoding="utf-8"))
+    takt = stand["raeume"]["WZ"]
+    assert pd.Timestamp(stand["zeit"]) == jetzt + pd.Timedelta(minutes=2)  # jede Runde neu
+    assert stand["lebenszeichen"] is True and takt["steuert"] is True and takt["schalter"] == "on"
+    assert takt["art"] == "kein_puls" and takt["grund"] == "Fühler meldet über Soll"
+    assert takt["soll"] == 20.0 and takt["schalter_seit"].startswith("2030-01-07T19:40")
+    assert takt["hoechster"] >= takt["tiefster"] and takt["puls_laeuft"] is False
+    assert takt["zaehler"] == {"kein_puls: Fühler meldet über Soll": 3}
+    assert takt["zaehler_tag"] == "2030-01-07"
+    # Schalter aus: in der nächsten Runde steht es im Takt, ohne Eintrag im Protokoll
+    ha.zustaende[n.schalter["WZ"]]["state"] = "off"
+    dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=3), lambda t: None,
+                 daten_holen=False)
+    takt = json.loads((tmp_path / "letzter_takt.json").read_text(encoding="utf-8"))["raeume"]["WZ"]
+    assert takt["steuert"] is False and takt["schalter"] == "off"
+    # nach einem Neustart zählt der Dienst am selben Tag weiter, am nächsten Tag von vorn
+    neu = {"WZ": dienst.RaumZustand()}
+    dienst.lade_zaehler(neu, jetzt)
+    assert neu["WZ"].zaehler == {"kein_puls: Fühler meldet über Soll": 4}
+    morgen = {"WZ": dienst.RaumZustand()}
+    dienst.lade_zaehler(morgen, jetzt + pd.Timedelta(days=1))
+    assert morgen["WZ"].zaehler == {}
+
+
+def test_takt_nach_puls_nennt_die_sperre_und_zaehlt_getrennt(monkeypatch, tmp_path) -> None:
+    d = _daten(19.0)
+    n, ha, s, _protokoll = _dienst(monkeypatch, tmp_path, d, "on")
+    zustand: dict = {}
+    jetzt = d.index[-1] + pd.Timedelta(seconds=10)
+    e = dienst.runde(None, ha, s, n, zustand, jetzt, lambda t: None, daten_holen=False)["WZ"]
+    dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=1), lambda t: None,
+                 daten_holen=False)
+    takt = json.loads((tmp_path / "letzter_takt.json").read_text(encoding="utf-8"))["raeume"]["WZ"]
+    assert takt["art"] == "warten" and takt["grund"].startswith("wartet auf die vorhergesagte")
+    assert pd.Timestamp(takt["naechster_puls_ab"]) == jetzt + pd.Timedelta(minutes=e.spitze_min)
+    assert pd.Timestamp(takt["letzter_puls"]) == jetzt
+    assert takt["zaehler"] == {"puls": 1, "warten: wartet auf die Spitze": 1}
+    assert dienst.grund_kurz("Puls in 10 min geplant (35 % für 60 s)") == "Puls geplant"
+
+
+def test_seite_regler_zeigt_den_letzten_takt() -> None:
+    pytest.importorskip("nicegui")
+    from heizung_mpc.ui.regler_seite import raum_text, takt_text, zaehler_text
+
+    jetzt = pd.Timestamp("2030-01-07 21:50:40", tz="Europe/Berlin")
+    takt = {"zeit": "2030-01-07T21:50:10+01:00", "schalter": "on", "steuert": True,
+            "schalter_seit": "2030-01-07T20:39:53+00:00", "puls_laeuft": False,
+            "art": "kein_puls", "grund": "Fühler meldet über Soll", "soll": 17.0,
+            "fuehler": 17.4, "temperatur": 17.36, "hoechster": 17.36, "tiefster": 16.9,
+            "ventil": 0.0, "hvac_action": "idle",
+            "naechster_puls_ab": "2030-01-07T21:50:10+01:00",
+            "zaehler": {"kein_puls: Fühler meldet über Soll": 12, "warten: Puls läuft": 2,
+                        "puls": 1},
+            "zaehler_tag": "2030-01-07"}
+    zeilen = takt_text(takt, {"lebenszeichen": True}, jetzt)
+    assert zeilen[0] == ("Es steuert: Modell. Schalter in Home Assistant: an seit 07.01. 21:39, "
+                         "vom Dienst gelesen um 21:50:10.")
+    assert zeilen[1] == "Letzte Entscheidung 21:50:10: kein Puls – Fühler meldet über Soll."
+    assert "Fühler 17,4 °C, Soll 17,0 °C" in zeilen[2] and "mindestens 16,90 °C" in zeilen[2]
+    assert "kein Puls läuft; ein Puls ist ab sofort möglich" in zeilen[3]
+    # der alte Protokoll-Eintrag bestimmt nicht mehr, wer steuert
+    alt = {"ts": jetzt, "art": "plan", "steuert": False, "daten": {}}
+    assert raum_text({"letzter": alt, "takt": takt}, jetzt)[0].startswith("Es steuert: Modell.")
+    # ein alter Takt wird als Warnung gezeigt
+    spaet = takt_text(takt, None, jetzt + pd.Timedelta(minutes=10))
+    assert spaet[0].startswith("ACHTUNG") and "seit 10 min" in spaet[0]
+    gesperrt = takt | {"naechster_puls_ab": "2030-01-07T22:10:10+01:00", "puls_laeuft": True}
+    assert "Puls läuft gerade; nächster Puls frühestens 22:10:10" in takt_text(
+        gesperrt, {"lebenszeichen": False}, jetzt)[3]
+    assert takt_text(gesperrt, {"lebenszeichen": False}, jetzt)[-1].startswith("ACHTUNG")
+    text = zaehler_text({"pulse": 1, "probe": 0, "fehler": 0, "zurueck": 2}, takt, jetzt)
+    assert text.startswith("Heute: 1 Pulse gesendet, 0 Probe-Pulse (Blueprint steuert), "
+                           "0 Fehler, 2 Rückschaltungen.")
+    assert "12× Fühler meldet über Soll; 2× Puls läuft" in text
+    assert "Takte ohne Puls" not in zaehler_text({}, takt, jetzt + pd.Timedelta(days=1))

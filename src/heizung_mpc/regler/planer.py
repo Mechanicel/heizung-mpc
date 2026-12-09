@@ -323,7 +323,7 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
                        "spitze": round(float(spitze[i]), 3), "zyklus_min": int(zyklus[i])}
                       for i in reihenfolge if np.isfinite(kosten[i])]
     if not erg.kandidaten:
-        erg.grund = "kein Puls ist besser als nichts tun (oder die obere Grenze verbietet ihn)"
+        erg.grund = "kein Puls schneidet besser ab als Nichtstun (oder die obere Grenze verbietet ihn)"
         return fertig(erg)
     i = int(reihenfolge[0])
     erg.kosten = float(kosten[i])
