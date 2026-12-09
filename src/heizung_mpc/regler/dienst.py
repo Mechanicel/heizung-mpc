@@ -33,7 +33,7 @@ from ..daten.export import exportiere_db
 from ..daten.ha import fehlertext
 from ..entitaeten import RAEUME
 from ..konfig import TZ
-from ..modell.raumdaten import lade_raumdaten
+from ..modell.raumdaten import lade_raumdaten, zwischenspeicher
 from . import abbruch
 from .namen import Namen
 from .planer import Entscheidung, Vorgaben, plane
@@ -175,19 +175,22 @@ def runde(eng, ha, schreiber: Schreiber | None, namen: Namen | None,
         bereite_auf(eng, ausgabe=still)
     erg: dict[str, Entscheidung | None] = {}
     beginn = time.perf_counter()
-    for k in RAEUME:
-        z = zustand.setdefault(k, RaumZustand())
-        steuert = namen is not None and schreiber is not None and (
-            zustaende.get(namen.schalter[k]) or {}).get("state") == "on"
-        puls_laeuft = namen is not None and (
-            zustaende.get(namen.puls[k]) or {}).get("state") == "on"
-        try:
-            erg[k] = _raum(eng, k, z, steuert, puls_laeuft, zustaende, schreiber, namen, jetzt,
-                           ausgabe)
-        except Exception as e:  # noqa: BLE001 – ein Raum darf die anderen nicht aufhalten
-            erg[k] = None
-            ausgabe(f"{k}: Fehler {type(e).__name__}: {e}")
-            protokolliere(eng, k, "fehler", steuert, {"fehler": f"{type(e).__name__}: {e}"[:500]})
+    # geladene Minuten für diese Runde behalten: Jeder Raum braucht auch die Fühler der
+    # anderen Räume; ohne den Zwischenspeicher würde jede Tabelle viermal gelesen
+    with zwischenspeicher():
+        for k in RAEUME:
+            z = zustand.setdefault(k, RaumZustand())
+            steuert = namen is not None and schreiber is not None and (
+                zustaende.get(namen.schalter[k]) or {}).get("state") == "on"
+            puls_laeuft = namen is not None and (
+                zustaende.get(namen.puls[k]) or {}).get("state") == "on"
+            try:
+                erg[k] = _raum(eng, k, z, steuert, puls_laeuft, zustaende, schreiber, namen, jetzt,
+                               ausgabe)
+            except Exception as e:  # noqa: BLE001 – ein Raum darf die anderen nicht aufhalten
+                erg[k] = None
+                ausgabe(f"{k}: Fehler {type(e).__name__}: {e}")
+                protokolliere(eng, k, "fehler", steuert, {"fehler": f"{type(e).__name__}: {e}"[:500]})
     dauer = time.perf_counter() - beginn
     if dauer > ZIEL_RECHENZEIT_S:
         ausgabe(f"Planung aller Räume brauchte {dauer:.1f} s (Ziel: unter "
