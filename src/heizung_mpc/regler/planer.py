@@ -1,25 +1,37 @@
 """Wahl des Heizpulses aus der Vorhersage des aktiven Modells (PLAN.md „Direkte Steuerung mit
 dem Modell“). Rein rechnerisch: keine Datenbank, kein Home Assistant.
 
-Geplant wird, wenn der Raum (geschätzt) unter Soll − 0,1 K liegt und ohne weiteres Heizen
-auch nicht mehr dorthin kommt (kein Puls wirkt nach). Kandidaten sind Öffnungen von der
-Untergrenze (10 %, mindestens Totbereich + Abstand; nach einer Kalibrierung mehr Abstand) bis
-100 % und Dauern von 30 s bis 30 min in 5-s-Schritten. Eine angebrochene Minute zählt im
-Minutenraster des Modells anteilig (wirksame Öffnung × Sekunden/60).
+Vorausschauend mit gleitendem Horizont (2 h): Jede Minute werden „nichts tun“ und Pulse
+verglichen, die jetzt oder in bis zu 30 min beginnen (Beginn im 5-Minuten-Raster) – Öffnung
+von der Untergrenze (10 %, mindestens Totbereich + Abstand; nach einer Kalibrierung mehr
+Abstand) bis 100 %, Dauer 30 s bis 30 min in 5-s-Schritten. Eine angebrochene Minute zählt im
+Minutenraster des Modells anteilig (wirksame Öffnung × Sekunden/60). Ausgeführt wird nur ein
+Puls, der jetzt beginnt; sonst wird gewartet und in der nächsten Minute neu gerechnet.
 
-Gewählt wird der Puls, dessen vorhergesagte Spitze am nächsten an Soll − 0,1 K liegt und dessen
-obere Grenze (oberes Ende des mittleren 80-%-Bereichs, mit den kalibrierten Intervallen des
-Modells) Soll + 0,1 K nicht überschreitet; bei Gleichstand der mit weniger Motorweg.
+Kosten eines Plans = mittlere Kosten je Minute über seinen Zyklus: von jetzt, bis die
+Vorhersage nach der Spitze wieder auf das Ziel (Soll − 0,1 K) gefallen ist – dann wäre der
+nächste Puls an der Reihe. Je Minute zählt die quadrierte Abweichung vom Ziel (über dem Ziel
+doppelt), dazu einmal je Puls die Strafe für die beiden Ventilbewegungen. So lassen sich kurze
+Zyklen mit kleinen Pulsen und lange mit großen fair vergleichen. Harte Grenze: Die obere
+Grenze der Vorhersage (oberes Ende des mittleren 80-%-Bereichs, kalibrierte Intervalle)
+bleibt im Zyklus unter Soll + 0,1 K.
+
+Rechenweg: Der Filter läuft einmal bis jetzt; alle Pläne einer Runde rechnet der übersetzte
+Kern in einem Aufruf (`raummodell.vorhersagen_mehrere` mit eigener Stellgröße je Plan). Die
+Dauer wird je Beginn und Öffnung per Dreiteilungssuche auf dem 5-s-Raster gefunden, nicht
+durch Ausprobieren aller Schritte.
 
 Nicht berücksichtigt (bekannt, noch nicht gemessen): Funklaufzeit des Befehls und Fahrzeit des
-Ventilmotors. Der Puls beginnt im Modell mit der nächsten vollen Minute.
+Ventilmotors. Ein Puls „jetzt“ beginnt im Modell mit der nächsten vollen Minute.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import math
+import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -36,6 +48,13 @@ class Vorgaben:
     # oberes Ende des mittleren 80-%-Bereichs (90. Perzentil), bezogen auf das kalibrierte
     # 95-%-Intervall des Modells: 1,2816 / 1,96
     anteil_oben: float = 1.2816 / 1.96
+    # Gewichte der Kosten. Abweichung über dem Ziel zählt doppelt („lieber etwas drunter“).
+    gewicht_ueber: float = 2.0
+    # Strafe je Puls (zwei Ventilbewegungen) in K²·min. Maßstab: 0,02 entspricht einer
+    # Abweichung von 0,05 K über 8 min. Bei einem Verlust von 0,3 K/h ergibt das Haltepulse
+    # etwa alle 17 min mit weniger als 0,1 K Schwankung – der ruhige Raum hat Vorrang,
+    # sinnlose Kleinstpulse lohnen sich trotzdem nicht.
+    strafe_puls: float = 0.02
     oeffnung_min: float = 0.10
     abstand: float = 0.10  # über dem Totbereich
     abstand_frisch: float = 0.20  # in den ersten Tagen nach einer Kalibrierung
@@ -44,8 +63,9 @@ class Vorgaben:
     dauer_min_s: int = 30
     dauer_max_s: int = 1800
     dauer_schritt_s: int = 5
-    horizont_min: int = 150
-    gleichstand: float = 0.02  # K: so nah an der besten Spitze gilt als gleich gut
+    horizont_min: int = 120
+    start_max_min: int = 30  # so weit in der Zukunft darf ein geplanter Puls beginnen
+    start_schritt_min: int = 5
     auskuehlschutz: float = 1.5  # K unter Soll: heizen auch in der Nachtpause
     pause_a: float = 0.1  # a(t) darunter: Nachtpause der Hausheizung laut Modell
     rueckblick_stunden: float = 36.0  # so weit zurück läuft der Filter vor dem Planen
@@ -59,18 +79,35 @@ class Entscheidung:
     temperatur: float  # geschätzter Fühlerwert jetzt
     oeffnung: int = 0  # Prozent
     dauer_s: int = 0
+    start_min: int = 0  # geplanter Beginn in Minuten (0 = jetzt)
     spitze: float = float("nan")  # vorhergesagte Spitze
     spitze_min: int = 0  # Minuten bis zur Spitze
-    oben: float = float("nan")  # obere Grenze an der Spitze
-    ohne_puls: float = float("nan")  # Spitze ohne weiteres Heizen
+    oben: float = float("nan")  # höchste obere Grenze im Zyklus
+    ohne_puls: float = float("nan")  # höchster Wert der nächsten 90 min ohne weiteres Heizen
+    kosten: float = float("nan")  # mittlere Kosten je Minute des besten Plans
+    kosten_nichts: float = float("nan")  # dasselbe für „nichts tun“
+    rechenzeit_ms: float = float("nan")
+    ram_mb: float = float("nan")  # Arbeitsspeicher des Prozesses (nur Linux)
+    plaene: int = 0  # Zahl der gerechneten Pläne
     verlauf: list[float] = field(default_factory=list)  # vorhergesagter Fühlerwert je Minute
-    kandidaten: list[dict] = field(default_factory=list)  # je Öffnung der beste Puls
+    kandidaten: list[dict] = field(default_factory=list)  # die besten Pläne
 
     def als_dict(self) -> dict:
         d = dataclasses.asdict(self)
         d["verlauf"] = [round(float(v), 3) for v in self.verlauf]
         return {k: (None if isinstance(v, float) and not math.isfinite(v) else v)
                 for k, v in d.items()}
+
+
+def ram_mb() -> float:
+    """Arbeitsspeicher des Prozesses in MB (Linux: VmRSS; sonst NaN)."""
+    try:
+        for zeile in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
+            if zeile.startswith("VmRSS:"):
+                return float(zeile.split()[1]) / 1024.0
+    except OSError:
+        pass
+    return float("nan")
 
 
 def dauern(v: Vorgaben) -> np.ndarray:
@@ -104,43 +141,105 @@ def untergrenze(d: RaumDaten, m: Modell, v: Vorgaben) -> tuple[float, float]:
     return min(stufen * v.oeffnung_schritt, 1.0), u0
 
 
+def zyklus_kosten(mu: np.ndarray, oben: np.ndarray, beginn: np.ndarray, ziel: float,
+                  grenze: float, v: Vorgaben) -> tuple[np.ndarray, ...]:
+    """Je Plan (Zeile; Spalte k = Minute k + 1 ab jetzt): mittlere Kosten je Minute über den
+    Zyklus, Länge des Zyklus (min), Minute und Höhe der Spitze, höchste obere Grenze im
+    Zyklus. `beginn`: Spalte, ab der der Puls wirkt. Pläne, deren obere Grenze im Zyklus über
+    `grenze` liegt, kosten unendlich."""
+    n, h = mu.shape
+    minute = np.arange(h)[None, :]
+    nach_beginn = minute >= beginn[:, None]
+    k_spitze = np.where(nach_beginn, mu, -np.inf).argmax(axis=1)
+    spitze = mu[np.arange(n), k_spitze]
+    # Ende: erste Minute nach der Spitze, in der die Vorhersage wieder am Ziel ist; bleibt
+    # die Spitze unter dem Ziel, endet der Zyklus mit ihr (dann ist der nächste Puls dran)
+    gefallen = (minute > k_spitze[:, None]) & (mu <= ziel)
+    ende = np.where(gefallen.any(axis=1), gefallen.argmax(axis=1), h - 1)
+    ende = np.where(spitze <= ziel, k_spitze, ende)
+    im_zyklus = minute <= ende[:, None]
+    abw = mu - ziel
+    je_minute = np.where(abw > 0, v.gewicht_ueber, 1.0) * abw * abw
+    kosten = ((je_minute * im_zyklus).sum(axis=1) + v.strafe_puls) / (ende + 1)
+    hoechste = np.where(im_zyklus & nach_beginn, oben, -np.inf).max(axis=1)
+    kosten = np.where(hoechste > grenze, np.inf, kosten)
+    return kosten, ende + 1, k_spitze + 1, spitze, hoechste
+
+
 def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
           v: Vorgaben | None = None) -> Entscheidung:
     """Entscheidung für jetzt (= letzte Minute von `d`): Puls oder warten, mit Begründung."""
+    t0 = time.perf_counter()
     v = v or Vorgaben()
     ende = d.index[-1]
     u_min, u0 = untergrenze(d, m, v)  # auf allen Daten: Kalibrierungen der letzten Tage
     d = d.ausschnitt(ende - pd.Timedelta(hours=v.rueckblick_stunden),
                      ende + pd.Timedelta(minutes=1))
     s = len(d.u) - 1
-    ext = d.verlaengere(v.horizont_min + 2)
+    h = v.horizont_min
+    ext = d.verlaengere(h + 2)
     if len(d.df) == len(d.u):
         # das Minutenraster mit verlängern (leere Zeilen): Das Modell liest daraus Fenster und
         # Messungen der Vergangenheit; ohne passendes Raster fiele das Lüften-Modell weg
         ext = dataclasses.replace(ext, df=d.df.reindex(ext.index))
-    hor = np.arange(1, v.horizont_min + 1, dtype=np.int64)
-    start = np.array([s], dtype=np.int64)
+    hor = np.arange(1, h + 1, dtype=np.int64)
     faktor = np.interp(hor, [30, 60], c["Änderung"][:2])
     ia = m.struktur.mess
     ziel, grenze = soll - v.ziel_unter_soll, soll + v.grenze_ueber_soll
 
-    def vorhersage(profil: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        u = ext.u.copy()
-        u[s + 1: s + 1 + len(profil)] = profil
-        mu, var = m.vorhersage(dataclasses.replace(ext, u=u), start, True, hor)
-        return mu[0], var[0]
-
-    (_ll, _n, xs, _ps, _i, _sv), a_arr = m.lauf(d, np.zeros(len(d.u), dtype=bool), True)
+    (_ll, _n, xs, ps, _i, _sv), a_arr = m.lauf(ext, np.zeros(len(ext.u), dtype=bool), True)
     temperatur = float(xs[s, ia])
     # Die Schätzung darf der letzten Meldung nicht widersprechen: Wäre der Raum mehr als eine
     # Stufe davon entfernt, hätte der Fühler es gemeldet
     gemeldet = d.fuehler[np.isfinite(d.fuehler)]
     if len(gemeldet):
         temperatur = float(np.clip(temperatur, gemeldet[-1] - 0.2, gemeldet[-1] + 0.2))
-    mu0, _var0 = vorhersage(np.empty(0))
-    ohne = float(np.nanmax(mu0[:90]))
+
+    # wirksame Öffnung der Vergangenheit (wirkt über die Totzeit noch nach), danach 0
+    tz = m.werte["totzeit"] if "totzeit" in m.struktur.parameter else 0.0
+    k_tz, f_tz = math.floor(tz), tz - math.floor(tz)
+    vor = k_tz + 2
+    wirksam0 = np.zeros(vor + h)
+    alt = np.asarray(m.u_wirksam(d), dtype=float)
+    wirksam0[:vor] = alt[-vor:] if len(alt) >= vor else np.r_[np.zeros(vor - len(alt)), alt]
+    spalten = vor + np.arange(h)
+    a_zukunft = a_arr[s:s + h]
+    gamma = m.werte["gamma"]
+    a0, a1, b = m.kern()
+    q = rm.rauschen(m.struktur, m.werte)
+    feste = (m.a_steig(ext, a_arr), m.t_aussen(ext), ext.sonne, ext.nachbarn())
+    gerechnet = [0]
+
+    def rechne(beginn: np.ndarray, oeffnung: np.ndarray, dauer: np.ndarray):
+        """Vorhersage (Mittel, obere Grenze) je Plan; Öffnung 0 = nichts tun."""
+        wirksam = np.tile(wirksam0, (len(beginn), 1))
+        for j in range(len(beginn)):
+            if oeffnung[j] > 0:
+                profil = rm.totbereich(puls_profil(float(oeffnung[j]), int(dauer[j]), u0), u0)
+                a = vor + 1 + int(beginn[j])  # „jetzt“ = mit der nächsten vollen Minute
+                wirksam[j, a:a + len(profil)] = profil[:max(0, vor + h - a)]
+        verzoegert = ((1 - f_tz) * wirksam[:, spalten - k_tz]
+                      + f_tz * wirksam[:, spalten - k_tz - 1])
+        stell = np.where(verzoegert > 0, verzoegert ** gamma * a_zukunft[None, :], 0.0)
+        mu, var = rm.vorhersagen_mehrere(
+            a0, a1, b, ia, gamma, ext.u, a_arr, *feste,
+            np.full(len(beginn), s, dtype=np.int64), xs, ps, q, hor, True,
+            np.ascontiguousarray(stell), m.hk_exp)
+        gerechnet[0] += len(beginn)
+        return mu, mu + v.anteil_oben * faktor[None, :] * np.sqrt(var + VAR_STUFE)
+
+    def fertig(e: Entscheidung) -> Entscheidung:
+        e.rechenzeit_ms = 1000.0 * (time.perf_counter() - t0)
+        e.ram_mb, e.plaene = ram_mb(), gerechnet[0]
+        return e
+
+    mu0, _oben0 = rechne(np.zeros(1), np.zeros(1), np.zeros(1))
+    ohne = float(np.nanmax(mu0[0, :90]))
+    # „nichts tun“ über die Zeit, in der ein Puls noch beginnen könnte
+    abw0 = mu0[0, :v.start_max_min + 1] - ziel
+    kosten_nichts = float((np.where(abw0 > 0, v.gewicht_ueber, 1.0) * abw0 * abw0).mean())
     erg = Entscheidung("warten", "", soll, temperatur, ohne_puls=ohne,
-                       verlauf=[float(x) for x in mu0[:90]])
+                       kosten_nichts=kosten_nichts, verlauf=[float(x) for x in mu0[0, :90]])
     auskuehlen = temperatur <= soll - v.auskuehlschutz
     if not math.isfinite(soll) or not math.isfinite(temperatur):
         erg.grund = "kein Soll oder kein Zustand"
@@ -148,64 +247,63 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
         erg.grund = "Fenster offen oder Lüften erkannt"
     elif d.u[-1] > 0:
         erg.grund = "Ventil ist offen"
-    elif temperatur >= ziel:
-        erg.grund = "am Ziel"
-    elif ohne >= ziel:
-        erg.grund = "Nachwärme reicht bis zum Ziel"
     elif float(a_arr[s]) < v.pause_a and not auskuehlen:
         erg.grund = "Nachtpause der Hausheizung laut Modell"
     if erg.grund:
-        return erg
+        return fertig(erg)
 
+    # alle Paare (Beginn, Öffnung); je Paar die Dauer per Dreiteilungssuche auf dem 5-s-Raster
+    oeffnungen = np.arange(u_min, 1.0 + 1e-9, v.oeffnung_schritt).round(4)
+    beginne = np.arange(0, v.start_max_min + 1, v.start_schritt_min)
+    p_beginn = np.repeat(beginne, len(oeffnungen))
+    p_oeffnung = np.tile(oeffnungen, len(beginne))
     alle_dauern = dauern(v)
-    gerechnet: dict[tuple[float, int], tuple[float, int, float, np.ndarray]] = {}
+    n = len(p_beginn)
 
-    def werte(oeffnung: float, i: int) -> tuple[float, int, float, np.ndarray]:
-        """(Spitze, Minuten bis zur Spitze, obere Grenze dort, Verlauf) für Dauer Nr. i."""
-        if (oeffnung, i) not in gerechnet:
-            mu, var = vorhersage(puls_profil(oeffnung, int(alle_dauern[i]), u0))
-            k = int(np.nanargmax(mu))
-            oben = float(mu[k] + v.anteil_oben * faktor[k] * math.sqrt(var[k] + VAR_STUFE))
-            gerechnet[(oeffnung, i)] = (float(mu[k]), k + 1, oben, mu)
-        return gerechnet[(oeffnung, i)]
+    def bewerte(nr: np.ndarray):
+        mu, oben = rechne(p_beginn, p_oeffnung, alle_dauern[nr])
+        return (mu, *zyklus_kosten(mu, oben, p_beginn + 1, ziel, grenze, v))
 
-    def erste(oeffnung: float, bedingung) -> int:
-        """Kleinste Dauer-Nr., für die `bedingung` gilt (wächst mit der Dauer); len = keine."""
-        lo, hi = 0, len(alle_dauern)
-        while lo < hi:
-            mitte = (lo + hi) // 2
-            if bedingung(werte(oeffnung, mitte)):
-                hi = mitte
-            else:
-                lo = mitte + 1
-        return lo
-
-    kandidaten = []
-    for oeffnung in np.arange(u_min, 1.0 + 1e-9, v.oeffnung_schritt):
-        oeffnung = round(float(oeffnung), 4)
-        zu_hoch = erste(oeffnung, lambda w: w[2] > grenze)  # ab hier über der oberen Grenze
-        if zu_hoch == 0:
-            continue  # schon der kürzeste Puls überschreitet die Grenze
-        am_ziel = erste(oeffnung, lambda w: w[0] >= ziel)
-        wahl = [i for i in (am_ziel - 1, am_ziel) if 0 <= i < min(zu_hoch, len(alle_dauern))]
-        if not wahl:
-            wahl = [zu_hoch - 1]
-        i = min(wahl, key=lambda i: abs(werte(oeffnung, i)[0] - ziel))
-        spitze, minuten, oben, _mu = werte(oeffnung, i)
-        kandidaten.append({"oeffnung": round(100 * oeffnung), "dauer_s": int(alle_dauern[i]),
-                           "spitze": round(spitze, 3), "spitze_min": minuten,
-                           "oben": round(oben, 3), "nr": i, "u": oeffnung})
-    erg.kandidaten = [{k: w for k, w in x.items() if k not in ("nr", "u")} for x in kandidaten]
-    if not kandidaten:
+    lo, hi = np.zeros(n, dtype=np.int64), np.full(n, len(alle_dauern) - 1, dtype=np.int64)
+    while int((hi - lo).max()) > 2:
+        drittel = (hi - lo) // 3
+        m1, m2 = lo + drittel, hi - drittel
+        k1, k2 = bewerte(m1)[1], bewerte(m2)[1]
+        # unendliche Kosten (obere Grenze verletzt) liegen bei den langen Dauern
+        links = (k1 <= k2) | ~np.isfinite(k2)
+        hi = np.where(links, m2 - 1, hi)
+        lo = np.where(links, lo, m1 + 1)
+        hi = np.maximum(hi, lo)
+    beste_nr, beste_kosten = lo.copy(), np.full(n, np.inf)
+    for versatz in range(3):
+        nr = np.minimum(lo + versatz, hi)
+        kosten = bewerte(nr)[1]
+        besser = kosten < beste_kosten
+        beste_nr, beste_kosten = np.where(besser, nr, beste_nr), np.where(besser, kosten,
+                                                                         beste_kosten)
+    mu, kosten, zyklus, k_spitze, spitze, hoechste = bewerte(beste_nr)
+    reihenfolge = np.argsort(kosten)[:5]
+    erg.kandidaten = [{"start_min": int(p_beginn[i]),
+                       "oeffnung": round(100 * float(p_oeffnung[i])),
+                       "dauer_s": int(alle_dauern[beste_nr[i]]), "kosten": float(kosten[i]),
+                       "spitze": round(float(spitze[i]), 3), "zyklus_min": int(zyklus[i])}
+                      for i in reihenfolge if np.isfinite(kosten[i])]
+    if not erg.kandidaten:
         erg.grund = "kein Puls bleibt unter der oberen Grenze"
-        return erg
-    naechste = min(abs(x["spitze"] - ziel) for x in kandidaten)
-    gleich = [x for x in kandidaten if abs(x["spitze"] - ziel) <= naechste + v.gleichstand]
-    beste = min(gleich, key=lambda x: (x["oeffnung"], abs(x["spitze"] - ziel)))
-    spitze, minuten, oben, mu = werte(beste["u"], beste["nr"])
-    if spitze <= ohne + 0.02:
-        erg.grund = "kein Puls hebt die Spitze (Hausheizung liefert nichts)"
-        return erg
-    return Entscheidung("puls", "Auskühlschutz" if auskuehlen else "unter dem Ziel", soll,
-                        temperatur, beste["oeffnung"], beste["dauer_s"], spitze, minuten, oben,
-                        ohne, [float(x) for x in mu[:max(minuten + 30, 60)]], erg.kandidaten)
+        return fertig(erg)
+    i = int(reihenfolge[0])
+    erg.kosten = float(kosten[i])
+    if kosten[i] >= kosten_nichts:
+        erg.grund = "nichts tun ist am besten"
+        return fertig(erg)
+    oeffnung, dauer = round(100 * float(p_oeffnung[i])), int(alle_dauern[beste_nr[i]])
+    if p_beginn[i] > 0:
+        erg.grund = f"Puls in {int(p_beginn[i])} min geplant ({oeffnung} % für {dauer} s)"
+        erg.start_min = int(p_beginn[i])
+        return fertig(erg)
+    return fertig(Entscheidung(
+        "puls", "Auskühlschutz" if auskuehlen else "kleinste Kosten", soll, temperatur,
+        oeffnung, dauer, 0, float(spitze[i]), int(k_spitze[i]), float(hoechste[i]), ohne,
+        float(kosten[i]), kosten_nichts,
+        verlauf=[float(x) for x in mu[i, :max(int(zyklus[i]) + 15, 60)]],
+        kandidaten=erg.kandidaten))

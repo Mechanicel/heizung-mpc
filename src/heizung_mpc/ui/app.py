@@ -169,6 +169,11 @@ def _seiten() -> tuple[tuple[str, str], ...]:
                    if not (konfig.app_mode == "prod" and s[0] == "/identifizierbarkeit"))
     if _stoerfaktor_sichtbar():
         seiten += (("/stoerfaktor", "Störfaktor"),)
+    if _navigation["eng"] is not None:
+        from .regler_seite import sichtbar as regler_sichtbar
+
+        if regler_sichtbar(_navigation["eng"]):
+            seiten += (("/regler", "Regler"),)
     if konfig.app_mode != "prod":
         from .kandidaten_seite import sichtbar as kandidaten_sichtbar
 
@@ -872,6 +877,9 @@ def starte(eng: Engine | None = None) -> None:
 
     _navigation["eng"] = eng
     stoerfaktor_einrichten(eng, _kopf)
+    from .regler_seite import einrichten as regler_einrichten
+
+    regler_einrichten(eng, _kopf)
     _auswertungsseiten_einrichten(eng)
     if konfig.app_mode != "prod":
         from .kandidaten_seite import einrichten as kandidaten_einrichten

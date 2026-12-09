@@ -42,6 +42,7 @@ from .schreiben import Schreiber
 TAKT_S = 60
 VERSATZ_S = 10  # so viele Sekunden nach der vollen Minute beginnt eine Runde
 MAX_ALTER_MIN = 4  # ältere Daten: nicht planen
+ZIEL_RECHENZEIT_S = 2.0  # Planung aller Räume je Runde; darüber wird es gemeldet
 DATEN_FEHLEN_MIN = 20  # so lange ohne frische Daten: gesteuerten Raum zurückgeben
 # in dieser Zeit holt der Dienst keine Daten (der tägliche Lauf braucht die Sperre)
 TAEGLICH_VON, TAEGLICH_BIS = (4, 28), (4, 40)
@@ -140,6 +141,7 @@ def runde(eng, ha, schreiber: Schreiber | None, namen: Namen | None,
         exportiere_db(ha, eng, parquet=False, ausgabe=still)
         bereite_auf(eng, ausgabe=still)
     erg: dict[str, Entscheidung | None] = {}
+    beginn = time.perf_counter()
     for k in RAEUME:
         z = zustand.setdefault(k, RaumZustand())
         steuert = namen is not None and schreiber is not None and (
@@ -153,6 +155,10 @@ def runde(eng, ha, schreiber: Schreiber | None, namen: Namen | None,
             erg[k] = None
             ausgabe(f"{k}: Fehler {type(e).__name__}: {e}")
             protokolliere(eng, k, "fehler", steuert, {"fehler": f"{type(e).__name__}: {e}"[:500]})
+    dauer = time.perf_counter() - beginn
+    if dauer > ZIEL_RECHENZEIT_S:
+        ausgabe(f"Planung aller Räume brauchte {dauer:.1f} s (Ziel: unter "
+                f"{ZIEL_RECHENZEIT_S:.0f} s)")
     return erg
 
 
@@ -199,8 +205,10 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
         return None  # ein Puls läuft oder wirkt nach: nicht nachstellen
     e = plane(d, m, c, soll)
     if e.art != "puls":
-        _warten(eng, k, z, steuert, jetzt, e.grund, {"soll": soll, "temperatur": e.temperatur,
-                                                     "ohne_puls": e.ohne_puls})
+        _warten(eng, k, z, steuert, jetzt, e.grund, {
+            "soll": soll, "temperatur": e.temperatur, "ohne_puls": e.ohne_puls,
+            "kosten": e.kosten, "kosten_nichts": e.kosten_nichts, "kandidaten": e.kandidaten,
+            "rechenzeit_ms": e.rechenzeit_ms, "ram_mb": e.ram_mb, "plaene": e.plaene})
         return e
     daten = e.als_dict() | {"modell_id": modell_id, "vorher": ist}
     if steuert and schreiber is not None:
@@ -218,10 +226,12 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
 
 def _warten(eng, k: str, z: RaumZustand, steuert: bool, jetzt: pd.Timestamp, grund: str,
             daten: dict) -> None:
-    """Warten nur protokollieren, wenn sich der Grund ändert oder alle 15 min."""
+    """Warten nur protokollieren, wenn sich der Grund ändert oder alle 15 min („Puls in
+    … min geplant“ zählt dabei als ein Grund)."""
     alt = z.letzter_eintrag is None or (jetzt - z.letzter_eintrag) >= pd.Timedelta(
         minutes=WARTEN_NEU_MIN)
-    if grund != z.letzter_grund or alt:
+    kurz = lambda g: "Puls geplant" if g.startswith("Puls in") else g
+    if kurz(grund) != kurz(z.letzter_grund) or alt:
         protokolliere(eng, k, "plan", steuert, {"grund": grund, **daten})
         z.letzter_grund, z.letzter_eintrag = grund, jetzt
 

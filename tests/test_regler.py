@@ -141,28 +141,52 @@ def test_untergrenze_haelt_abstand_zum_totbereich() -> None:
     assert planer.untergrenze(frisch, _modell(), v)[0] == pytest.approx(0.35)
 
 
-def test_planer_waehlt_einen_puls_zum_ziel_unter_der_oberen_grenze() -> None:
+def test_planer_waehlt_einen_puls_mit_den_kleinsten_kosten() -> None:
     d, m = _daten(19.0), _modell()
     e = planer.plane(d, m, C, soll=20.0)
-    assert e.art == "puls" and e.grund == "unter dem Ziel"
+    assert e.art == "puls" and e.start_min == 0
     assert 25 <= e.oeffnung <= 100 and 30 <= e.dauer_s <= 1800 and e.dauer_s % 5 == 0
-    assert e.oben <= 20.1 + 1e-9 and e.spitze <= 19.9 + 0.05 and e.spitze > e.ohne_puls + 0.05
-    assert e.spitze_min >= 1 and len(e.verlauf) >= 60 and e.kandidaten
-    # bei Gleichstand der kleinste Motorweg: keine kleinere Öffnung kommt gleich nah ans Ziel
-    naeher = [k for k in e.kandidaten if k["oeffnung"] < e.oeffnung
-              and abs(k["spitze"] - 19.9) <= abs(e.spitze - 19.9) + 0.02]
-    assert not naeher
-    daten = e.als_dict()
-    assert json.dumps(daten) and daten["oeffnung"] == e.oeffnung
-    # ein längerer Puls derselben Öffnung überschritte Ziel oder Grenze, ein kürzerer bliebe
-    # weiter darunter: Die Vorhersage steigt mit der Dauer
+    assert e.oben <= 20.1 + 1e-9 and e.spitze > e.ohne_puls + 0.05
+    assert e.kosten < e.kosten_nichts and e.spitze_min >= 1 and len(e.verlauf) >= 60
+    assert e.kandidaten[0]["oeffnung"] == e.oeffnung and e.kandidaten[0]["dauer_s"] == e.dauer_s
+    assert e.plaene > 500 and e.rechenzeit_ms > 0
+    assert json.dumps(e.als_dict())
+    # ein niedrigeres Soll verlangt einen kleineren Puls
     kurz = planer.plane(d, m, C, soll=19.6)
     assert kurz.art == "puls" and kurz.spitze < e.spitze
+    # die Strafe je Puls macht Pulse seltener: Mit sehr hoher Strafe lohnt sich jetzt keiner
+    teuer = planer.plane(_daten(19.8), m, C, 20.0, planer.Vorgaben(strafe_puls=50.0))
+    assert teuer.art == "warten"
+
+
+def test_zyklus_kosten_vergleicht_je_minute_und_haelt_die_obere_grenze() -> None:
+    v = planer.Vorgaben(strafe_puls=0.02)
+    h = 60
+    minute = np.arange(h)
+    ziel, grenze = 19.9, 20.1
+    nichts = np.full(h, 19.7)  # bleibt 0,2 K unter dem Ziel
+    klein = 19.7 + 0.25 * np.exp(-((minute - 15) / 8.0) ** 2)  # Spitze knapp über dem Ziel
+    gross = 19.7 + 0.60 * np.exp(-((minute - 20) / 10.0) ** 2)  # Spitze 0,4 K über dem Ziel
+    mu = np.vstack([nichts, klein, gross])
+    oben = mu + 0.1
+    kosten, zyklus, k_spitze, spitze, hoechste = planer.zyklus_kosten(
+        mu, oben, np.array([1, 1, 1]), ziel, grenze, v)
+    assert spitze[1] == pytest.approx(19.95, abs=0.01) and k_spitze[1] == 16
+    assert zyklus[1] > k_spitze[1]  # der Zyklus endet, wenn die Vorhersage wieder am Ziel ist
+    assert kosten[1] < kosten[0]  # der kleine Puls ist besser als 0,2 K zu kalt zu bleiben
+    assert np.isinf(kosten[2]) and hoechste[2] > grenze  # obere Grenze überschritten
+    # über dem Ziel zählt doppelt
+    drueber, drunter = np.full((1, h), ziel + 0.1), np.full((1, h), ziel - 0.1)
+    k_o = planer.zyklus_kosten(drueber, drueber, np.array([1]), ziel, 99.0, v)[0][0]
+    k_u = planer.zyklus_kosten(drunter, drunter, np.array([1]), ziel, 99.0, v)[0][0]
+    assert k_o > k_u
 
 
 def test_planer_wartet_mit_begruendung() -> None:
     m = _modell()
-    assert planer.plane(_daten(20.2), m, C, 20.0).grund == "am Ziel"
+    warm = planer.plane(_daten(20.4), m, C, 20.0)
+    assert warm.art == "warten" and warm.grund in ("nichts tun ist am besten",
+                                                   "kein Puls bleibt unter der oberen Grenze")
     assert planer.plane(_daten(19.0, fenster_ab=880), m, C, 20.0).grund.startswith("Fenster")
     assert planer.plane(_daten(19.0), m, C, float("nan")).grund.startswith("kein Soll")
     # nachts (Pause der Hausheizung laut Modell) wird nicht geheizt …
@@ -344,3 +368,24 @@ def test_probe_haelt_den_raum_unter_der_oberen_grenze() -> None:
     k = erg["modell"]
     assert k["heizphasen"] == len(erg["pulse"]) and k["ueber_max"] <= 0.2 + 1e-9
     assert erg["heute"]["heizphasen"] == 0 and 0 < erg["tage"] < 1
+
+
+def test_seite_regler_beschreibt_den_stand() -> None:
+    pytest.importorskip("nicegui")
+    from heizung_mpc.ui.regler_seite import raum_text
+
+    ts = pd.Timestamp("2030-01-07 08:15", tz="Europe/Berlin")
+    stand = {"letzter": {"ts": ts, "art": "plan", "steuert": True, "daten": {"grund": "am Ziel"}},
+             "puls": {"ts": ts, "steuert": True, "daten": {
+                 "oeffnung": 35, "dauer_s": 65, "temperatur": 19.62, "soll": 20.0,
+                 "spitze": 19.88, "spitze_min": 14, "oben": 20.07}},
+             "gemessen_max": 19.8,
+             "zurueck": {"ts": ts, "daten": {"grund": "Test"}},
+             "heute": {"pulse": 3, "probe": 0, "fehler": 0}}
+    zeilen = raum_text(stand)
+    assert zeilen[0].startswith("Es steuert: Modell.") and "am Ziel" in zeilen[0]
+    assert "35 % für 65 s" in zeilen[1] and "Spitze 19,88 °C nach 14 min" in zeilen[1]
+    assert "gemessen seither höchstens 19,8 °C" in zeilen[1]
+    assert zeilen[2].endswith("Test") and zeilen[3].startswith("Heute: 3 Pulse")
+    assert raum_text({"letzter": {"ts": ts, "art": "puls", "steuert": False, "daten": {}}})[
+        0].startswith("Es steuert: Blueprint")

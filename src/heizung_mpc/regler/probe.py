@@ -28,6 +28,8 @@ from ..modell.raumdaten import RaumDaten, lade_raumdaten
 from .planer import Vorgaben, plane, puls_profil, untergrenze
 
 VORLAUF = pd.Timedelta(hours=24)
+AUFHEIZEN_UNTER = 0.5  # K unter Soll beim Planen: Der Puls zählt als Aufheizen, sonst Halten
+SPRUNG_MIN = 90  # so lange nach einem Soll-Sprung nach oben zählt ein Puls als Aufheizen
 
 
 def soll_verlauf(d: RaumDaten) -> np.ndarray:
@@ -49,12 +51,15 @@ def probe_raum(d: RaumDaten, m, c: dict, von: pd.Timestamp, bis: pd.Timestamp,
     v = v or Vorgaben()
     d = d.ausschnitt(von - VORLAUF, bis)
     soll = soll_verlauf(d)
+    sprung = np.zeros(len(soll), dtype=bool)
+    for i in np.flatnonzero(np.diff(soll) > 0.05) + 1:
+        sprung[i:i + SPRUNG_MIN] = True
     i0 = int(d.index.searchsorted(von))
     u = d.u.copy()
     u[i0:] = 0.0
     m_ohne = mit_rauschen(m, 0.0)
     sim = _strecke(d, m_ohne, u)
-    pulse, gruende = [], {}
+    pulse, gruende, zeiten, ram = [], {}, [], []
     gesperrt_bis = i0
     a_arr = m.a_verlauf(d)
     for i in range(i0, len(d.u) - 2):
@@ -62,40 +67,60 @@ def probe_raum(d: RaumDaten, m, c: dict, von: pd.Timestamp, bis: pd.Timestamp,
             continue
         bisher = sim.ausschnitt(d.index[0], d.index[i] + pd.Timedelta(minutes=1))
         e = plane(bisher, m, c, float(soll[i]), v)
+        zeiten.append(e.rechenzeit_ms)
+        ram.append(e.ram_mb)
         if e.art != "puls":
-            gruende[e.grund] = gruende.get(e.grund, 0) + 1
+            grund = "Puls später geplant" if e.grund.startswith("Puls in") else e.grund
+            gruende[grund] = gruende.get(grund, 0) + 1
             continue
         profil = puls_profil(e.oeffnung / 100.0, e.dauer_s, untergrenze(bisher, m, v)[1])
         ende = min(i + 1 + len(profil), len(u))
         u[i + 1:ende] = profil[:ende - i - 1]
         sim = _strecke(d, m_ohne, u)
         gesperrt_bis = i + max(e.spitze_min, 1)
+        aufheizen = bool(sprung[i] or e.temperatur <= e.soll - AUFHEIZEN_UNTER)
         pulse.append({"zeit": d.index[i], "tag": str(d.index[i].date()),
                       "oeffnung": e.oeffnung, "dauer_s": e.dauer_s, "soll": e.soll,
                       "temperatur": e.temperatur, "spitze": e.spitze,
                       "spitze_min": e.spitze_min, "oben": e.oben, "grund": e.grund,
+                      "art": "Aufheizen" if aufheizen else "Halten",
                       "pause": bool(a_arr[i] < v.pause_a)})
     t = slice(i0, len(d.u))
     offen = d.fenster_offen()[t] | sim.lueften_erkannt()[0][t]
+    zeiten_a = np.array(zeiten, dtype=float)
     return {"raum": d.kuerzel, "pulse": pulse, "gruende": gruende,
             "modell": _kennzahlen(sim.fuehler[t], soll[t], u[t], offen, a_arr[t], v),
             "heute": _kennzahlen(d.fuehler[t], soll[t], d.u[t], offen, a_arr[t], v),
-            "tage": (len(d.u) - i0) / 1440.0}
+            "tage": (len(d.u) - i0) / 1440.0,
+            "rechnen": {"entscheidungen": len(zeiten),
+                        "median_ms": float(np.median(zeiten_a)) if len(zeiten_a) else None,
+                        "p95_ms": float(np.quantile(zeiten_a, 0.95)) if len(zeiten_a) else None,
+                        "max_ms": float(zeiten_a.max()) if len(zeiten_a) else None,
+                        "ram_mb": float(np.nanmax(ram)) if np.isfinite(ram).any() else None}}
 
 
 def _kennzahlen(fuehler: np.ndarray, soll: np.ndarray, u: np.ndarray, offen: np.ndarray,
                 a: np.ndarray, v: Vorgaben) -> dict:
-    """Kennzahlen eines Verlaufs: Heizphasen, Motorbewegungen, Lage zum Soll (ohne Lüften
-    und Nachtpause)."""
+    """Kennzahlen eines Verlaufs: Heizphasen, Motorbewegungen, Stufenwechsel des Fühlers,
+    Lage zum Soll (ohne Lüften und Nachtpause)."""
     f = pd.Series(fuehler).ffill().to_numpy()
     gilt = ~offen & (a >= v.pause_a) & np.isfinite(f) & np.isfinite(soll)
     an = u > 0
     beginne = int((an & ~np.r_[False, an[:-1]]).sum())
     bewegungen = int((np.abs(np.diff(u)) > 0.005).sum())
     abw = f - soll
+    wechsel = np.r_[False, np.abs(np.diff(f)) > 0.05] & gilt
+    # „Halten“: Soll seit 90 min unverändert und der Fühler höchstens 0,4 K daneben
+    ruhig = gilt & (np.abs(abw) <= 0.4 + 1e-9) & (pd.Series(soll).rolling(
+        90, min_periods=1).std().fillna(0.0).to_numpy() < 1e-6)
     return {"heizphasen": beginne, "bewegungen": bewegungen,
             "heizminuten": int(an.sum()),
             "groesste_oeffnung": float(u.max() * 100) if len(u) else 0.0,
+            "stufenwechsel": int(wechsel.sum()),
+            "stufenwechsel_halten_je_h": (float((wechsel & ruhig).sum() / ruhig.sum() * 60)
+                                          if ruhig.any() else float("nan")),
+            "auf_soll_anteil": float((np.abs(abw[ruhig]) < 0.05).mean()) if ruhig.any()
+            else float("nan"),
             "ueber_max": float(np.nanmax(abw[gilt])) if gilt.any() else float("nan"),
             "ueber_02_anteil": float((abw[gilt] > 0.2).mean()) if gilt.any() else float("nan"),
             "unter_04_anteil": float((abw[gilt] < -0.4).mean()) if gilt.any() else float("nan"),
@@ -111,10 +136,11 @@ def _w_raum(k: str, von_iso: str, bis_iso: str) -> dict:
                      pd.Timestamp(bis_iso))
     for p in erg["pulse"]:
         p["zeit"] = str(p["zeit"])
-    kurz = erg["modell"]
+    kurz, r = erg["modell"], erg["rechnen"]
     return erg | {"k": k, "modell_id": modell_id, "struktur": m.struktur.name, "protokoll": [
         (f"  {k}: {len(erg['pulse'])} Pulse in {erg['tage']:.1f} Tagen, größte Öffnung "
-        f"{kurz['groesste_oeffnung']:.0f} %, höchstens {kurz['ueber_max']:+.2f} K zum Soll")]}
+        f"{kurz['groesste_oeffnung']:.0f} %, höchstens {kurz['ueber_max']:+.2f} K zum Soll; "
+        f"Rechenzeit je Entscheidung Median {r['median_ms']:.0f} ms, größte {r['max_ms']:.0f} ms")]}
 
 
 def _z(v, stellen: int = 2, einheit: str = "") -> str:
@@ -123,57 +149,89 @@ def _z(v, stellen: int = 2, einheit: str = "") -> str:
     return f"{v:.{stellen}f}".replace(".", ",") + einheit
 
 
+def _tab(kopf: list[str], zeilen: list[list[str]]) -> list[str]:
+    return ["| " + " | ".join(kopf) + " |", "|" + "---|" * len(kopf),
+            *("| " + " | ".join(z) + " |" for z in zeilen), ""]
+
+
 def bericht(ergebnisse: list[dict], von: pd.Timestamp, bis: pd.Timestamp) -> Path:
     v = Vorgaben()
     t = ["# Probe des Planers auf den bisherigen Tagen", "",
          (f"Zeitraum {von:%d.%m. %H:%M} bis {bis:%d.%m. %H:%M}. Strecke = aktives Modell ohne "
           "Rauschen, echte Eingänge und echtes Soll; der Planer sieht nur die Fühlermeldungen "
           "(0,2-K-Raster). „heute“: der heutige Regler in denselben Tagen (gemessen). Lage zum "
-          "Soll ohne Zeiten mit Lüften und ohne die Nachtpause der Hausheizung. Kein Vergleich "
-          "der Regelgüte: Im Modell stimmt die Strecke genau, in der Wohnung nicht."), ""]
-    kopf = ["Raum", "Modell", "", "Heizphasen je Tag", "Motorbewegungen je Tag",
-            "Heizminuten je Tag", "größte Öffnung", "höchster Wert über Soll",
-            "Zeit über Soll + 0,2", "Zeit unter Soll − 0,4", "mittlere Abweichung"]
+          "Soll und Stufenwechsel ohne Zeiten mit Lüften und ohne die Nachtpause der "
+          "Hausheizung. Kein Vergleich der Regelgüte: Im Modell stimmt die Strecke genau, in "
+          "der Wohnung nicht."), "",
+         (f"**Vorgaben und Gewichte:** Ziel Soll − {_z(v.ziel_unter_soll, 1)} K; harte obere "
+          f"Grenze Soll + {_z(v.grenze_ueber_soll, 1)} K (oberes Ende des mittleren "
+          "80-%-Bereichs). Kosten je Minute: quadrierte Abweichung vom Ziel, über dem Ziel "
+          f"× {_z(v.gewicht_ueber, 0)} („lieber etwas drunter“). Strafe je Puls (zwei "
+          f"Ventilbewegungen): {_z(v.strafe_puls, 2)} K²·min – so viel wie 0,05 K Abweichung "
+          "über 8 min; klein genug, dass der ruhige Raum Vorrang hat, groß genug, dass sich "
+          "Kleinstpulse nicht lohnen. Verglichen werden die mittleren Kosten je Minute über "
+          "den Zyklus eines Pulses (bis die Vorhersage wieder am Ziel ist). Öffnung ab "
+          f"{v.oeffnung_min:.0%} und Totbereich + {v.abstand:.0%} (nach einer Kalibrierung + "
+          f"{v.abstand_frisch:.0%}), Dauer {v.dauer_min_s} bis {v.dauer_max_s} s in "
+          f"{v.dauer_schritt_s}-s-Schritten, Beginn jetzt oder bis {v.start_max_min} min "
+          "später."), ""]
+    kopf = ["Raum", "Modell", "", "Heizphasen je Tag", "Ventilbewegungen je Tag",
+            "Heizminuten je Tag", "größte Öffnung", "Stufenwechsel des Fühlers je Tag",
+            "Stufenwechsel je Stunde beim Halten", "Zeit genau auf Soll beim Halten",
+            "höchster Wert über Soll", "Zeit über Soll + 0,2", "Zeit unter Soll − 0,4",
+            "mittlere Abweichung"]
     zeilen = []
     for e in ergebnisse:
         for name, k in (("Planer (Modellwelt)", e["modell"]), ("heute (gemessen)", e["heute"])):
             zeilen.append([e["k"], e["struktur"], name, _z(k["heizphasen"] / e["tage"], 1),
                            _z(k["bewegungen"] / e["tage"], 1),
                            _z(k["heizminuten"] / e["tage"], 0),
-                           _z(k["groesste_oeffnung"], 0, " %"), _z(k["ueber_max"], 2, " K"),
+                           _z(k["groesste_oeffnung"], 0, " %"),
+                           _z(k["stufenwechsel"] / e["tage"], 1),
+                           _z(k["stufenwechsel_halten_je_h"], 2),
+                           _z(100 * k["auf_soll_anteil"], 0, " %"), _z(k["ueber_max"], 2, " K"),
                            _z(100 * k["ueber_02_anteil"], 1, " %"),
                            _z(100 * k["unter_04_anteil"], 1, " %"), _z(k["abweichung"], 2, " K")])
-    t += ["| " + " | ".join(kopf) + " |", "|" + "---|" * len(kopf),
-          *("| " + " | ".join(z) + " |" for z in zeilen), ""]
-    t += ["## Pulse des Planers", ""]
-    kopf = ["Raum", "Pulse", "Öffnung (kleinste / Median / größte)",
-            "Dauer in s (kürzeste / Median / längste)", "über 50 % Öffnung", "länger als 15 min",
+    t += _tab(kopf, zeilen)
+    t += ["## Pulse des Planers: Halten und Aufheizen", "",
+          (f"Aufheizen: Der Raum lag beim Planen mindestens {_z(AUFHEIZEN_UNTER, 1)} K unter "
+           f"Soll oder das Soll war in den {SPRUNG_MIN} min davor gestiegen; sonst Halten. "
+           "Abstand: Zeit zwischen zwei Haltepulsen (bis 3 h)."), ""]
+    kopf = ["Raum", "Art", "Pulse je Tag", "Abstand (Median, min)",
+            "Öffnung (kleinste / Median / größte)", "Dauer in s (kürzeste / Median / längste)",
             "in der Nachtpause", "Spitze minus Soll (Median)", "obere Grenze minus Soll (größte)"]
     zeilen = []
     for e in ergebnisse:
-        p = pd.DataFrame(e["pulse"])
-        if p.empty:
-            zeilen.append([e["k"], "0", *["–"] * 7])
-            continue
-        zeilen.append([e["k"], str(len(p)),
-                       (f"{p['oeffnung'].min():.0f} / {p['oeffnung'].median():.0f} / "
-                       f"{p['oeffnung'].max():.0f} %"),
-                       (f"{p['dauer_s'].min():.0f} / {p['dauer_s'].median():.0f} / "
-                       f"{p['dauer_s'].max():.0f}"),
-                       str(int((p["oeffnung"] > 50).sum())), str(int((p["dauer_s"] > 900).sum())),
-                       str(int(p["pause"].sum())),
-                       _z(float((p["spitze"] - p["soll"]).median()), 2, " K"),
-                       _z(float((p["oben"] - p["soll"]).max()), 2, " K")])
-    t += ["| " + " | ".join(kopf) + " |", "|" + "---|" * len(kopf),
-          *("| " + " | ".join(z) + " |" for z in zeilen), ""]
+        alle = pd.DataFrame(e["pulse"])
+        for art in ("Halten", "Aufheizen"):
+            p = alle[alle["art"] == art] if len(alle) else alle
+            if p.empty:
+                zeilen.append([e["k"], art, "0", *["–"] * 6])
+                continue
+            abstand = pd.to_datetime(p["zeit"]).diff().dt.total_seconds() / 60
+            abstand = abstand[(abstand > 0) & (abstand <= 180)]
+            zeilen.append([e["k"], art, _z(len(p) / e["tage"], 1),
+                           _z(float(abstand.median()), 0) if len(abstand) else "–",
+                           (f"{p['oeffnung'].min():.0f} / {p['oeffnung'].median():.0f} / "
+                            f"{p['oeffnung'].max():.0f} %"),
+                           (f"{p['dauer_s'].min():.0f} / {p['dauer_s'].median():.0f} / "
+                            f"{p['dauer_s'].max():.0f}"),
+                           str(int(p["pause"].sum())),
+                           _z(float((p["spitze"] - p["soll"]).median()), 2, " K"),
+                           _z(float((p["oben"] - p["soll"]).max()), 2, " K")])
+    t += _tab(kopf, zeilen)
+    t += ["## Rechenzeit des Planers", "",
+          ("Je Entscheidung eines Raums (Filter über 36 h und alle Pläne im übersetzten Kern), "
+           "gemessen in dieser Probe bei niedriger Priorität und vier Räumen gleichzeitig."), ""]
+    t += _tab(["Raum", "Entscheidungen", "Median", "95 %", "größte", "Arbeitsspeicher"],
+              [[e["k"], str(e["rechnen"]["entscheidungen"]), _z(e["rechnen"]["median_ms"], 0, " ms"),
+                _z(e["rechnen"]["p95_ms"], 0, " ms"), _z(e["rechnen"]["max_ms"], 0, " ms"),
+                _z(e["rechnen"]["ram_mb"], 0, " MB")] for e in ergebnisse])
     t += ["## Warum nicht geheizt wurde (Minuten je Grund)", ""]
     for e in ergebnisse:
         t.append(f"- **{e['k']}:** " + ", ".join(
             f"{g} {n}" for g, n in sorted(e["gruende"].items(), key=lambda x: -x[1])))
-    t += ["", (f"Vorgaben: Ziel Soll − {_z(v.ziel_unter_soll, 1)} K, obere Grenze Soll + "
-               f"{_z(v.grenze_ueber_soll, 1)} K, Öffnung ab {v.oeffnung_min:.0%} und Totbereich + "
-               f"{v.abstand:.0%} (nach Kalibrierung + {v.abstand_frisch:.0%}), Dauer "
-               f"{v.dauer_min_s} bis {v.dauer_max_s} s in {v.dauer_schritt_s}-s-Schritten."), ""]
+    t.append("")
     ziel = modell_ordner() / "regler"
     ziel.mkdir(parents=True, exist_ok=True)
     (ziel / "probe.md").write_text("\n".join(t) + "\n", encoding="utf-8")

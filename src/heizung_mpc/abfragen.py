@@ -302,6 +302,53 @@ def vorhersage_verlauf(eng: Engine, raum: str, zeitpunkt: pd.Timestamp,
 # ---------------------------------------------------------------- Modell
 
 
+def regler_stand(eng: Engine) -> dict | None:
+    """Stand der direkten Steuerung je Raum aus dem Protokoll des Reglers: letzter Eintrag,
+    letzter (geplanter) Puls mit Vorhersage und Messung seither, letzte Rückschaltung, Zahlen
+    von heute. None, wenn noch nichts protokolliert ist."""
+    with eng.connect() as c:
+        if c.execute(text("SELECT count(*) FROM regler_protokoll")).scalar() == 0:
+            return None
+
+        def letzter(raum: str, bedingung: str = "") -> dict | None:
+            z = c.execute(text(
+                "SELECT ts, art, steuert, daten FROM regler_protokoll WHERE raum = :r "
+                + bedingung + " ORDER BY id DESC LIMIT 1"), {"r": raum}).first()
+            return None if z is None else {
+                "ts": pd.Timestamp(z.ts).tz_convert(TZ), "art": z.art, "steuert": z.steuert,
+                "daten": z.daten}
+
+        heute = pd.Timestamp.now(tz=TZ).normalize().tz_convert("UTC")
+        erg: dict = {}
+        for k in RAEUME:
+            s = {"letzter": letzter(k), "puls": letzter(k, "AND art = 'puls'"),
+                 "zurueck": letzter(k, "AND art = 'zurueck'")}
+            if s["letzter"] is None:
+                continue
+            z = c.execute(text(
+                "SELECT count(*) FILTER (WHERE art = 'puls' AND steuert) AS pulse, "
+                "count(*) FILTER (WHERE art = 'puls' AND NOT steuert) AS probe, "
+                "count(*) FILTER (WHERE art = 'fehler') AS fehler FROM regler_protokoll "
+                "WHERE raum = :r AND ts >= :t"), {"r": k, "t": heute}).first()
+            s["heute"] = {"pulse": z.pulse, "probe": z.probe, "fehler": z.fehler}
+            erg[k] = s
+    for k, s in erg.items():
+        puls = s["puls"]
+        if puls is None or not puls["daten"].get("verlauf"):
+            continue
+        start = puls["ts"].floor("min")
+        vorhersage = puls["daten"]["verlauf"]
+        zeit = start + pd.to_timedelta(range(1, len(vorhersage) + 1), unit="min")
+        m = rohwerte.lade_minuten(eng, k, start, zeit[-1] + pd.Timedelta(minutes=1))
+        gemessen = m["fuehler_korr"].ffill().reindex(zeit) if len(m) else pd.Series(
+            float("nan"), index=zeit)
+        s["verlauf"] = pd.DataFrame({"vorhersage": vorhersage, "gemessen": gemessen.to_numpy()},
+                                    index=zeit)
+        werte = gemessen.dropna()
+        s["gemessen_max"] = float(werte.max()) if len(werte) else None
+    return erg or None
+
+
 def kandidaten_stand() -> dict | None:
     """Stand der laufenden Kandidaten-Bewertung im Labor (vom Lauf `kandidaten --schritte
     nacht` abgelegt), dazu was im Labor aktiv geschaltet ist; None, wenn nichts vorliegt."""
