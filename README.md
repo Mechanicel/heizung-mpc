@@ -41,6 +41,9 @@ Rohdaten werden zusätzlich tageweise als Parquet archiviert (`PARQUET_ARCHIV=tr
 Harte Ausschlüsse (Zeiträume, die nicht in den Modell-Fit dürfen) stehen in
 `privat/config/ausschluesse.toml`; Format siehe `config/ausschluesse.beispiel.toml`. Nach einer
 Änderung dort: `uv run heizung-mpc aufbereiten --voll`.
+Raumeigene Fensterkontakte, die später dazukommen, stehen in `privat/config/fenster.toml`
+(Format: `config/fenster.beispiel.toml`); sie werden dann mit abgerufen und ersetzen für den
+Raum ab ihrer ersten Meldung den bisherigen Fenster-Eingang.
 
 ## Aufbau des Codes
 Datenfluss: Home Assistant → `rohwerte` → `minuten` (1-Minuten-Raster je Raum) → Raummodell

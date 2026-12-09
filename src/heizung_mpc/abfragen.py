@@ -11,7 +11,7 @@ import pandas as pd
 from sqlalchemy import Engine, text
 
 from .db import rohwerte
-from .entitaeten import FENSTER, RAEUME, RAUMNAMEN
+from .entitaeten import FENSTER, RAEUME, RAUMNAMEN, eigene_fensterkontakte
 from .konfig import TZ
 
 
@@ -127,9 +127,13 @@ def live_werte(ha) -> dict[str, dict]:
             return None
 
     erg = {}
+    eigene = eigene_fensterkontakte()
     for k, r in RAEUME.items():
         klima = zustaende.get(f"climate.thermostat_{r}", {})
-        fenster = zustaende.get(FENSTER[k], {}).get("state")
+        # raumeigene Kontakte der privaten Konfiguration: offen, wenn mindestens einer offen ist
+        kontakte = [zustaende.get(e, {}).get("state") for e in eigene.get(k, ())]
+        fenster = ("on" if "on" in kontakte else "off") if any(
+            z in ("on", "off") for z in kontakte) else zustaende.get(FENSTER[k], {}).get("state")
         erg[k] = {
             "temperatur": zahl(f"sensor.temperatursensor_{r}_temperature"),
             "soll": zahl(f"climate.thermostat_{r}", "temperature"),

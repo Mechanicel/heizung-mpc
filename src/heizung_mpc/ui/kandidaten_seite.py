@@ -44,9 +44,11 @@ def raum_zeilen(stand: dict, raum: str) -> list[dict]:
     basis = stand["basis"].get(raum)
     if basis is None:
         return []
-    gewaehlt = stand["auswahl"].get(raum, {}).get("gewaehlt")
+    wahl = stand["auswahl"].get(raum, {})
+    gewaehlt, beste = wahl.get("gewaehlt"), wahl.get("beste")
     zeilen = [{"name": "Basis (aktiv)", "haupt": _z(basis["haupt"]), "gegen": "–",
-               "regel": "–", "besser": "–", "stufe1": f"{basis['stufe1']:.0%}",
+               "regel": "–", "spitze": "–", "groessen": "–", "gegen_beste": "–",
+               "stufe1": f"{basis['stufe1']:.0%}",
                "alle": _z(basis["abweichung"]), "starts": str(int(basis["n_ungestoert"]))}]
     kandidaten = sorted((z for z in stand["zeilen"] if z["raum"] == raum),
                         key=lambda z: z["haupt"] if math.isfinite(z["haupt"]) else 9.0)
@@ -55,8 +57,10 @@ def raum_zeilen(stand: dict, raum: str) -> list[dict]:
             "name": z["name"] + (" ← gewählt" if z["name"] == gewaehlt else ""),
             "haupt": _z(z["haupt"]), "gegen": _intervall(z, "ungestoert"),
             "regel": "erfüllt" if z.get("erfuellt") else "nicht erfüllt",
-            "besser": ", ".join("mit Änderung" if s == "Änderung" else s
-                                for s in z.get("besser", [])) or "–",
+            "spitze": ("ja (beste)" if z["name"] == beste else "ja") if z.get("spitze")
+            else "–",
+            "groessen": str(z["groessen"]) if z.get("groessen") is not None else "–",
+            "gegen_beste": _intervall(z, "beste"),
             "stufe1": f"{z['stufe1']:.0%}" if math.isfinite(z["stufe1"]) else "–",
             "alle": _z(z["abweichung"]), "starts": str(int(z["n_ungestoert"]))})
     return zeilen
@@ -64,7 +68,8 @@ def raum_zeilen(stand: dict, raum: str) -> list[dict]:
 
 SPALTEN = (("name", "Kombination"), ("haupt", "ohne gestörte Starts (K)"),
            ("gegen", "Differenz gegen Basis [90 %]"), ("regel", "Regel gegen Basis"),
-           ("besser", "belegbar besser in"), ("stufe1", "Stufe 1"),
+           ("spitze", "Spitzengruppe"), ("groessen", "geschätzte Größen"),
+           ("gegen_beste", "Differenz gegen die beste [90 %]"), ("stufe1", "Stufe 1"),
            ("alle", "mit Änderung, alle Starts (K)"), ("starts", "Starts"))
 
 
@@ -85,9 +90,11 @@ def einrichten(kopf: Callable[[str], None]) -> None:
                 f"Gerechnet am {stand['erzeugt']}.").classes("text-slate-600")
             ui.label(
                 "Hauptkennzahl: mittlere Abweichung der Vorhersage nach 60 min, Starts mit "
-                "Änderung, ohne gestörte Starts (Kochen, Fenster, Lüften bis zum Ziel). Gewählt "
-                "ist je Raum die Kombination mit der kleinsten Hauptkennzahl unter denen, die "
-                "gegen „Basis“ nicht schlechter sind. Negative Differenz = besser als „Basis“."
+                "Änderung, ohne gestörte Starts (Kochen, Fenster, Lüften bis zum Ziel). "
+                "Spitzengruppe: alle Kombinationen, die gegen „Basis“ nicht schlechter sind "
+                "und deren Differenz zur besten ein 90-%-Intervall hat, das die 0 einschließt. "
+                "Gewählt ist daraus die Kombination mit den wenigsten geschätzten Größen (bei "
+                "Gleichstand die mit der kleineren Hauptkennzahl). Negative Differenz = besser."
             ).classes("text-slate-600 text-sm")
             aktiv = stand.get("aktiv_labor") or {}
             for raum in RAEUME:
@@ -99,5 +106,11 @@ def einrichten(kopf: Callable[[str], None]) -> None:
                     ui.label(f"{RAUMNAMEN[raum]}: gewählt „{wahl.get('gewaehlt', '–')}“"
                              + (f", im Labor aktiv „{aktiv[raum]}“" if raum in aktiv else "")
                              ).classes("text-lg font-semibold")
+                    spitze = wahl.get("spitze") or []
+                    ui.label(
+                        f"Beste Hauptkennzahl: „{wahl.get('beste', '–')}“. Spitzengruppe "
+                        f"({len(spitze)}): " + (", ".join(
+                            f"{s['name']} ({s['groessen']} Größen)" for s in spitze) or "–")
+                    ).classes("text-slate-600 text-sm")
                     ui.table(columns=[{"name": n, "label": t, "field": n, "align": "left"}
                                       for n, t in SPALTEN], rows=zeilen).classes("w-full")

@@ -46,3 +46,14 @@ def test_mit_rauschen_aendert_nur_die_rauschgroessen() -> None:
     # Startpunkte, deren Ziel hinter dem Datenende liegt, entfallen
     d = _daten()
     assert og.quoten(d, m, np.array([N - 10, 400]), 1)[0]["n"] == 1
+
+
+def test_rauschanteil_zwischen_den_punkten() -> None:
+    f, quote = [1.0, 0.5, 0.25, 0.0], [0.58, 0.86, 0.99, 1.0]
+    assert og.rauschanteil(f, quote, 0.86) == 0.5
+    assert abs(og.rauschanteil(f, quote, 0.72) - 0.75) < 1e-12
+    assert abs(og.rauschanteil(f, quote, 0.97) - (0.25 + 0.02 / 0.13 * 0.25)) < 1e-12
+    assert og.rauschanteil(f, quote, 0.50) is None  # schlechter als mit vollem Rauschen
+    # steigende Kurve (Abweichung) und flaches Stück
+    assert abs(og.rauschanteil(f, [0.30, 0.16, 0.10, 0.05], 0.13) - 0.375) < 1e-12
+    assert og.rauschanteil([0.0, 0.5, 1.0], [1.0, 1.0, 0.8], 1.0) == 0.0

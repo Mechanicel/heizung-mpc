@@ -27,7 +27,14 @@ from sqlalchemy import Engine, text
 from sqlalchemy.engine import Connection
 
 from .. import db
-from ..entitaeten import FENSTER, GLOBAL, RAEUME, alle_entitaeten, mit_attributen
+from ..entitaeten import (
+    FENSTER,
+    GLOBAL,
+    RAEUME,
+    alle_entitaeten,
+    eigene_fensterkontakte,
+    mit_attributen,
+)
 from ..konfig import TZ
 
 ROH_SPALTEN = ["entity_id", "ts", "last_changed", "wert_num", "wert_text", "attribute",
@@ -105,6 +112,9 @@ def entitaeten_katalog(einheiten: dict[str, str] | None = None) -> pd.DataFrame:
         for e in alle_entitaeten():
             if f"_{r}_" in e or e.split(".", 1)[1].startswith(f"{r}_") or e.endswith(f"_{r}"):
                 raum_von.setdefault(e, k)
+    # raumeigene Fensterkontakte der privaten Konfiguration gehören zu ihrem Raum
+    for k, kontakte in eigene_fensterkontakte().items():
+        raum_von |= dict.fromkeys(kontakte, k)
     zeilen = []
     for e in alle_entitaeten():
         zeilen.append({

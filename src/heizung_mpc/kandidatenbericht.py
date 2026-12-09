@@ -104,18 +104,29 @@ def schreibe() -> Path:
           "die kleinste Hauptkennzahl."), ""]
 
     # ------------------------------------------------------------ Auswahl
-    t += ["## Auswahl je Raum (Regel 1)", ""]
-    kopf = ["Raum", "gewählt", "Hauptkennzahl", "„Basis“", "B2", "Stufe 1 gewählt",
-            "Stufe 1 „Basis“", "ungestörte Starts", "erfüllen die Regel (beste zuerst)"]
+    t += ["## Auswahl je Raum (Regeln 1 und 5)", "",
+          ("„beste“: kleinste Hauptkennzahl unter denen, die gegen „Basis“ nicht schlechter "
+           "sind. Spitzengruppe: alle davon, deren gepaarte Differenz zur besten ein "
+           "90-%-Intervall hat, das die 0 einschließt (in Klammern die Zahl der geschätzten "
+           "Größen). **Gewählt** ist die Kombination der Spitzengruppe mit den wenigsten "
+           "Größen, bei Gleichstand die mit der kleineren Hauptkennzahl."), ""]
+    kopf = ["Raum", "gewählt", "Größen", "Hauptkennzahl", "beste", "Hauptkennzahl der besten",
+            "„Basis“", "B2", "Stufe 1 gewählt", "Stufe 1 „Basis“", "ungestörte Starts",
+            "Spitzengruppe"]
     zl = []
     for k, w in wahl.items():
         b2 = zeilen[(zeilen["name"] == kd.V_B2) & (zeilen["raum"] == k)]
         gew = zeilen[(zeilen["name"] == w["gewaehlt"]) & (zeilen["raum"] == k)]
-        zl.append([k, w["gewaehlt"], _z(w["haupt"], 3, " K"), _z(w["haupt_basis"], 3, " K"),
+        zl.append([k, w["gewaehlt"],
+                   str(int(gew["groessen"].iloc[0])) if len(gew) else "–",
+                   _z(w["haupt"], 3, " K"), w.get("beste", "–"),
+                   _z(w.get("haupt_beste"), 3, " K"), _z(w["haupt_basis"], 3, " K"),
                    _z(float(b2["haupt"].iloc[0]), 3, " K") if len(b2) else "–",
                    _z(100 * float(gew["stufe1"].iloc[0]), 0, " %") if len(gew) else "–",
                    _z(100 * st["basis"][k]["stufe1"], 0, " %"),
-                   str(int(st["basis"][k]["n_ungestoert"])), ", ".join(w["rang"]) or "keine"])
+                   str(int(st["basis"][k]["n_ungestoert"])),
+                   ", ".join(f"{s['name']} ({s['groessen']})" for s in w.get("spitze", []))
+                   or "keine"])
     t += _tab(kopf, zl)
 
     # ------------------------------------------------------------ Kandidaten je Raum
@@ -128,8 +139,9 @@ def schreibe() -> Path:
                "(Hauptkennzahl). Pulsantwort: lange Pulse, Training je Tag ohne den Tag; "
                "Zeitfehler auf dem Fühler-Raster."), ""]
         bp = puls[kd.V_BASIS].get(k, {})
-        zl = [["Basis", "–", "–", "–", "–", _z(st["basis"][k]["haupt"], 3), "–", "–",
-               _z(100 * st["basis"][k]["stufe1"], 0, " %"), _z(st["basis"][k]["abweichung"], 3),
+        zl = [["Basis", "–", "–", "–", "–", _z(st["basis"][k]["haupt"], 3), "–", "–", "–", "–",
+               "–", _z(100 * st["basis"][k]["stufe1"], 0, " %"),
+               _z(st["basis"][k]["abweichung"], 3),
                _z(100 * bp.get("eine_stufe", np.nan), 0, " %"),
                _z(bp.get("fehler_betrag"), 2, " K"), _z(bp.get("fehler_mittel"), 2, " K", True),
                _z(bp.get("zeitfehler_raster_mittel"), 0, " min", True),
@@ -143,6 +155,9 @@ def schreibe() -> Path:
                        ("–" if z["name"] == kd.V_B2
                         else "ja" if z.get("b2_erfuellt") else "nein"),
                        _z(z["haupt"], 3), _iv(z, "ungestoert"), _iv(z, "b2_ungestoert"),
+                       str(int(z["groessen"])) if z.get("groessen") == z.get("groessen")
+                       and z.get("groessen") is not None else "–",
+                       "ja" if z.get("spitze") is True else "–", _iv(z, "beste"),
                        _z(100 * z["stufe1"], 0, " %"), _z(z["abweichung"], 3),
                        _z(100 * p.get("eine_stufe", np.nan), 0, " %"),
                        _z(p.get("fehler_betrag"), 2, " K"),
@@ -151,7 +166,8 @@ def schreibe() -> Path:
                        _z(p.get("zeitfehler_raster_betrag"), 0, " min")])
         t += _tab(["Kombination", "gegen Basis: ruhig", "gegen Basis: mit Änderung",
                    "Regel gegen Basis", "Regel gegen B2", "ungestört (K)",
-                   "ungestört gegen Basis", "ungestört gegen B2", "Stufe 1",
+                   "ungestört gegen Basis", "ungestört gegen B2", "Größen", "Spitzengruppe",
+                   "ungestört gegen die beste", "Stufe 1",
                    "mit Änderung, alle Starts (K)", "Puls ≤ 1 Stufe", "Höhenfehler (Betrag)",
                    "Höhenfehler (Mittel)", "Zeitfehler (Mittel)", "Zeitfehler (Betrag)"], zl)
 
@@ -363,31 +379,47 @@ def schreibe() -> Path:
     # ------------------------------------------------------------ Obergrenze
     og = _lade_json("obergrenze.json")
     if og:
+        faktoren = sorted((x for x in next(iter(og.values())) if x.replace(".", "", 1).isdigit()),
+                          key=float, reverse=True)
+        anteil = lambda v: "–" if v is None else _z(v, 2)
         t += ["## Obergrenze der Stufe-1-Quote", "",
               ("Ein Modell, das exakt stimmt, mit dem echten Meldeverhalten des Fühlers "
                "(0,2-K-Raster, Meldung nur bei Änderung), auf denselben Startpunkten wie die "
-               "Stufe-1-Kennzahl; 30 Wiederholungen, Mittel und 90-%-Spanne. „geschätztes "
-               "Rauschen“: das Prozessrauschen des Modells (es enthält auch Modellfehler); "
-               "„halbes Rauschen“: halbe Standardabweichung; zur Einordnung auch ein Viertel. "
-               "Die Ventilbefehle sind die echten und reagieren nicht auf den erzeugten "
-               "Verlauf. Liegt der gemessene Wert über der Obergrenze mit geschätztem "
-               "Rauschen, ist das geschätzte Rauschen größer als die Unruhe, die in 60 min "
-               "wirklich auftritt: Es enthält Modellfehler, die sich nicht wie Rauschen "
-               "verhalten, und die echten Ventilbefehle verraten etwas über die echte "
-               "Störung (das Thermostat hat auf sie reagiert), über die erzeugte nicht."), ""]
+               "Stufe-1-Kennzahl; 30 Wiederholungen, Mittel und 90-%-Spanne. „Rauschanteil“: "
+               "Anteil der geschätzten Standardabweichung des Prozessrauschens (1 = wie "
+               "geschätzt; es enthält auch Modellfehler; 0 = ganz ohne, nur Fühler-Raster und "
+               "Meldeverhalten). Die Ventilbefehle sind die echten und reagieren nicht auf den "
+               "erzeugten Verlauf."), "",
+              "![Quote gegen Rauschanteil](obergrenze.png)", "",
+              "**Quote je Rauschanteil** (Mittel [90-%-Spanne]):", ""]
         quote = lambda e: (f"{_z(100 * e['quote'], 0)} % [{_z(100 * e['quote_von'], 0)}; "
                            f"{_z(100 * e['quote_bis'], 0)}]")
-        viertel = all("0.25" in e for e in og.values())
-        t += _tab(["Raum", "Kombination", "Starts", "Stufe 1 gemessen", "Abweichung gemessen",
-                   "Obergrenze, geschätztes Rauschen", "Abweichung dabei",
-                   "Obergrenze, halbes Rauschen", "Abweichung dabei",
-                   *(("Obergrenze, ein Viertel", "Abweichung dabei") if viertel else ())],
-                  [[k, e["name"], str(e["1.0"]["n"]), _z(100 * e["ist"]["stufe1"], 0, " %"),
-                    _z(e["ist"]["haupt"], 3, " K"), quote(e["1.0"]),
-                    _z(e["1.0"]["abweichung"], 3, " K"), quote(e["0.5"]),
-                    _z(e["0.5"]["abweichung"], 3, " K"),
-                    *((quote(e["0.25"]), _z(e["0.25"]["abweichung"], 3, " K"))
-                      if viertel else ())] for k, e in og.items()])
+        t += _tab(["Raum", "Kombination", "Starts", *(f"Anteil {_z(float(f), 3).rstrip('0').rstrip(',')}"
+                                                      for f in faktoren)],
+                  [[k, e["name"], str(e[faktoren[0]]["n"]), *(quote(e[f]) for f in faktoren)]
+                   for k, e in og.items()])
+        t += ["**Mittlere Abweichung je Rauschanteil** (K):", ""]
+        t += _tab(["Raum", *(f"Anteil {_z(float(f), 3).rstrip('0').rstrip(',')}"
+                             for f in faktoren)],
+                  [[k, *(_z(e[f]["abweichung"], 3) for f in faktoren)] for k, e in og.items()])
+        t += ["**Einordnung der gemessenen Werte:**", ""]
+        t += _tab(["Raum", "Stufe 1 gemessen", "entspricht Rauschanteil",
+                   "Abweichung gemessen", "entspricht Rauschanteil", "97 % bei Rauschanteil",
+                   "dafür müsste die Unruhe sinken auf"],
+                  [[k, _z(100 * e["ist"]["stufe1"], 0, " %"), anteil(e.get("anteil_quote")),
+                    _z(e["ist"]["haupt"], 3, " K"), anteil(e.get("anteil_abweichung")),
+                    anteil(e.get("anteil_97")),
+                    (_z(100 * e["anteil_97"] / e["anteil_quote"], 0, " % von heute")
+                     if e.get("anteil_97") is not None and e.get("anteil_quote")
+                     else "–")] for k, e in og.items()])
+        t += [("Lesart: „entspricht Rauschanteil“ sagt, bei welchem Anteil des geschätzten "
+               "Rauschens ein perfektes Modell genau den gemessenen Wert hätte – so groß ist "
+               "die Unruhe über 60 min, gemessen am geschätzten Rauschen. Liegt der Wert unter "
+               "1, ist das geschätzte Rauschen größer als die wirkliche Unruhe (es enthält "
+               "Modellfehler, die sich nicht wie Rauschen verhalten; außerdem verraten die "
+               "echten Ventilbefehle etwas über die echte Störung, über die erzeugte nicht). "
+               "Die letzte Spalte: auf wie viel von heute die Unruhe sinken müsste, damit ein "
+               "perfektes Modell 97 % erreicht."), ""]
     aktiv = _lade_json("aktiv_labor.json")
     if aktiv:
         t += ["## Aktiv im Labor", "",

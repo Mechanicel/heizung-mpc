@@ -27,7 +27,8 @@ Alle Rechenjobs laufen mit niedriger Priorität (`Nice`, `CPUWeight`, `IOWeight`
    git clone git@github.com:<besitzer>/heizung-mpc-privat.git   # Deploy Key, nur lesen
    ```
    Das private Repo enthält nur die privaten Einstellungen (`ausschluesse.toml`,
-   `standort.toml`, `blueprint.toml`, `gebaeude.toml`).
+   `standort.toml`, `blueprint.toml`, `gebaeude.toml`, wahlweise `fenster.toml` mit
+   raumeigenen Fensterkontakten, Format siehe `config/fenster.beispiel.toml`).
 3. **`.env` anlegen** aus `.env.example`:
    - `APP_MODE=prod`
    - `HA_URL` = interne Adresse von Home Assistant, `HA_TOKEN` = eigener Token für Prod
@@ -144,11 +145,12 @@ heizung-lab logs                     # Ausgabe des Laufs
 - Laufende Kandidaten-Bewertung: `heizung-lab-kandidaten.timer` startet täglich um 05:45
   `deploy/lab/kandidaten_nacht.sh`. Das Skript wartet auf die Datenkopie und einen freien
   Platz und startet dann als gewöhnlichen Lab-Lauf auf `main`
-  `kandidaten --schritte nacht aktivieren`: Walk-Forward der Kandidaten je Raum gegen das
-  aktive Modell auf allen Testtagen (Seite „Kandidaten“ der Lab-Oberfläche) und Aktivschalten
-  der je Raum gewählten Kombination – nur im Labor, über eine eigene Rezeptdatei im
-  Datenordner. `config/aktive_modelle.toml` und Prod bleiben unberührt. Die Kandidaten
-  müssen im Labor einmal geschätzt sein (`kandidaten --schritte map walkforward auswahl`).
+  `kandidaten --schritte nacht aktivieren`: Walk-Forward aller geschätzten Kombinationen
+  je Raum gegen das aktive Modell (gerechnet wird nur der neue Testtag; Seite „Kandidaten“
+  der Lab-Oberfläche) und Aktivschalten der je Raum gewählten Kombination – der einfachsten
+  der Spitzengruppe (PLAN.md „Bausteine je Raum“, Regel 5) – nur im Labor, über eine eigene
+  Rezeptdatei im Datenordner. `config/aktive_modelle.toml` und Prod bleiben unberührt. Die
+  Kombinationen müssen im Labor einmal geschätzt sein (`kandidaten --schritte map`).
 
 ### Messläufe (Laufzeit und gleiche Ergebnisse)
 

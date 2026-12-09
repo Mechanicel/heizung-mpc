@@ -11,6 +11,8 @@ Einschränkung: Die Ventilbefehle sind die echten; sie reagieren nicht auf den e
 
 from __future__ import annotations
 
+import itertools
+
 import numpy as np
 
 from ..modell import diagnose as dg
@@ -56,3 +58,17 @@ def zusammenfassung(laeufe: list[dict[str, float]]) -> dict[str, float]:
             "abweichung_von": float(np.nanquantile(a, 0.05)),
             "abweichung_bis": float(np.nanquantile(a, 0.95)),
             "n": int(laeufe[0]["n"]) if laeufe else 0, "wiederholungen": len(laeufe)}
+
+
+def rauschanteil(faktoren: list[float], werte: list[float], ziel: float) -> float | None:
+    """Bei welchem Rauschanteil erreicht die Kurve `werte` (je Faktor, mit dem Rauschen
+    fallend oder steigend) den Wert `ziel`? Linear zwischen den gerechneten Punkten. None,
+    wenn das Ziel außerhalb der Kurve liegt; bei mehreren Schnittpunkten der mit dem
+    kleinsten Anteil."""
+    punkte = sorted(zip(faktoren, werte, strict=True))
+    for (f0, w0), (f1, w1) in itertools.pairwise(punkte):
+        if not (np.isfinite(w0) and np.isfinite(w1)):
+            continue
+        if min(w0, w1) - 1e-12 <= ziel <= max(w0, w1) + 1e-12:
+            return float(f0 if w1 == w0 else f0 + (ziel - w0) / (w1 - w0) * (f1 - f0))
+    return None

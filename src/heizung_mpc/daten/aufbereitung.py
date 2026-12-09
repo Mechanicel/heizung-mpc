@@ -26,7 +26,7 @@ import pandas as pd
 
 from .. import db
 from ..db import rohwerte
-from ..entitaeten import FENSTER, MIT_VERLUST_KORREKTUR, RAEUME
+from ..entitaeten import FENSTER, MIT_VERLUST_KORREKTUR, RAEUME, eigene_fensterkontakte
 from ..konfig import KONFIG_ORDNER, TZ
 from .sonne import sonnenhoehe
 
@@ -191,6 +191,30 @@ def _bool_text(s: pd.Series, wahr: str) -> pd.Series:
     return s.map(lambda v: pd.NA if v is None or pd.isna(v) else v == wahr).astype("boolean")
 
 
+def fenster_verlauf(roh: pd.DataFrame, kuerzel: str, gitter: pd.DatetimeIndex,
+                    eigene: tuple[str, ...] | None = None) -> pd.Series:
+    """Fenster offen je Minute (nullable bool). Grundlage ist der Eintrag des Raums in
+    `FENSTER`. Hat der Raum eigene Kontakte in der privaten Konfiguration (`eigene`; Standard:
+    `eigene_fensterkontakte`), gelten sie ab ihrer ersten Meldung statt dessen: offen, wenn
+    mindestens einer offen ist; zu, wenn alle „zu“ melden; unbekannt, wenn keiner offen ist
+    und einer fehlt (unavailable). Davor bleibt es beim bisherigen Eingang."""
+    offen = lambda eid: auf_raster(_bool_text(verlauf(roh, eid), "on"), gitter).astype("boolean")
+    grundlage = offen(FENSTER[kuerzel])
+    if eigene is None:
+        eigene = eigene_fensterkontakte().get(kuerzel, ())
+    if not eigene:
+        return grundlage
+    t = pd.concat([offen(e) for e in eigene], axis=1)
+    einer_offen = t.fillna(False).any(axis=1)
+    alle_bekannt = t.notna().all(axis=1)
+    eigen = pd.Series(pd.NA, index=gitter, dtype="boolean")
+    eigen[einer_offen.to_numpy()] = True
+    eigen[(alle_bekannt & ~einer_offen).to_numpy()] = False
+    # „ab der ersten Meldung“: sobald irgendein eigener Kontakt einmal etwas gemeldet hat
+    gemeldet = t.notna().any(axis=1).cummax().to_numpy()
+    return eigen.where(gemeldet, grundlage)
+
+
 def nachlauf_maske(gitter: pd.DatetimeIndex, an: pd.Series, minuten: float) -> np.ndarray:
     """True in den `minuten` nach dem Ende einer True-Phase (nicht während der Phase)."""
     an = an.fillna(False).astype(bool).to_numpy()
@@ -312,9 +336,8 @@ def bereite_raum_auf(
     # spiegelt nur den externen Wert, kein Ersatz für die Heizkörpertemperatur
     df["trv_lokal"] = mess(f"sensor.thermostat_{r}_local_temperature")
 
-    # Fenster (WZ/AZ: kein eigener Kontakt, alle_fenster_offen nur als grober Hinweis)
-    df["fenster_offen"] = auf_raster(_bool_text(verlauf(roh, FENSTER[kuerzel]), "on"), gitter)
-    df["fenster_offen"] = df["fenster_offen"].astype("boolean")
+    # Fenster (WZ/AZ: ohne eigenen Kontakt ist alle_fenster_offen nur ein grober Hinweis)
+    df["fenster_offen"] = fenster_verlauf(roh, kuerzel, gitter)
     stark = abfall_ohne_heizen(
         df["fuehler_korr"], df["heizt"], regeln.lueften_abfall_stark, regeln.lueften_fenster_min
     )

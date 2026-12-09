@@ -6,7 +6,11 @@ keine Personen, Handys, Tracker oder Zeitpläne (siehe CLAUDE.md, Regel 1).
 
 from __future__ import annotations
 
+import tomllib
 from dataclasses import dataclass
+from pathlib import Path
+
+from .konfig import KONFIG_ORDNER
 
 # Kürzel -> Raumname in den Entitäten (ohne Umlaut)
 RAEUME: dict[str, str] = {
@@ -23,14 +27,49 @@ RAUMNAMEN: dict[str, str] = {
     "AZ": "Arbeitszimmer",
 }
 
-# Fenster je Raum. WZ/AZ haben keinen eigenen Kontakt: alle_fenster_offen schaltet nur,
-# wenn SZ, KU und Bad gleichzeitig offen sind (grober Hinweis, siehe lueften_vermutet).
+# Fenster je Raum. WZ/AZ haben keinen eigenen Kontakt: alle_fenster_offen ist eine Gruppe
+# aus den Kontakten von SZ, KU und Bad und nur an, wenn alle drei gleichzeitig offen sind
+# (grober Hinweis, siehe lueften_vermutet). Kommen eigene Kontakte dazu, stehen sie in der
+# privaten Konfiguration (`eigene_fensterkontakte`) und gelten ab ihrer ersten Meldung.
 FENSTER: dict[str, str] = {
     "WZ": "binary_sensor.alle_fenster_offen",
     "AZ": "binary_sensor.alle_fenster_offen",
     "SZ": "binary_sensor.fenstersensor_schlafzimmer_contact",
     "KU": "binary_sensor.fenstersensor_kuche_contact",
 }
+# Räume, deren Eintrag in FENSTER der eigene Kontakt ist
+MIT_EIGENEM_KONTAKT = ("SZ", "KU")
+FENSTER_DATEI = "fenster.toml"
+
+
+def eigene_fensterkontakte(datei: Path | None = None) -> dict[str, tuple[str, ...]]:
+    """Raumeigene Fensterkontakte aus der privaten Konfiguration (`fenster.toml`):
+
+        [WZ]
+        kontakte = ["binary_sensor.…_contact", "binary_sensor.…_contact"]
+
+    Ein Raum gilt als gelüftet, wenn mindestens einer seiner Kontakte offen ist. Erlaubt sind
+    nur Kontakte (`binary_sensor.*`) der Räume aus `RAEUME`. Ohne Datei: keine."""
+    datei = datei or KONFIG_ORDNER / FENSTER_DATEI
+    if not datei.exists():
+        return {}
+    erg = {}
+    for k, eintrag in tomllib.loads(datei.read_text(encoding="utf-8")).items():
+        if k not in RAEUME:
+            raise ValueError(f"Unbekannter Raum in {datei.name}: {k}")
+        kontakte = tuple(dict.fromkeys(eintrag.get("kontakte", [])))
+        falsch = [e for e in kontakte if not str(e).startswith("binary_sensor.")]
+        if falsch:
+            raise ValueError(f"{datei.name}: nur binary_sensor.* als Fensterkontakt ({falsch})")
+        if kontakte:
+            erg[k] = kontakte
+    return erg
+
+
+def raeume_mit_kontakt() -> tuple[str, ...]:
+    """Räume mit eigenem Fensterkontakt (fest oder aus der privaten Konfiguration)."""
+    eigene = eigene_fensterkontakte()
+    return tuple(k for k in RAEUME if k in MIT_EIGENEM_KONTAKT or k in eigene)
 
 # Räume, die eine Verlust-Korrektur haben
 MIT_VERLUST_KORREKTUR = {"WZ", "SZ"}
@@ -103,11 +142,18 @@ def mit_attributen(entity_id: str) -> bool:
     return entity_id.split(".", 1)[0] in DOMAENEN_MIT_ATTRIBUTEN
 
 
+def globale_entitaeten() -> list[str]:
+    """Entitäten ohne festen Raum im Namen: `GLOBAL` und die raumeigenen Fensterkontakte der
+    privaten Konfiguration."""
+    eigene = [e for kontakte in eigene_fensterkontakte().values() for e in kontakte]
+    return list(dict.fromkeys([*GLOBAL, *eigene]))
+
+
 def alle_entitaeten() -> list[str]:
     alle: list[str] = []
     for k in RAEUME:
         alle += raum_entitaeten(k)
-    alle += GLOBAL
+    alle += globale_entitaeten()
     return list(dict.fromkeys(alle))  # Reihenfolge behalten, doppelte raus
 
 
@@ -118,6 +164,6 @@ def abfrage_gruppen() -> list[Gruppe]:
     for k in RAEUME:
         ohne = [e for e in raum_entitaeten(k) if e not in mit]
         gruppen.append(Gruppe(k, tuple(ohne), False))
-    ohne_global = [e for e in GLOBAL if e not in mit]
+    ohne_global = [e for e in globale_entitaeten() if e not in mit]
     gruppen.append(Gruppe("global", tuple(ohne_global), False))
     return gruppen

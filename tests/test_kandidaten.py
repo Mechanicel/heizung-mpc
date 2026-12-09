@@ -96,15 +96,19 @@ def test_gestoert_zaehlt_auch_lueften_erkannt() -> None:
     assert hp.gestoert_maske(t.drop(columns="erkannt60")).tolist() == [False, True, True, False]
 
 
-def _wf(fehler: dict[str, float], gestoert_fehler: float = 0.0) -> pd.DataFrame:
-    """Walk-Forward-Tabelle mit festen Fehlern je Raum; jeder vierte Start ist gestört."""
+def _wf(fehler: dict[str, float], gestoert_fehler: float = 0.0,
+        wechsel: float = 0.0) -> pd.DataFrame:
+    """Walk-Forward-Tabelle mit festen Fehlern je Raum; jeder vierte Start ist gestört. Mit
+    `wechsel` ist der Fehler am ersten Tag um so viel größer und am zweiten kleiner."""
     start = pd.date_range("2030-01-07", periods=240, freq="10min", tz="Europe/Berlin")
     teile = []
+    tag = np.where(start.day == 7, 1.0, -1.0)
     for raum, f in fehler.items():
         gest = np.arange(len(start)) % 4 == 0
         teile.append(pd.DataFrame({
             "raum": raum, "start": start, "y60": 20.0,
-            "m60": 20.0 + np.where(gest, gestoert_fehler, f), "ruhig": False, "Änderung": True,
+            "m60": 20.0 + np.where(gest, gestoert_fehler, f + wechsel * tag),
+            "ruhig": False, "Änderung": True,
             "kochen60": False, "fenster60": gest, "lueften60": False, "erkannt60": False,
             "testtag": start.strftime("%Y-%m-%d")}))
     return pd.concat(teile, ignore_index=True)
@@ -127,6 +131,7 @@ def test_auswahl_je_raum_nach_der_hauptkennzahl(monkeypatch) -> None:
     assert kd.gerechnet() == ["E1", "E1+E3", "E1+E3r"]
     del tabellen["E1+H1"]
     monkeypatch.setattr(kd, "gerechnet", lambda namen=None: [n for n in tabellen if n != "Basis"])
+    monkeypatch.setattr(kd, "groessen", lambda name, raum: 10 + len(name.split("+")))
     wahl = kd.auswahl()
     # WZ und AZ: „Lüften erkannt“ zählt dort und hat die kleinste Hauptkennzahl
     assert wahl["WZ"]["gewaehlt"] == "E1+E3r" and wahl["AZ"]["gewaehlt"] == "E1+E3r"
@@ -136,7 +141,73 @@ def test_auswahl_je_raum_nach_der_hauptkennzahl(monkeypatch) -> None:
     assert wahl["SZ"]["rang"] == ["E1", "E1+E3"]
     assert abs(wahl["WZ"]["haupt_basis"] - 0.20) < 1e-9
     assert abs(wahl["WZ"]["haupt"] - 0.05) < 1e-9
-    assert kd.kandidaten_liste(wahl)[0] == "B2"
+    # feste Abstände: Die Spitzengruppe besteht nur aus der besten Kombination
+    assert [s["name"] for s in wahl["KU"]["spitze"]] == ["E1"] and wahl["KU"]["beste"] == "E1"
+
+
+def test_einfachste_kombination_der_spitzengruppe_gewinnt(monkeypatch) -> None:
+    raeume = ("WZ", "SZ", "KU", "AZ")
+    tabellen = {
+        "Basis": _wf(dict.fromkeys(raeume, 0.20), 0.20),
+        # beste Hauptkennzahl, aber viele Größen
+        "E1+E3+H1+H0b": _wf(dict.fromkeys(raeume, 0.100), 0.20),
+        # kaum schlechter und von Tag zu Tag wechselnd: Intervall der Differenz schließt 0 ein
+        "E1+E3": _wf(dict.fromkeys(raeume, 0.102), 0.20, wechsel=0.03),
+        "E1+E3+H1": _wf(dict.fromkeys(raeume, 0.101), 0.20, wechsel=0.03),
+        # klar schlechter: nicht in der Spitzengruppe, obwohl am einfachsten
+        "E1": _wf(dict.fromkeys(raeume, 0.15), 0.20),
+        "B2": _wf(dict.fromkeys(raeume, 0.19), 0.20),
+    }
+    monkeypatch.setattr(kd.wf, "lade", lambda name: tabellen[name])
+    monkeypatch.setattr(kd, "gerechnet", lambda namen=None: [n for n in tabellen if n != "Basis"])
+    monkeypatch.setattr(kd, "groessen", lambda name, raum: 10 + len(name.split("+")))
+    monkeypatch.setattr(kd.db, "stand_zeile", lambda: "Stand: Test")
+    w = kd.auswahl()["SZ"]
+    assert w["beste"] == "E1+E3+H1+H0b" and w["gewaehlt"] == "E1+E3"
+    assert [s["name"] for s in w["spitze"]] == ["E1+E3+H1+H0b", "E1+E3+H1", "E1+E3"]
+    assert [s["groessen"] for s in w["spitze"]] == [14, 13, 12]
+    assert w["spitze"][2]["von"] < 0 < w["spitze"][2]["bis"]
+    assert "E1" in w["rang"] and w["gegen_beste"]["E1"][1] > 0  # ganzes Intervall über 0
+    # der erste Testtag hat mehr Starts als der zweite: Mittel 0,102 + 0,03 · (0,6 − 0,4)
+    assert abs(w["haupt"] - 0.108) < 1e-9 and abs(w["haupt_beste"] - 0.100) < 1e-9
+    # Gleichstand bei der Zahl der Größen: die kleinere Hauptkennzahl
+    monkeypatch.setattr(kd, "groessen", lambda name, raum: 12)
+    assert kd.auswahl()["SZ"]["gewaehlt"] == "E1+E3+H1+H0b"
+    # der Stand für die Seite trägt Größen, Spitzengruppe und die Differenz zur besten
+    monkeypatch.setattr(kd, "groessen", lambda name, raum: 10 + len(name.split("+")))
+    zeilen = {z["name"]: z for z in kd.stand()["zeilen"] if z["raum"] == "SZ"}
+    assert zeilen["E1+E3"]["spitze"] and not zeilen["E1"]["spitze"]
+    assert zeilen["E1+E3"]["groessen"] == 12 and "beste_diff" in zeilen["E1"]
+    assert "beste_diff" not in zeilen["E1+E3+H1+H0b"]
+
+
+def test_walkforward_wird_nur_um_fehlende_testtage_ergaenzt(monkeypatch, tmp_path) -> None:
+    tage = [pd.Timestamp("2030-01-07", tz="Europe/Berlin"),
+            pd.Timestamp("2030-01-08", tz="Europe/Berlin")]
+    voll = _wf({"WZ": 0.1})
+    gerechnet: list[list[str]] = []
+
+    def walkforward(eng, raeume, rezepte, kerne=None, ausgabe=print, tage=None):
+        namen = [t.strftime("%Y-%m-%d") for t in tage]
+        gerechnet.append(namen)
+        neu = voll[voll["testtag"].isin(namen)]
+        neu.to_parquet(tmp_path / "e1.parquet")
+        pd.DataFrame({"raum": "WZ", "testtag": namen, "u0": 0.1}).to_parquet(
+            tmp_path / "e1_werte.parquet")
+        return neu
+
+    monkeypatch.setattr(kd.wf, "ordner", lambda: tmp_path)
+    monkeypatch.setattr(kd.wf, "walkforward", walkforward)
+    monkeypatch.setattr(kd.hp, "rezepte", lambda name: {"WZ": None})
+    monkeypatch.setattr(kd.wf, "testtage", lambda eng: tage[:1])
+    assert kd.walkforward_fortschreiben(None, "E1") == 1  # noch nichts da: alles rechnen
+    monkeypatch.setattr(kd.wf, "testtage", lambda eng: tage)
+    assert kd.walkforward_fortschreiben(None, "E1") == 1  # nur der neue Tag
+    assert gerechnet == [["2030-01-07"], ["2030-01-08"]]
+    assert kd.walkforward_fortschreiben(None, "E1") == 0 and len(gerechnet) == 2
+    alle = pd.read_parquet(tmp_path / "e1.parquet")
+    assert len(alle) == len(voll) and set(alle["testtag"]) == {"2030-01-07", "2030-01-08"}
+    assert len(pd.read_parquet(tmp_path / "e1_werte.parquet")) == 2
 
 
 def test_bericht_aus_einem_stand_ohne_weitere_ergebnisse(monkeypatch, tmp_path) -> None:
@@ -149,15 +220,32 @@ def test_bericht_aus_einem_stand_ohne_weitere_ergebnisse(monkeypatch, tmp_path) 
                 "E1": _wf({"WZ": 0.18, "SZ": 0.10, "KU": 0.12, "AZ": 0.25}, 0.20)}
     monkeypatch.setattr(kd.wf, "lade", lambda name: tabellen[name])
     monkeypatch.setattr(kd, "gerechnet", lambda namen=None: ["B2", "E1"])
+    monkeypatch.setattr(kd, "groessen", lambda name, raum: 10 + len(name.split("+")))
     monkeypatch.setattr(kd, "ordner", lambda: tmp_path)
     monkeypatch.setattr(kd.db, "stand_zeile", lambda: "Stand: Test")
     monkeypatch.setattr(kb.hp, "_lade", lambda art, name: None)
     monkeypatch.setattr(kb.pa, "datei", lambda name: tmp_path / f"{name}.parquet")
     monkeypatch.setattr(kb.tn, "lade", lambda: None)
     monkeypatch.setattr(kb, "lade_raumdaten", lambda k: (_ for _ in ()).throw(RuntimeError()))
+    # Obergrenze als Kurve: erfundene Zahlen je Rauschanteil
+    import json
+
+    kurve = {str(f): {"quote": q, "quote_von": q - 0.03, "quote_bis": min(q + 0.03, 1.0),
+                      "abweichung": 0.05 + 0.25 * f, "n": 180}
+             for f, q in zip(kd.RAUSCH_FAKTOREN, (0.58, 0.72, 0.86, 0.94, 0.99, 1.0, 1.0),
+                             strict=True)}
+    og = {"WZ": {"name": "E1", **kurve, "ist": {"stufe1": 0.84, "haupt": 0.173},
+                 "anteil_quote": 0.53, "anteil_abweichung": 0.49, "anteil_97": 0.29}}
+    kd._obergrenze_bild(og, tmp_path / "obergrenze.png")
+    assert (tmp_path / "obergrenze.png").stat().st_size > 5000
+    (tmp_path / "obergrenze.json").write_text(json.dumps(og), encoding="utf-8")
     text = kb.schreibe().read_text(encoding="utf-8")
-    assert "## Auswahl je Raum (Regel 1)" in text and "## KU (Küche): Kandidaten" in text
-    assert "| SZ | E1 | 0,100 K | 0,200 K | 0,190 K |" in text
+    assert "| Raum | Kombination | Starts | Anteil 1 | Anteil 0,75 |" in text
+    assert "| WZ | 84 % | 0,53 | 0,173 K | 0,49 | 0,29 | 55 % von heute |" in text
+    assert "![Quote gegen Rauschanteil](obergrenze.png)" in text
+    assert "## Auswahl je Raum (Regeln 1 und 5)" in text and "## KU (Küche): Kandidaten" in text
+    assert "| SZ | E1 | 11 | 0,100 K | E1 | 0,100 K | 0,200 K | 0,190 K |" in text
+    assert "| E1 (11) |" in text  # Spitzengruppe mit der Zahl der Größen
     assert "E1 **←**" in text and "Zählung nicht möglich" in text
     st = kd.stand()
     assert st["auswahl"]["AZ"]["gewaehlt"] == "B2" and len(st["testtage"]) == 2
@@ -178,9 +266,12 @@ def test_seite_zeigt_basis_zuerst_und_markiert_die_wahl(monkeypatch) -> None:
                 "E1": _wf({"WZ": 0.18, "SZ": 0.10, "KU": 0.12, "AZ": 0.25}, 0.20)}
     monkeypatch.setattr(kd.wf, "lade", lambda name: tabellen[name])
     monkeypatch.setattr(kd, "gerechnet", lambda namen=None: ["B2", "E1"])
+    monkeypatch.setattr(kd, "groessen", lambda name, raum: 10 + len(name.split("+")))
     monkeypatch.setattr(kd.db, "stand_zeile", lambda: "Stand: Test")
     zeilen = ks.raum_zeilen(kd.stand(), "KU")
     assert [z["name"] for z in zeilen] == ["Basis (aktiv)", "E1 ← gewählt", "B2"]
     assert zeilen[1]["haupt"] == "0,120" and zeilen[1]["regel"] == "erfüllt"
     assert zeilen[1]["gegen"].startswith("-0,080 [") and zeilen[0]["starts"] == "180"
+    assert zeilen[1]["spitze"] == "ja (beste)" and zeilen[1]["groessen"] == "11"
+    assert zeilen[2]["spitze"] == "–" and zeilen[2]["gegen_beste"].startswith("+0,070 [")
     assert ks.raum_zeilen(kd.stand(), "Bad") == []

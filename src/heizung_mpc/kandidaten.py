@@ -24,9 +24,11 @@ Schritte (Ergebnisse unter <daten>/modell/heizkoerper/ und <daten>/modell/kandid
   totbereich   Totbereich nach einer Kalibrierung: Vorhersage aus den Kalibrierwerten,
                Einschwingen, Vorhersagegüte in dieser Zeit (`totbereichnachlauf`)
   obergrenze   Obergrenze der Stufe-1-Quote: ein exakt stimmendes Modell mit dem echten
-               Meldeverhalten des Fühlers (`bewertung/obergrenze`)
-  nacht        laufende Bewertung: Walk-Forward der Kandidaten auf allen Testtagen, Stand je
-               Raum als JSON (Seite „Kandidaten“ der Labor-Oberfläche)
+               Meldeverhalten des Fühlers, als Kurve über den Anteil des Prozessrauschens
+               (`bewertung/obergrenze`)
+  nacht        laufende Bewertung: Walk-Forward aller Kombinationen auf die aktuellen Testtage
+               bringen (nur die fehlenden Tage), Stand je Raum als JSON (Seite „Kandidaten“
+               der Labor-Oberfläche)
   aktivieren   die gewählte Kombination je Raum im Labor aktiv schalten (eigene Rezeptdatei
                im Datenordner; `config/aktive_modelle.toml` bleibt unberührt)
   bericht      Bericht neu schreiben
@@ -45,13 +47,16 @@ import pandas as pd
 from . import db
 from . import heizkoerperpruefung as hp
 from .bewertung import walkforward as wf
-from .entitaeten import RAEUME
+from .entitaeten import RAEUME, raeume_mit_kontakt
 from .konfig import modell_ordner
 from .modell.parallel import verteile
 
 V_BASIS, V_B2 = hp.V_BASIS, hp.V_B2
-OHNE_KONTAKT = ("WZ", "AZ")  # kein eigener Fensterkontakt
-MIT_KONTAKT = ("SZ", "KU")
+# Räume mit und ohne eigenen Fensterkontakt (WZ und AZ bekommen ihn über die private
+# Konfiguration, sobald Kontakte eingebunden sind; danach müssen die Kombinationen mit
+# Lüften neu geschätzt werden)
+MIT_KONTAKT = raeume_mit_kontakt()
+OHNE_KONTAKT = tuple(k for k in RAEUME if k not in MIT_KONTAKT)
 H = 60  # Horizont der Hauptkennzahl in Minuten
 
 _E3 = {"zusatz": ("k_fenster",), "start": {"k_fenster": 0.005}, "neue": ("k_fenster",)}
@@ -212,10 +217,24 @@ def regel(name: str, gegen: str = V_BASIS) -> dict[str, dict]:
     return erg
 
 
+def groessen(name: str, raum: str) -> int:
+    """Zahl der geschätzten Größen einer Kombination in einem Raum (Regel 5): die freien
+    Größen des Raums und die gemeinsamen Größen aller Räume, ohne die Abweichungen des
+    Totbereichs je Kalibrier-Abschnitt."""
+    m = hp._lade("map", name)
+    frei = {n for n in m["fits"][raum]["frei"] if not n.startswith("u0_d")}
+    gemeinsam = {n for n, raeume in (m.get("gemeinsam_raeume") or {}).items() if raum in raeume}
+    return len(frei | gemeinsam)
+
+
 def auswahl(namen: list[str] | None = None) -> dict[str, dict]:
-    """Regel (1): je Raum die Kombination, die gegen „Basis“ im Raum „nicht schlechter“ ist
-    und die kleinste Hauptkennzahl hat; sonst „Basis“. Dazu die Rangfolge aller, die die
-    Regel erfüllen. Kombinationen mit „Lüften erkannt“ zählen nur in WZ und AZ."""
+    """Auswahl je Raum (PLAN.md, Regeln 1 und 5). Die beste Kombination ist die, die gegen
+    „Basis“ im Raum „nicht schlechter“ ist und die kleinste Hauptkennzahl hat. Zur
+    Spitzengruppe gehören alle, die die Regel erfüllen und deren gepaarte Differenz zur
+    besten ein 90-%-Intervall hat, das die 0 einschließt. Gewählt wird daraus die mit den
+    wenigsten geschätzten Größen (bei Gleichstand die mit der kleineren Hauptkennzahl);
+    liegt die beste nicht unter „Basis“, bleibt es bei „Basis“. Kombinationen mit „Lüften
+    erkannt“ zählen nur in Räumen ohne eigenen Kontakt, E3b/E3c nur in denen mit."""
     namen = gerechnet(namen)
     basis = kennzahlen(V_BASIS)
     kz = {n: kennzahlen(n) for n in namen}
@@ -234,24 +253,38 @@ def auswahl(namen: list[str] | None = None) -> dict[str, dict]:
                            "erfuellt": rg[n][raum]["erfuellt"]})
         ok = sorted((z for z in zeilen if z["erfuellt"] and np.isfinite(z["haupt"])),
                     key=lambda z: z["haupt"])
-        beste = ok[0]["name"] if ok and ok[0]["haupt"] < float(basis.loc[raum, "haupt"]) \
-            else V_BASIS
-        erg[raum] = {"gewaehlt": beste, "rang": [z["name"] for z in ok],
-                     "haupt_basis": float(basis.loc[raum, "haupt"]),
-                     "haupt": float(kz[beste].loc[raum, "haupt"]) if beste != V_BASIS
-                     else float(basis.loc[raum, "haupt"]),
+        haupt_basis = float(basis.loc[raum, "haupt"])
+        spitze: list[dict] = []
+        if ok and ok[0]["haupt"] < haupt_basis:
+            beste = ok[0]["name"]
+            spitze.append({"name": beste, "haupt": ok[0]["haupt"],
+                           "groessen": groessen(beste, raum), "diff": 0.0, "von": 0.0,
+                           "bis": 0.0})
+            for z in ok[1:]:
+                g = urteil(beste, z["name"], ungestoert=True)
+                g = g[(g["Raum"] == raum) & (g["Situation"] == "Änderung")]
+                if g.empty:
+                    continue
+                von, bis = float(g["90 % von"].iloc[0]), float(g["90 % bis"].iloc[0])
+                z |= {"diff": float(g["Differenz"].iloc[0]), "von": von, "bis": bis}
+                if von <= 0.0 <= bis:
+                    spitze.append({"name": z["name"], "haupt": z["haupt"],
+                                   "groessen": groessen(z["name"], raum),
+                                   "diff": z["diff"], "von": von, "bis": bis})
+            gewaehlt = min(spitze, key=lambda s: (s["groessen"], s["haupt"]))["name"]
+        else:
+            beste = gewaehlt = V_BASIS
+        erg[raum] = {"gewaehlt": gewaehlt, "beste": beste, "spitze": spitze,
+                     "rang": [z["name"] for z in ok],
+                     "gegen_beste": {z["name"]: [z["diff"], z["von"], z["bis"]]
+                                     for z in ok if "diff" in z},
+                     "haupt_basis": haupt_basis,
+                     "haupt": float(kz[gewaehlt].loc[raum, "haupt"]) if gewaehlt != V_BASIS
+                     else haupt_basis,
+                     "haupt_beste": float(kz[beste].loc[raum, "haupt"]) if beste != V_BASIS
+                     else haupt_basis,
                      "testtage": int(wf.lade(V_BASIS)["testtag"].nunique())}
     return erg
-
-
-def kandidaten_liste(wahl: dict[str, dict] | None = None, je_raum: int = 3) -> list[str]:
-    """Kandidaten der laufenden Bewertung: je Raum die besten `je_raum` Kombinationen nach
-    der Hauptkennzahl (unter denen, die die Regel erfüllen), dazu B2."""
-    wahl = wahl or auswahl()
-    namen = [V_B2]
-    for w in wahl.values():
-        namen += w["rang"][:je_raum]
-    return list(dict.fromkeys(namen))
 
 
 # ---------------------------------------------------------------- Profile (Regel 4)
@@ -290,9 +323,9 @@ def _w_profil(k: str, name: str, nur: tuple[str, ...] | None) -> dict:
 
 # ---------------------------------------------------------------- Obergrenze der Stufe-1-Quote
 
-# geschätztes Prozessrauschen und halbe Standardabweichung (PLAN.md); dazu als Einordnung ein
-# Viertel
-RAUSCH_FAKTOREN = (1.0, 0.5, 0.25)
+# Anteil der geschätzten Standardabweichung des Prozessrauschens: 1 = wie geschätzt, 0 = ganz
+# ohne (nur Fühler-Raster und Meldeverhalten); dazwischen als Kurve
+RAUSCH_FAKTOREN = (1.0, 0.75, 0.5, 0.35, 0.25, 0.125, 0.0)
 
 
 def _w_obergrenze(k: str, name: str, start_iso: list[str], wiederholungen: int) -> dict:
@@ -333,21 +366,75 @@ def obergrenze(kerne: int = 4, ausgabe=print, wiederholungen: int = 30) -> Path:
             name = min(da, key=lambda n, k=k: float(kennzahlen(n).loc[k, "haupt"]))
         starts = [pd.Timestamp(x).isoformat() for x in t.loc[t["raum"] == k, "start"]]
         auftraege.append((k, name, starts, wiederholungen))
+    from .bewertung.obergrenze import rauschanteil
+
     res = verteile(_w_obergrenze, auftraege, kerne, ausgabe)
-    ist = {r["k"]: {"stufe1": float(kennzahlen(r["name"]).loc[r["k"], "stufe1"]),
-                    "haupt": float(kennzahlen(r["name"]).loc[r["k"], "haupt"])} for r in res}
+    erg = {}
+    for r in res:
+        kz = kennzahlen(r["name"])
+        ist = {"stufe1": float(kz.loc[r["k"], "stufe1"]), "haupt": float(kz.loc[r["k"], "haupt"])}
+        faktoren = [float(f) for f in r["ergebnis"]]
+        quote = [r["ergebnis"][str(f)]["quote"] for f in faktoren]
+        abw = [r["ergebnis"][str(f)]["abweichung"] for f in faktoren]
+        # welchem Rauschanteil entspricht der gemessene Wert, und bei welchem wären es 97 %?
+        erg[r["k"]] = {"name": r["name"], **r["ergebnis"], "ist": ist,
+                       "anteil_quote": rauschanteil(faktoren, quote, ist["stufe1"]),
+                       "anteil_abweichung": rauschanteil(faktoren, abw, ist["haupt"]),
+                       "anteil_97": rauschanteil(faktoren, quote, ZIEL_STUFE1)}
+        e = erg[r["k"]]
+        ausgabe(f"  {r['k']}: gemessen {ist['stufe1']:.0%} entspricht Rauschanteil "
+                f"{_anteil(e['anteil_quote'])} (nach der Abweichung "
+                f"{_anteil(e['anteil_abweichung'])}); 97 % bei {_anteil(e['anteil_97'])}")
     ziel = ordner() / "obergrenze.json"
-    ziel.write_text(json.dumps({r["k"]: {"name": r["name"], **r["ergebnis"], "ist": ist[r["k"]]}
-                                for r in res}), encoding="utf-8")
+    ziel.write_text(json.dumps(erg), encoding="utf-8")
+    _obergrenze_bild(erg, ordner() / "obergrenze.png")
     return ziel
+
+
+ZIEL_STUFE1 = 0.97  # PLAN.md „Zielkennzahl“
+
+
+def _anteil(v: float | None) -> str:
+    return "–" if v is None else f"{v:.2f}".replace(".", ",")
+
+
+def _obergrenze_bild(erg: dict, datei: Path) -> None:
+    """Kurve „Quote gegen Rauschanteil“ je Raum mit 90-%-Spanne, dazu die gemessene Quote und
+    das Ziel 97 %. Zeigt nur Kennzahlen der Modelle."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, achsen = plt.subplots(1, len(erg), figsize=(4.2 * len(erg), 3.6), sharey=True)
+    for ax, (k, e) in zip(np.atleast_1d(achsen), erg.items(), strict=True):
+        f = sorted(float(x) for x in e if x.replace(".", "", 1).isdigit())
+        q = [100 * e[str(x)]["quote"] for x in f]
+        ax.fill_between(f, [100 * e[str(x)]["quote_von"] for x in f],
+                        [100 * e[str(x)]["quote_bis"] for x in f], alpha=0.25, color="tab:blue")
+        ax.plot(f, q, marker="o", color="tab:blue", label="exakt stimmendes Modell")
+        ax.axhline(100 * e["ist"]["stufe1"], color="tab:orange", label="gemessen")
+        ax.axhline(100 * ZIEL_STUFE1, color="gray", linestyle="--", label="Ziel 97 %")
+        if e.get("anteil_quote") is not None:
+            ax.axvline(e["anteil_quote"], color="tab:orange", linestyle=":")
+        ax.set_title(f"{k}: {e['name']}", fontsize=9)
+        ax.set_xlabel("Anteil des geschätzten Prozessrauschens")
+        ax.set_xlim(0, 1)
+        ax.grid(alpha=0.3)
+    np.atleast_1d(achsen)[0].set_ylabel("Stufe-1-Quote (%)")
+    np.atleast_1d(achsen)[0].legend(fontsize=8, loc="lower left")
+    fig.tight_layout()
+    fig.savefig(datei, dpi=110)
+    plt.close(fig)
 
 
 # ---------------------------------------------------------------- laufende Bewertung
 
 
 def stand(namen: list[str] | None = None) -> dict:
-    """Stand der Kandidaten je Raum (für die Seite „Kandidaten“ und den Bericht): Regel gegen
-    „Basis“, Hauptkennzahl, Stufe 1, Zahl der Testtage. Enthält nur Kennzahlen der Modelle."""
+    """Stand der Kombinationen je Raum (für die Seite „Kandidaten“ und den Bericht): Regel
+    gegen „Basis“, Hauptkennzahl, Stufe 1, Zahl der Größen, Spitzengruppe, Zahl der
+    Testtage. Enthält nur Kennzahlen der Modelle."""
     namen = gerechnet(namen)
     wahl = auswahl(namen)
     basis = wf.lade(V_BASIS)
@@ -360,9 +447,16 @@ def stand(namen: list[str] | None = None) -> dict:
                     raum == "alle" and len(n.split("+")) > 1
                     and {"E3r", "E3b", "E3c"} & set(n.split("+"))):
                 continue
+            w = wahl.get(raum, {})
+            gegen = w.get("gegen_beste", {}).get(n)
             zeilen.append({"name": n, "raum": raum, **{s: float(kz.loc[raum, s]) for s in kz},
                            **rg.get(raum, {}),
-                           **{f"b2_{s}": v for s, v in rb.get(raum, {}).items()}})
+                           **{f"b2_{s}": v for s, v in rb.get(raum, {}).items()},
+                           **({"groessen": groessen(n, raum),
+                               "spitze": any(s["name"] == n for s in w.get("spitze", []))}
+                              if raum != "alle" else {}),
+                           **({"beste_diff": gegen[0], "beste_von": gegen[1],
+                               "beste_bis": gegen[2]} if gegen else {})})
     return {"stand": db.stand_zeile(), "erzeugt": str(pd.Timestamp.now(tz="Europe/Berlin"))[:16],
             "testtage": sorted(basis["testtag"].unique()),
             "basis": {raum: {s: float(kz_basis.loc[raum, s]) for s in kz_basis}
@@ -370,21 +464,49 @@ def stand(namen: list[str] | None = None) -> dict:
             "auswahl": wahl, "zeilen": zeilen}
 
 
+def walkforward_fortschreiben(eng, name: str, kerne: int = 4, ausgabe=print) -> int:
+    """Walk-Forward einer Kombination auf die aktuellen Testtage bringen: Es werden nur die
+    Testtage gerechnet, die noch fehlen (die Ergebnisse früherer Testtage ändern sich nicht,
+    denn trainiert wird je Testtag nur mit den Tagen davor). Rückgabe: Zahl der neu
+    gerechneten Testtage."""
+    tage = wf.testtage(eng)
+    datei = wf.ordner() / f"{wf._dateiname(name)}.parquet"
+    werte_datei = wf.ordner() / f"{wf._dateiname(name)}_werte.parquet"
+    alt = pd.read_parquet(datei) if datei.exists() else None
+    if alt is not None and (f"erkannt{H}" not in alt.columns or not werte_datei.exists()):
+        alt = None  # ältere Form der Tabelle: ganz neu rechnen
+    da = set(alt["testtag"].unique()) if alt is not None else set()
+    fehlend = [t for t in tage if t.strftime("%Y-%m-%d") not in da]
+    if not fehlend:
+        return 0
+    alt_werte = pd.read_parquet(werte_datei) if alt is not None else None
+    rz = hp.rezepte(name)
+    neu = wf.walkforward(eng, list(rz), rz, kerne=kerne, ausgabe=ausgabe, tage=fehlend)
+    if alt is not None:
+        heute = {t.strftime("%Y-%m-%d") for t in tage}
+        pd.concat([alt[alt["testtag"].isin(heute)], neu], ignore_index=True).to_parquet(datei)
+        pd.concat([alt_werte, pd.read_parquet(werte_datei)],
+                  ignore_index=True).to_parquet(werte_datei)
+    return len(fehlend)
+
+
 def nacht(eng, kerne: int = 4, ausgabe=print) -> Path:
-    """Laufende Bewertung: Walk-Forward der Kandidaten und von „Basis“ auf allen Testtagen,
-    Stand je Raum ablegen. Die Kandidatenliste steht in `kandidaten.json` (aus Schritt 1)."""
-    datei = ordner() / "kandidaten.json"
-    namen = (json.loads(datei.read_text(encoding="utf-8")) if datei.exists()
-             else kandidaten_liste())
-    namen = [n for n in namen if hp._lade("map", n) is not None]
-    ausgabe(f"Kandidaten: {', '.join(namen)}")
-    hp.walkforward(eng, namen, kerne, ausgabe)
+    """Laufende Bewertung: Walk-Forward aller geschätzten Kombinationen und von „Basis“ auf
+    die aktuellen Testtage bringen (nur die fehlenden Tage rechnen), Stand je Raum ablegen."""
+    namen = [n for n in ALLE if hp._lade("map", n) is not None]
+    ausgabe(f"{len(namen)} Kombinationen: {', '.join(namen)}")
+    hp.walkforward(eng, [], kerne, ausgabe)  # „Basis“ (wird nur bei neuen Testtagen gerechnet)
+    for n in namen:
+        walkforward_fortschreiben(eng, n, kerne, ausgabe)
     st = stand(namen)
     ziel = ordner() / "stand.json"
     ziel.write_text(json.dumps(st), encoding="utf-8")
     for raum, w in st["auswahl"].items():
-        ausgabe(f"  {raum}: {w['gewaehlt']} ({w['haupt']:.3f} K gegen Basis "
-                f"{w['haupt_basis']:.3f} K), {w['testtage']} Testtage")
+        ausgabe(f"  {raum}: gewählt {w['gewaehlt']} ({w['haupt']:.3f} K, Basis "
+                f"{w['haupt_basis']:.3f} K); beste {w['beste']} ({w['haupt_beste']:.3f} K); "
+                f"Spitzengruppe: " + ", ".join(f"{s['name']} [{s['groessen']}]"
+                                               for s in w["spitze"])
+                + f"; {w['testtage']} Testtage")
     return ziel
 
 
@@ -446,11 +568,10 @@ def lauf(eng, schritte: list[str], namen: list[str], kerne: int = 4, ausgabe=pri
         elif s == "auswahl":
             w = auswahl()
             for raum, z in w.items():
-                ausgabe(f"  {raum}: {z['gewaehlt']} ({z['haupt']:.3f} K gegen Basis "
-                        f"{z['haupt_basis']:.3f} K); erfüllen die Regel: "
-                        f"{', '.join(z['rang']) or 'keine'}")
-            (ordner() / "kandidaten.json").write_text(json.dumps(kandidaten_liste(w)),
-                                                      encoding="utf-8")
+                ausgabe(f"  {raum}: gewählt {z['gewaehlt']} ({z['haupt']:.3f} K gegen Basis "
+                        f"{z['haupt_basis']:.3f} K); beste {z['beste']}; Spitzengruppe: "
+                        + (", ".join(f"{s['name']} [{s['groessen']}]" for s in z["spitze"])
+                           or "keine"))
             (ordner() / "stand.json").write_text(json.dumps(stand()), encoding="utf-8")
         elif s == "profil":
             profile(eng, kerne, ausgabe)

@@ -1,0 +1,18 @@
+# Raumeigene Fensterkontakte – Beispiel. Die echte Datei liegt als `fenster.toml` in der
+# privaten Konfiguration (privat/config bzw. KONFIG_DIR) und kommt nicht ins öffentliche Repo.
+#
+# Räume ohne Eintrag behalten ihren bisherigen Fenster-Eingang (`entitaeten.FENSTER`; für
+# Wohn- und Arbeitszimmer ist das „alle Fenster offen“). Räume mit Eintrag gelten als
+# gelüftet, wenn mindestens einer ihrer Kontakte offen ist – ab der ersten Meldung eines
+# Kontakts; die Zeit davor bleibt beim bisherigen Eingang. Erlaubt sind nur Kontakte
+# (binary_sensor.*). Die Kontakte werden beim nächsten Export mit abgerufen.
+
+[WZ]
+kontakte = [
+    "binary_sensor.fenstersensor_wohnzimmer_links_contact",
+    "binary_sensor.fenstersensor_wohnzimmer_mitte_contact",
+    "binary_sensor.fenstersensor_wohnzimmer_rechts_contact",
+]
+
+[AZ]
+kontakte = ["binary_sensor.fenstersensor_arbeitszimmer_contact"]
