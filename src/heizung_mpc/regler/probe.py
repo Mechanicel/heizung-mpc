@@ -109,6 +109,11 @@ def _kennzahlen(fuehler: np.ndarray, soll: np.ndarray, u: np.ndarray, offen: np.
     beginne = int((an & ~np.r_[False, an[:-1]]).sum())
     bewegungen = int((np.abs(np.diff(u)) > 0.005).sum())
     abw = f - soll
+    # Lage zum Soll nur, wo das Soll seit 3 h unverändert ist (nach einer Absenkung liegt der
+    # Raum ohne Zutun darüber, nach einer Anhebung darunter); Überschwingen nur nach Heizen
+    stabil = gilt & (pd.Series(soll).rolling(180, min_periods=1).std().fillna(0.0)
+                     .to_numpy() < 1e-6)
+    geheizt = pd.Series(an.astype(float)).rolling(90, min_periods=1).max().to_numpy() > 0
     wechsel = np.r_[False, np.abs(np.diff(f)) > 0.05] & gilt
     # „Halten“: Soll seit 90 min unverändert und der Fühler höchstens 0,4 K daneben
     ruhig = gilt & (np.abs(abw) <= 0.4 + 1e-9) & (pd.Series(soll).rolling(
@@ -121,10 +126,13 @@ def _kennzahlen(fuehler: np.ndarray, soll: np.ndarray, u: np.ndarray, offen: np.
                                           if ruhig.any() else float("nan")),
             "auf_soll_anteil": float((np.abs(abw[ruhig]) < 0.05).mean()) if ruhig.any()
             else float("nan"),
-            "ueber_max": float(np.nanmax(abw[gilt])) if gilt.any() else float("nan"),
-            "ueber_02_anteil": float((abw[gilt] > 0.2).mean()) if gilt.any() else float("nan"),
-            "unter_04_anteil": float((abw[gilt] < -0.4).mean()) if gilt.any() else float("nan"),
-            "abweichung": float(np.abs(abw[gilt]).mean()) if gilt.any() else float("nan")}
+            "ueber_max": (float(np.nanmax(abw[stabil & geheizt]))
+                          if (stabil & geheizt).any() else float("nan")),
+            "ueber_02_anteil": (float((abw[stabil] > 0.2).mean()) if stabil.any()
+                                else float("nan")),
+            "unter_04_anteil": (float((abw[stabil] < -0.4).mean()) if stabil.any()
+                                else float("nan")),
+            "abweichung": float(np.abs(abw[stabil]).mean()) if stabil.any() else float("nan")}
 
 
 def _w_raum(k: str, von_iso: str, bis_iso: str) -> dict:
@@ -161,8 +169,10 @@ def bericht(ergebnisse: list[dict], von: pd.Timestamp, bis: pd.Timestamp) -> Pat
           "Rauschen, echte Eingänge und echtes Soll; der Planer sieht nur die Fühlermeldungen "
           "(0,2-K-Raster). „heute“: der heutige Regler in denselben Tagen (gemessen). Lage zum "
           "Soll und Stufenwechsel ohne Zeiten mit Lüften und ohne die Nachtpause der "
-          "Hausheizung. Kein Vergleich der Regelgüte: Im Modell stimmt die Strecke genau, in "
-          "der Wohnung nicht."), "",
+          "Hausheizung; die Lage zum Soll (letzte vier Spalten) nur, wo das Soll seit 3 h "
+          "unverändert ist. „Halten“: Soll seit 90 min unverändert und Fühler höchstens 0,4 K "
+          "daneben. Kein Vergleich der Regelgüte: Im Modell stimmt die Strecke genau, in der "
+          "Wohnung nicht."), "",
          (f"**Vorgaben und Gewichte:** Ziel Soll − {_z(v.ziel_unter_soll, 1)} K; harte obere "
           f"Grenze Soll + {_z(v.grenze_ueber_soll, 1)} K (oberes Ende des mittleren "
           "80-%-Bereichs). Kosten je Minute: quadrierte Abweichung vom Ziel, über dem Ziel "
@@ -178,8 +188,8 @@ def bericht(ergebnisse: list[dict], von: pd.Timestamp, bis: pd.Timestamp) -> Pat
     kopf = ["Raum", "Modell", "", "Heizphasen je Tag", "Ventilbewegungen je Tag",
             "Heizminuten je Tag", "größte Öffnung", "Stufenwechsel des Fühlers je Tag",
             "Stufenwechsel je Stunde beim Halten", "Zeit genau auf Soll beim Halten",
-            "höchster Wert über Soll", "Zeit über Soll + 0,2", "Zeit unter Soll − 0,4",
-            "mittlere Abweichung"]
+            "höchster Wert über Soll nach Heizen", "Zeit über Soll + 0,2",
+            "Zeit unter Soll − 0,4", "mittlere Abweichung vom Soll"]
     zeilen = []
     for e in ergebnisse:
         for name, k in (("Planer (Modellwelt)", e["modell"]), ("heute (gemessen)", e["heute"])):
