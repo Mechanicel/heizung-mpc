@@ -28,7 +28,7 @@ def test_datei_wird_gelesen_und_geprueft(tmp_path) -> None:
     datei.write_text('[Bad]\nkontakte = ["binary_sensor.x"]\n', encoding="utf-8")
     with pytest.raises(ValueError, match="Unbekannter Raum"):
         entitaeten.eigene_fensterkontakte(datei)
-    datei.write_text('[WZ]\nkontakte = ["device_tracker.handy"]\n', encoding="utf-8")
+    datei.write_text('[WZ]\nkontakte = ["sensor.fenster_wz_temperatur"]\n', encoding="utf-8")
     with pytest.raises(ValueError, match="nur binary_sensor"):
         entitaeten.eigene_fensterkontakte(datei)
 
