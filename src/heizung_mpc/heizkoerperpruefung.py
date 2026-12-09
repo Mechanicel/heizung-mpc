@@ -371,14 +371,41 @@ def rezepte(name: str) -> dict[str, Rezept]:
 # ---------------------------------------------------------------- Walk-Forward, Pulsantwort
 
 
+def _basis_kennung() -> str:
+    """Kennung der aktiven Rezepte: Ändert sich `config/aktive_modelle.toml`, ist die
+    Walk-Forward-Tabelle von „Basis“ veraltet und wird neu gerechnet."""
+    import hashlib
+    from dataclasses import asdict
+
+    inhalt = json.dumps({k: asdict(r) for k, r in lade_rezepte().items()}, sort_keys=True,
+                        default=str)
+    return hashlib.sha256(inhalt.encode("utf-8")).hexdigest()
+
+
+def _basis_aktuell(eng) -> bool:
+    """Liegt die Walk-Forward-Tabelle von „Basis“ für die heutigen Testtage und die heutigen
+    aktiven Rezepte vor?"""
+    datei = wf.ordner() / f"{wf._dateiname(V_BASIS)}.parquet"
+    kennung = wf.ordner() / "basis_kennung.txt"
+    if not datei.exists():
+        return False
+    alt = wf.lade(V_BASIS)
+    if "erkannt60" not in alt.columns or len(alt["testtag"].unique()) != len(wf.testtage(eng)):
+        return False
+    if not kennung.exists():  # erster Lauf mit Kennung: den Stand festhalten
+        kennung.write_text(_basis_kennung(), encoding="utf-8")
+        return True
+    return kennung.read_text(encoding="utf-8") == _basis_kennung()
+
+
 def walkforward(eng, namen: list[str], kerne: int = 4, ausgabe=print) -> None:
     for name in dict.fromkeys((V_BASIS, *namen)):
-        if name == V_BASIS and (wf.ordner() / f"{wf._dateiname(V_BASIS)}.parquet").exists() \
-                and "erkannt60" in wf.lade(V_BASIS).columns \
-                and len(wf.lade(V_BASIS)["testtag"].unique()) == len(wf.testtage(eng)):
+        if name == V_BASIS and _basis_aktuell(eng):
             continue
         rz = rezepte(name)
         wf.walkforward(eng, list(rz), rz, kerne=kerne, ausgabe=ausgabe)
+        if name == V_BASIS:
+            (wf.ordner() / "basis_kennung.txt").write_text(_basis_kennung(), encoding="utf-8")
 
 
 def pulsantwort(eng, namen: list[str], kerne: int = 4, ausgabe=print) -> None:
