@@ -677,3 +677,34 @@ def test_regler_mit_gehaltener_sperre_in_der_datenbank(monkeypatch, tmp_path, te
     assert geholt == [] and erg["WZ"].art == "puls" and s.aufrufe[-1] == ("lebenszeichen",)
     stand = json.loads((tmp_path / "letzter_takt.json").read_text(encoding="utf-8"))
     assert stand["daten_frisch"] is False
+
+
+@pytest.mark.db
+def test_sperre_nach_einem_puls_uebersteht_den_neustart(monkeypatch, tmp_path, test_engine) -> None:
+    """Der Dienst merkt sich die Sperre bis zur vorhergesagten Spitze nur im Speicher; nach
+    einem Neustart liest er sie aus dem Protokoll – sonst käme sofort der nächste Puls."""
+    jetzt = pd.Timestamp.now(tz="Europe/Berlin")
+    with test_engine.begin() as c:
+        c.execute(dienst.text("DELETE FROM regler_protokoll"))
+    dienst.protokolliere(test_engine, "WZ", "puls", True, {"dauer_s": 60, "spitze_min": 33})
+    dienst.protokolliere(test_engine, "SZ", "puls", False, {"dauer_s": 60, "spitze_min": 40})
+    dienst.protokolliere(test_engine, "KU", "puls", True, {"dauer_s": 60, "spitze_min": 0})
+    sperren = dienst.lade_sperren(test_engine, jetzt - pd.Timedelta(hours=6))
+    assert set(sperren) == {"WZ", "KU"}  # der nur geplante Puls (Probe) sperrt nicht
+    assert pd.Timedelta(minutes=32) < sperren["WZ"] - jetzt < pd.Timedelta(minutes=34)
+    assert pd.Timedelta(0) < sperren["KU"] - jetzt < pd.Timedelta(minutes=2)
+    assert dienst.lade_sperren(test_engine, jetzt + pd.Timedelta(hours=1)) == {}
+    # der Dienst startet neu: Der Raum bleibt gesperrt, es kommt kein zweiter Puls
+    d = _daten(19.0)
+    n, ha, s, _protokoll = _dienst(monkeypatch, tmp_path, d, "on")
+    meldungen: list[str] = []
+    gesehen: dict = {}
+
+    def eine_runde(eng, ha_, schreiber, namen, zustand, zeit, ausgabe, **kw):
+        gesehen.update({k: z.gesperrt_bis for k, z in zustand.items()})
+        return {}
+
+    monkeypatch.setattr(dienst, "runde", eine_runde)
+    dienst.lauf(test_engine, ha, s, n, meldungen.append, runden=1)
+    assert gesehen["WZ"] is not None and gesehen["WZ"] > jetzt + pd.Timedelta(minutes=30)
+    assert any("gesperrt bis" in m for m in meldungen)

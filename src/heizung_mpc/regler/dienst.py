@@ -167,6 +167,19 @@ def lade_pulse(eng, seit: pd.Timestamp) -> dict[str, list[tuple[pd.Timestamp, in
     return erg
 
 
+def lade_sperren(eng, seit: pd.Timestamp) -> dict[str, pd.Timestamp]:
+    """Je Raum: bis wann nach dem letzten ausgelösten Puls kein neuer kommen darf (Start +
+    Minuten bis zur vorhergesagten Spitze). Nach einem Neustart weiß der Dienst das nur aus
+    dem Protokoll – ohne diese Sperre käme sonst gleich der nächste Puls."""
+    with eng.connect() as c:
+        zeilen = c.execute(text(
+            "SELECT DISTINCT ON (raum) raum, ts, daten FROM regler_protokoll "
+            "WHERE art = 'puls' AND steuert AND ts >= :t ORDER BY raum, ts DESC"),
+            {"t": seit.tz_convert("UTC")}).all()
+    return {z.raum: pd.Timestamp(z.ts).tz_convert(TZ)
+            + pd.Timedelta(minutes=max(int(z.daten.get("spitze_min") or 0), 1)) for z in zeilen}
+
+
 TESTDATEI = "regler_test.json"
 
 
@@ -481,6 +494,10 @@ def lauf(eng, ha, schreiber: Schreiber | None, namen: Namen | None, ausgabe=prin
     zustand = {k: RaumZustand(pulse=p) for k, p in lade_pulse(
         eng, jetzt - pd.Timedelta(minutes=RUECKBLICK_MIN)).items()}
     lade_zaehler(zustand, jetzt)
+    for k, bis in lade_sperren(eng, jetzt - pd.Timedelta(minutes=RUECKBLICK_MIN)).items():
+        if k in zustand and bis > jetzt:
+            zustand[k].gesperrt_bis = bis
+            ausgabe(f"{k}: nach dem Puls vor dem Neustart gesperrt bis {bis:%H:%M}")
     ausgabe("Regler gestartet: " + ("mit Schreibzugriff über die Erlaubnisliste"
                                     if schreiber is not None else "nur Probe, kein Schreiben"))
     n = 0
