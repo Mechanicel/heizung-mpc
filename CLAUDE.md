@@ -50,14 +50,12 @@ Einweisung für Claude Code. Bitte zu Beginn jeder Sitzung lesen, dazu `PLAN.md`
 - Quelltext des Blueprints und die Notizen dazu: `privat/` (siehe `privat/KONTEXT.md`).
 
 ## Code-Aufbau
-- Paket `src/heizung_mpc/` mit Unterpaketen `daten/` (HA lesen, Export, Parquet-Archiv, Aufbereitung), `db/` (PostgreSQL: Rohwerte, Minutenraster, Modelle, Vorhersagen), `modell/` (Kalman-Kern, Strukturen, Schätzung, Modellbau in Stufen, Blueprint-Nachbildung) und `bewertung/` (Vorhersagetest, Bericht). Übersicht je Datei: README, „Aufbau des Codes“.
+- Übersicht je Datei: README, „Aufbau des Codes“.
 - Abhängigkeiten nur in eine Richtung: `konfig`/`entitaeten` ← `db` ← `daten`/`modell` ← `bewertung` ← `ablauf`/`cli`/`ui`. Die Oberfläche (`ui/`, optionales Extra) ruft nur Paketfunktionen auf; reine Abfragen für sie stehen in `abfragen.py`. Kern und Schätzung (`modell/raummodell`, `kalman`, `schaetzung`, `mehrschritt`) kennen die Datenbank nicht; nur `modell/raumdaten` (Laden) und `modell/modellbau` (Zwischenstände) greifen auf `db` zu.
 - Befehle und Tests immer mit `UV_PROJECT_ENVIRONMENT=%USERPROFILE%\.venvs\heizung-mpc` ausführen (sonst legt `uv run` eine `.venv` im Projektordner an, siehe Regel 7).
 - Refaktorierungen gegen die Vergleichsbasis prüfen: `heizung-mpc bewerten` muss dieselben Werte in `vorhersagen`/`bewertungen` liefern.
 
 ## Daten
-- Ablage: PostgreSQL (Docker, siehe README) mit den Tabellen `entitaeten`, `rohwerte`, `export_stand`, `minuten`, `modelle`, `vorhersagen`, `bewertungen`, `laeufe`, `einstellungen`, `stoerfaktor`. Schema nur über neue Alembic-Migrationen ändern (`migrations/`), bestehende nicht anfassen.
+- Ablage: PostgreSQL (Docker, siehe README). Schema nur über neue Alembic-Migrationen ändern (`migrations/`), bestehende nicht anfassen.
 - Der HA-Recorder behält den Verlauf 365 Tage → Verlauf ab Inbetriebnahme 26.11.2026 ~18:30 vorhanden, sinnvoll ab 28.11.
-- REST: `GET {HA_URL}/api/history/period/<start>?end_time=<ende>&filter_entity_id=a,b,c` mit `Authorization: Bearer <token>`. Für `climate.*` die Attribute behalten (`hvac_action`, `temperature` = Soll, `current_temperature`); für reine Zahlen `minimal_response&no_attributes`. Tageweise holen.
-- Alternative: WebSocket `history/history_during_period`.
 - Welche Entitäten: `privat/reference/ENTITAETEN.md`. Im Code als Konfiguration ablegen, die nur Raum-Entitäten enthält.
