@@ -13,7 +13,7 @@ import pytest
 from heizung_mpc import fremdwaermepruefung as fp
 from heizung_mpc.modell import prior
 from heizung_mpc.modell import raummodell as rm
-from heizung_mpc.modell.kenngroessen import abgeleitet, verlust_bilanz
+from heizung_mpc.modell.kenngroessen import abgeleitet, abkuehlraten, verlust_bilanz
 from heizung_mpc.modell.rezept import Rezept
 from heizung_mpc.modell.schaetzung import Modell
 from heizung_mpc.regler import planer
@@ -119,6 +119,16 @@ def test_stationaere_bilanz(kw) -> None:
     assert warm["verlust"] == pytest.approx(0.0, abs=1e-9) and warm["netto"] < 0
     profil = w | {n: 0.3 for n in rm.stoerprofil_schluessel("a")}
     assert verlust_bilanz("LHW", profil)["fremd"] == pytest.approx(0.12 + 0.3)
+    # am Fühler: Die Wände kühlen mit ab und bremsen – erst langsamer als netto, später
+    # noch langsamer; ohne Wände (nur Luft) ist die erste Stunde nahe am Netto-Wert
+    kalt = w | {"tau_la": 600.0}  # deutlicher Verlust: 1,7 K/h bei 17 K Unterschied
+    erste, spaeter = abkuehlraten("LHW", kalt)
+    assert 0 < spaeter < erste < verlust_bilanz("LHW", kalt)["netto"]
+    assert abgeleitet("LHW", kalt)["abkuehlrate_1h"] == pytest.approx(erste)
+    nur_luft = rm.startwerte() | kw.BASIS
+    assert abkuehlraten("L", nur_luft)[0] == pytest.approx(
+        verlust_bilanz("L", nur_luft)["netto"], rel=0.05)
+    assert abkuehlraten("LHW", w, t_aussen=17.0)[0] < 0  # nur Zusatzwärme: Raum wird wärmer
 
 
 def test_puls_profil_nach_durchfluss() -> None:
@@ -235,6 +245,7 @@ def test_bericht_aus_abgelegten_werten_und_pulsen(tmp_path, monkeypatch) -> None
     assert "q_d 0,018 K/h je √min, τ_d 240 min" in text
     # Bilanz: gemessen nur im WZ; Tagesprofil in K/h
     assert "| 0,30 |" in text and "| Basis+W1 | WZ | +0,24 | +0,00 | -0,12 | +0,00 | +0,06 |" in text
+    assert "Abkühlrate am Fühler, 1. Stunde" in text
     assert "| Basis | alle | bis 40 % | 3 | -0,25 K |" in text
     assert f"| {fp.V_RASTER} | WZ | bis 40 % | 1 | -0,40 K | – |" in text
     assert text.index(fp.V_RASTER + " | alle") < text.index("| Basis | alle")

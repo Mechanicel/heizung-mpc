@@ -7,6 +7,7 @@ Parameter können sich gegenseitig ausgleichen, während ihr gemeinsames Ergebni
 from __future__ import annotations
 
 import numpy as np
+from scipy.linalg import expm
 
 from . import raummodell as rm
 
@@ -47,7 +48,9 @@ def verlust_bilanz(struktur: str, w: dict[str, float], t_aussen: float = T_AUSSE
     liefert voll: `verlust` = Abkühlrate ohne jede Zusatzwärme (das, was das Modell als
     Verlust nach außen rechnet), `steigleitung` und `nachbarn` = Wärme ∝ a(t), `fremd` =
     konstante Zusatzwärme und Mittel eines Störprofils (ein Tagesprofil der Fremdwärme hat im
-    Mittel 0), `netto` = Verlust minus alle Zusatzwärme – diese Größe sieht man am Fühler."""
+    Mittel 0), `netto` = Verlust minus alle Zusatzwärme: so viel muss der Heizkörper im
+    Gleichgewicht nachliefern. Am Fühler sieht man das nur im ersten Augenblick – danach
+    kühlen die Wände mit ab und bremsen (siehe `abkuehlraten`)."""
     s = rm.STRUKTUREN[struktur]
     ohne = w | {"k_steig": 0.0, "k_nw": 0.0, "k_fest": 0.0}
     verlust = _abkuehlrate(s, ohne, 0.0, t_innen, t_aussen)
@@ -55,6 +58,26 @@ def verlust_bilanz(struktur: str, w: dict[str, float], t_aussen: float = T_AUSSE
     fremd = 60.0 * w.get("k_fest", 0.0) + stoerprofil_mittel(w)
     return {"verlust": verlust, "steigleitung": steig, "nachbarn": nachbarn, "fremd": fremd,
             "netto": verlust - steig - nachbarn - fremd}
+
+
+def abkuehlraten(struktur: str, w: dict[str, float], t_aussen: float = T_AUSSEN,
+                 t_innen: float = T_INNEN) -> tuple[float, float]:
+    """Abkühlrate, die man am Fühler sieht, wenn der Raum bei `t_innen` gehalten wurde und
+    dann nicht mehr geheizt wird (alle Speicher zu Beginn auf `t_innen`, Hausheizung liefert,
+    keine Sonne): Mittel der ersten Stunde und der zweiten bis vierten Stunde, in K/h. Anders
+    als in der stationären Bilanz kühlen hier die Wände mit ab – diese Größe lässt sich mit
+    gemessenen Abkühlraten vergleichen."""
+    s = rm.STRUKTUREN[struktur]
+    a0, _a1, b = rm.matrizen(s, w)
+    n = len(s.zustaende)
+    c = b @ np.array([t_aussen, 0.0, 1.0, 1.0, 0.0, t_innen])
+    c[s.luft] += stoerprofil_mittel(w) / 60.0
+    gross = np.zeros((n + 1, n + 1))
+    gross[:n, :n], gross[:n, n] = a0, c
+    start = np.array([*(0.0 if z == "d" else t_innen for z in s.zustaende), 1.0])
+    nach = lambda minuten: float((expm(gross * minuten) @ start)[s.mess])
+    t60, t240 = nach(60.0), nach(240.0)
+    return t_innen - t60, (t60 - t240) / 3.0
 
 
 def abgeleitet(struktur: str, w: dict[str, float]) -> dict[str, float]:
@@ -83,6 +106,7 @@ def abgeleitet(struktur: str, w: dict[str, float]) -> dict[str, float]:
            # stationäre Bilanz: Verlust ohne jede Zusatzwärme und netto (mit Steigleitung,
            # Nachbarn, konstanter Fremdwärme und dem Mittel eines Störprofils)
            "verlust_brutto": bilanz["verlust"], "verlust_netto": bilanz["netto"]}
+    erg["abkuehlrate_1h"], erg["abkuehlrate_2_4h"] = abkuehlraten(struktur, w)
     if "h" in s.zustaende:
         ih = s.zustaende.index("h")
         v30 = 0.3 ** w["gamma"]

@@ -43,7 +43,7 @@ from .entitaeten import RAEUME
 from .konfig import modell_ordner
 from .modell import blueprint as bp
 from .modell import raummodell as rm
-from .modell.kenngroessen import verlust_bilanz
+from .modell.kenngroessen import abkuehlraten, verlust_bilanz
 from .modell.parallel import verteile
 from .modell.raumdaten import RaumDaten, lade_raumdaten, minuten
 from .modell.rezept import BEGINN, GEMEINSAM, Rezept, trainiere_rezept
@@ -366,11 +366,14 @@ def _zeilen_bilanz(alle: dict[str, dict], namen: list[str]) -> list[list[str]]:
             b = e["bilanz"]
             v17 = bp.lade_verlust(k)[0]
             gemessen = v17 if v17 > 0 else None
+            erste, spaeter = abkuehlraten(e["struktur"], e["werte"],
+                                          t_aussen=e["aussen_mittel"])
             zeilen.append([
                 name, k, _z(e["aussen_mittel"], 1, " °C"), _z(b["verlust"], 2),
                 _z(b["steigleitung"] + b["nachbarn"], 2), _z(b["fremd"], 2), _z(b["netto"], 2),
-                _z(gemessen, 2),
-                _z(None if gemessen is None else b["netto"] - gemessen, 2, "", True)])
+                _z(erste, 2), _z(spaeter, 2), _z(gemessen, 2),
+                _z(None if gemessen is None else erste - gemessen, 2, "", True),
+                _z(None if gemessen is None else spaeter - gemessen, 2, "", True)])
     return zeilen
 
 
@@ -431,12 +434,16 @@ def bericht(namen: list[str] | None = None) -> Path:
         t += ["## Stationäre Bilanz bei 17 °C innen", "",
               ("Alle Werte in K/h, bei der mittleren Außentemperatur der Trainingstage und "
                "laufender Hausheizung. „Verlust“ ist, was das Modell nach außen verliert; "
-               "„netto“ zieht Steigleitung, Nachbarn und Fremdwärme ab – das sieht man am "
-               "Fühler. „Gemessen“ ist die Verlustkurve des Blueprints bei 17 °C (tagsüber, "
-               "aus den Abkühlphasen gelernt; nur wo sie in der privaten Konfiguration "
-               "steht)."), ""]
+               "„netto“ zieht Steigleitung, Nachbarn und Fremdwärme ab: so viel muss der "
+               "Heizkörper im Gleichgewicht nachliefern. Am Fühler sieht man das nicht, weil "
+               "die Wände mit abkühlen und bremsen. Vergleichbar mit Messungen ist die "
+               "„Abkühlrate am Fühler“: Raum bei 17 °C gehalten, dann kein Heizen – Mittel "
+               "der ersten Stunde und der zweiten bis vierten. „Gemessen“ ist die "
+               "Verlustkurve des Blueprints bei 17 °C (tagsüber, aus den Abkühlphasen gelernt; "
+               "nur wo sie in der privaten Konfiguration steht)."), ""]
         t += _tab(["Variante", "Raum", "außen (Mittel)", "Verlust", "Steigleitung und Nachbarn",
-                   "Fremdwärme", "netto", "gemessen", "netto − gemessen"],
+                   "Fremdwärme", "netto", "Abkühlrate am Fühler, 1. Stunde", "2. bis 4. Stunde",
+                   "gemessen", "1. Stunde − gemessen", "2. bis 4. Stunde − gemessen"],
                   _zeilen_bilanz(alle, reihe))
         profile = [[n, k, *(_z(60 * e["werte"].get(x, 0.0), 2, "", True)
                             for x in (*rm.FREMD, "k_fest"))]

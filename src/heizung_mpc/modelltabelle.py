@@ -117,22 +117,36 @@ ZEILEN: tuple[Zeile, ...] = (
           "Abkühlrate der Luft im Gleichgewicht, wenn keine Zusatzwärme ankäme: Luft 17 °C, "
           "außen 0 °C, übrige Speicher (Heizkörper, Wände) im Gleichgewicht, keine Sonne, kein "
           "Heizen, ohne Steigleitung, Nachbarn und Fremdwärme. Das ist der Verlust, den das "
-          "Modell nach außen rechnet – am Fühler sieht man den Netto-Wert darunter.",
+          "Modell nach außen rechnet.",
           abgeleitet=True,
           erwartung_text="kein Messwert zum Vergleich: gemessen wird immer netto"),
     Zeile(G_VERLUST, "verlust_netto", "Netto bei 17 °C, Hausheizung an: Verlust minus "
           "Steigleitung, Nachbarn und Fremdwärme", "K/h",
           "Der Modellwert darüber minus alle Zusatzwärme bei laufender Hausheizung: "
           "Steigleitung, Nachbarwohnungen, konstante Fremdwärme und das Mittel eines "
-          "Störprofils. Diese Abkühlrate sieht man am Fühler. NICHT die beobachtete "
-          "Abkühlrate einer Nacht – die hängt von der Wandtemperatur ab.",
-          abgeleitet=True, erwartung=(0.2, 0.9),
-          erwartung_text="gemessen etwa 0,2–0,9 K/h (WZ netto ~0,3 bei 17 °C tagsüber)"),
+          "Störprofils. So viel muss der Heizkörper im Gleichgewicht nachliefern. Am Fühler "
+          "sieht man diese Rate nur im ersten Augenblick: Danach kühlen die Wände mit ab und "
+          "bremsen – vergleichbar mit Messungen ist die Abkühlrate darunter.",
+          abgeleitet=True,
+          erwartung_text="nicht direkt messbar (Wärmebedarf im Gleichgewicht)"),
     Zeile(G_VERLUST, "verlust_nacht", "Netto bei 17 °C in der Nachtpause (ohne Steigleitung "
           "und Nachbarn)", "K/h",
           "Wie der Netto-Wert darüber, aber ohne Lieferung der Hausheizung (Nachtpause).",
-          abgeleitet=True, erwartung=(0.2, 1.2),
-          erwartung_text="gemessen WZ nachts 0,4–1,2 K/h"),
+          abgeleitet=True,
+          erwartung_text="nicht direkt messbar (Wärmebedarf im Gleichgewicht)"),
+    Zeile(G_VERLUST, "abkuehlrate_1h", "Abkühlrate am Fühler nach dem Halten bei 17 °C: "
+          "erste Stunde", "K/h",
+          "Was der Fühler zeigt, wenn der Raum bei 17 °C gehalten wurde und dann nicht mehr "
+          "geheizt wird (außen 0 °C, Hausheizung an, keine Sonne): mittlere Abkühlrate der "
+          "ersten Stunde. Die Wände kühlen mit ab und bremsen – deshalb kleiner als der "
+          "Netto-Wert. Diese Größe lässt sich mit gemessenen Abkühlraten vergleichen.",
+          abgeleitet=True, erwartung=(0.2, 0.9),
+          erwartung_text="gemessen etwa 0,2–0,9 K/h (WZ ~0,3 bei 17 °C tagsüber)"),
+    Zeile(G_VERLUST, "abkuehlrate_2_4h", "Abkühlrate am Fühler nach dem Halten bei 17 °C: "
+          "zweite bis vierte Stunde", "K/h",
+          "Wie darüber, aber das Mittel der zweiten bis vierten Stunde: Luft und Wände "
+          "kühlen dann gemeinsam ab.", abgeleitet=True,
+          erwartung_text="gemessen etwa 0,2–0,9 K/h (über mehrere Stunden)"),
     Zeile(G_WAND, "tau_lw", "Kopplungszeit Luft ↔ Wand (Luftseite)", "min",
           "Zeitkonstante des Wärmeaustauschs zwischen Luft und Wand, gesehen von der Luft. "
           "Kurz = starke Kopplung.", stellen=0),
