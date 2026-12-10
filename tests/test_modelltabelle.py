@@ -97,3 +97,23 @@ def test_html_ist_maskiert_und_vollstaendig() -> None:
     assert "class='num rand aus'" in h and "Rand ↑" in h
     for gruppe in (mt.G_HK, mt.G_VERLUST, mt.G_WAND, mt.G_FREMD, mt.G_VENTIL, mt.G_FUEHLER):
         assert gruppe in h
+
+
+def test_prozessrauschen_ist_stellgroesse_und_verlust_steht_brutto_und_netto() -> None:
+    """Das Prozessrauschen ist eine Stellgröße des Filters: weit über dem Bereich, aber weder
+    „am Rand“ noch „außerhalb“ gewertet. Der stationäre Verlust steht als Modellwert (ohne
+    Zusatzwärme) und netto (mit Steigleitung und Fremdwärme)."""
+    modelle = {"WZ": _modell(q_w=0.38, q_a=0.25, q_h=6.0, k_steig=0.01, k_fest=0.002)}
+    t = mt.baue_tabelle(modelle)
+    for name in ("q_h", "q_a", "q_w"):
+        z = _zelle(t, name, "WZ")
+        assert z.stellgroesse and z.rand is None and not z.ausserhalb
+    assert not _zelle(t, "tau_hk", "WZ").stellgroesse
+    assert _zelle(t, "anzahl_rand", "WZ").wert == 0  # die Stellgrößen zählen nicht mit
+    brutto, netto = _zelle(t, "verlust_brutto", "WZ"), _zelle(t, "verlust_netto", "WZ")
+    # Steigleitung 0,6 K/h und konstante Fremdwärme 0,12 K/h gehen vom Modellwert ab
+    assert brutto.wert - netto.wert == pytest.approx(0.72)
+    assert _zelle(t, "verlust_nacht", "WZ").wert == pytest.approx(brutto.wert - 0.12)
+    assert not brutto.ausserhalb  # zum Modellwert gibt es keinen Messwert
+    gruppe = next(g["gruppe"] for g in t if any(e["zeile"].name == "q_w" for e in g["zeilen"]))
+    assert "Stellgrößen" in gruppe and "keine Physik" in gruppe

@@ -74,12 +74,16 @@ class Zeile:
     abgeleitet: bool = False
     nur_raeume: tuple[str, ...] | None = None  # sonst „–“
     stellen: int = 2
+    # Stellgröße des Filters (Prozessrauschen): kein physikalischer Wert – Rand und Erwartung
+    # werden nicht gewertet, die Zelle wird nur als Stellgröße gekennzeichnet
+    stellgroesse: bool = False
     extra: dict = field(default_factory=dict, compare=False)
 
 
 G_HK, G_VERLUST, G_WAND = "Heizkörper", "Verluste", "Wände"
 G_FREMD, G_VENTIL, G_FUEHLER = "Fremdwärme", "Ventil", "Fühler"
-G_RAUSCH, G_INTERVALL, G_HAUS = "Filter (Prozessrauschen)", "Intervall", "Hausheizung (gemeinsam)"
+G_RAUSCH, G_INTERVALL, G_HAUS = ("Filter-Stellgrößen (Prozessrauschen, keine Physik)",
+                                  "Intervall", "Hausheizung (gemeinsam)")
 
 ZEILEN: tuple[Zeile, ...] = (
     Zeile(G_HK, "tau_lade", "Ladezeit Heizkörper bei Ventil 100 %", "min",
@@ -108,15 +112,27 @@ ZEILEN: tuple[Zeile, ...] = (
     Zeile(G_VERLUST, "tau_wa", "Verlustzeit Wand → außen", "min",
           "Zeitkonstante, mit der die Wand nach außen Wärme verliert. Nur in Modellen mit "
           "Wandverlust (LHW+); sonst nicht geschätzt.", stellen=0),
-    Zeile(G_VERLUST, "verlust_tag", "Stationärer Verlust bei 17 °C, Hausheizung an", "K/h",
-          "Abkühlrate der Luft im Gleichgewicht: Luft 17 °C, außen 0 °C, übrige Speicher "
-          "(Heizkörper, Wände) im Gleichgewicht, keine Sonne, kein Heizen. NICHT die "
-          "beobachtete Abkühlrate einer Nacht – die hängt von der Wandtemperatur ab.",
+    Zeile(G_VERLUST, "verlust_brutto", "Stationärer Verlust bei 17 °C: Modellwert ohne "
+          "Zusatzwärme", "K/h",
+          "Abkühlrate der Luft im Gleichgewicht, wenn keine Zusatzwärme ankäme: Luft 17 °C, "
+          "außen 0 °C, übrige Speicher (Heizkörper, Wände) im Gleichgewicht, keine Sonne, kein "
+          "Heizen, ohne Steigleitung, Nachbarn und Fremdwärme. Das ist der Verlust, den das "
+          "Modell nach außen rechnet – am Fühler sieht man den Netto-Wert darunter.",
+          abgeleitet=True,
+          erwartung_text="kein Messwert zum Vergleich: gemessen wird immer netto"),
+    Zeile(G_VERLUST, "verlust_netto", "Netto bei 17 °C, Hausheizung an: Verlust minus "
+          "Steigleitung, Nachbarn und Fremdwärme", "K/h",
+          "Der Modellwert darüber minus alle Zusatzwärme bei laufender Hausheizung: "
+          "Steigleitung, Nachbarwohnungen, konstante Fremdwärme und das Mittel eines "
+          "Störprofils. Diese Abkühlrate sieht man am Fühler. NICHT die beobachtete "
+          "Abkühlrate einer Nacht – die hängt von der Wandtemperatur ab.",
           abgeleitet=True, erwartung=(0.2, 0.9),
           erwartung_text="gemessen etwa 0,2–0,9 K/h (WZ netto ~0,3 bei 17 °C tagsüber)"),
-    Zeile(G_VERLUST, "verlust_nacht", "Stationärer Verlust bei 17 °C, Nachtpause", "K/h",
-          "Wie oben, aber ohne Lieferung der Hausheizung (Nachtpause).", abgeleitet=True,
-          erwartung=(0.2, 1.2), erwartung_text="gemessen WZ nachts 0,4–1,2 K/h"),
+    Zeile(G_VERLUST, "verlust_nacht", "Netto bei 17 °C in der Nachtpause (ohne Steigleitung "
+          "und Nachbarn)", "K/h",
+          "Wie der Netto-Wert darüber, aber ohne Lieferung der Hausheizung (Nachtpause).",
+          abgeleitet=True, erwartung=(0.2, 1.2),
+          erwartung_text="gemessen WZ nachts 0,4–1,2 K/h"),
     Zeile(G_WAND, "tau_lw", "Kopplungszeit Luft ↔ Wand (Luftseite)", "min",
           "Zeitkonstante des Wärmeaustauschs zwischen Luft und Wand, gesehen von der Luft. "
           "Kurz = starke Kopplung.", stellen=0),
@@ -151,15 +167,21 @@ ZEILEN: tuple[Zeile, ...] = (
     Zeile(G_FUEHLER, "fuehler_versatz", "Fühler-Versatz zur Stufengrenze", "K",
           "Lage der echten Temperatur zur Stufengrenze, wenn der Fühler eine neue Stufe "
           "meldet (steigend: darunter, fallend: darüber).", stellen=3),
-    Zeile(G_RAUSCH, "q_h", "Prozessrauschen Heizkörper", "K/√min",
-          "Wie stark der Filter dem Heizkörpermodell je Minute misstraut. KEINE Zusatzwärme.",
-          stellen=3),
-    Zeile(G_RAUSCH, "q_a", "Prozessrauschen Luft", "K/√min",
+    Zeile(G_RAUSCH, "q_h", "Filter-Stellgröße: Rauschen Heizkörper", "K/√min",
+          "Wie stark der Filter dem Heizkörpermodell je Minute misstraut. KEINE Zusatzwärme "
+          "und kein physikalischer Wert: Das Nachtraining stellt diese Größe so ein, dass die "
+          "Vorhersage über 30 bis 60 min am besten wird.", stellen=3, stellgroesse=True,
+          erwartung_text="Stellgröße des Filters – wird nicht als Physik gewertet"),
+    Zeile(G_RAUSCH, "q_a", "Filter-Stellgröße: Rauschen Luft", "K/√min",
           "Wie stark der Filter dem Luftmodell je Minute misstraut (Störungen: Türen, "
-          "Personen, Kochen). KEINE Zusatzwärme.", stellen=3),
-    Zeile(G_RAUSCH, "q_w", "Prozessrauschen Wände", "K/√min",
-          "Wie stark der Filter dem Wandmodell misstraut. Am oberen Rand: die Wandtemperatur "
-          "wird vom Modell kaum festgehalten.", stellen=4),
+          "Personen, Kochen). KEINE Zusatzwärme und kein physikalischer Wert.", stellen=3,
+          stellgroesse=True,
+          erwartung_text="Stellgröße des Filters – wird nicht als Physik gewertet"),
+    Zeile(G_RAUSCH, "q_w", "Filter-Stellgröße: Rauschen Wände", "K/√min",
+          "Wie stark der Filter dem Wandmodell misstraut. Ein großer Wert heißt: Der Filter "
+          "hält die Wandtemperatur kaum fest und folgt den Meldungen. KEINE Zusatzwärme und "
+          "kein physikalischer Wert.", stellen=4, stellgroesse=True,
+          erwartung_text="Stellgröße des Filters – wird nicht als Physik gewertet"),
     Zeile(G_INTERVALL, "c_ruhig", "Intervall-Faktor 60 min, ruhig", "×",
           "Faktor, mit dem die Modellunsicherheit für das 95-%-Intervall skaliert wird "
           "(1,96 = Modellunsicherheit passt genau).", erwartung_text="nahe 1,96 wäre ideal"),
@@ -201,6 +223,7 @@ class Zelle:
     rand: str | None = None
     ausserhalb: bool = False
     aenderung: float | None = None  # gegenüber dem vorherigen Modell (Anzeigeeinheit)
+    stellgroesse: bool = False  # Stellgröße des Filters: weder Rand noch Erwartung gewertet
 
 
 def bereich_text(z: Zeile) -> str:
@@ -268,8 +291,11 @@ def baue_tabelle(modelle: dict[str, dict], vorher: dict[str, dict] | None = None
                     s = None  # σ gehört zur ML-Schätzung, nicht zum nachgestellten Wert
                 sig = None if s is None else (math.inf if not np.isfinite(s) else
                                               _anzeigewert(z, s))
-                # k_nw = 0: vom LR-Test abgelehnt, nicht geschätzt → kein Randwert
-                zelle.rand = None if (z.name == "k_nw" and w[z.name] == 0) else                     _rand(z.name, w[z.name])
+                # k_nw = 0: vom LR-Test abgelehnt, nicht geschätzt → kein Randwert;
+                # Stellgrößen des Filters haben keinen physikalischen Bereich
+                zelle.rand = None if ((z.name == "k_nw" and w[z.name] == 0)
+                                      or z.stellgroesse) else _rand(z.name, w[z.name])
+                zelle.stellgroesse = z.stellgroesse
             else:
                 wert, sig = None, None
             zelle.wert, zelle.sigma = wert, sig
@@ -289,7 +315,8 @@ def baue_tabelle(modelle: dict[str, dict], vorher: dict[str, dict] | None = None
     zaehler = Zeile("Gesamtbild", "anzahl_rand", "Parameter am Rand ihres Bereichs", "Anzahl",
                     "Zahl der Parameter, die an der Grenze ihres erlaubten Bereichs liegen. Dort "
                     "ist der Wert unsicher bzw. ersetzt etwas, das das Modell nicht kennt; je "
-                    "mehr, desto schlechter bisher die Vorhersage.", stellen=0)
+                    "mehr, desto schlechter bisher die Vorhersage. Die Stellgrößen des Filters "
+                    "(Prozessrauschen) zählen nicht mit.", stellen=0)
     gruppen["Gesamtbild"] = [{"zeile": zaehler, "bereich": "", "zellen": {
         k: Zelle(wert=float(sum(1 for gz in gruppen.values() for e in gz
                                 if e["zellen"].get(k) and e["zellen"][k].rand)))

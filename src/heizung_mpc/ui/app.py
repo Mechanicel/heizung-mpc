@@ -793,6 +793,8 @@ table.mt td.rand.aus{background:linear-gradient(90deg,#fff3cd,#f8d7da)}
 table.mt .sig{color:#6b7385;font-size:.78rem}
 table.mt .chg{color:#2b6cb0;font-size:.75rem;display:block}
 table.mt .tag{font-size:.7rem;color:#8a5a00;margin-left:.3rem}
+table.mt .stell{font-size:.7rem;color:#6b7385;margin-left:.3rem;border:1px solid #c9ced8;
+border-radius:.25rem;padding:0 .2rem}
 table.mt .def{color:#6b7385;cursor:help;border-bottom:1px dotted #aab}
 table.mt .code{color:#9aa1b2;font-size:.72rem;margin-left:.3rem}
 table.mt .erw{color:#4a5262;font-size:.78rem}
@@ -840,6 +842,8 @@ def _modell_html(daten: dict, vergleich: bool) -> str:
                 if c.rand:
                     inhalt += (f"<span class='tag'>Rand "
                                f"{'↓' if c.rand == 'unten' else '↑'}</span>")
+                if c.stellgroesse:
+                    inhalt += "<span class='stell'>Stellgröße</span>"
                 if vergleich and c.aenderung is not None and abs(c.aenderung) > 1e-12:
                     inhalt += (f"<span class='chg'>Δ {'+' if c.aenderung > 0 else '−'}"
                                f"{e(_zahl_text(z, abs(c.aenderung)))}</span>")
@@ -848,6 +852,10 @@ def _modell_html(daten: dict, vergleich: bool) -> str:
                     hinweis.append("liegt am Rand des erlaubten Bereichs")
                 if c.ausserhalb:
                     hinweis.append("außerhalb der Erwartung")
+                if c.stellgroesse:
+                    hinweis.append("Stellgröße des Filters: sagt, wie stark der Filter dem "
+                                   "Modell misstraut – keine Wärme, kein physikalischer Wert; "
+                                   "Rand und Erwartung werden nicht gewertet")
                 titel = f" title='{e('; '.join(hinweis), quote=True)}'" if hinweis else ""
                 zellen.append(f"<td class='{' '.join(klassen)}'{titel}>{inhalt}</td>")
             zeilen.append(
@@ -856,7 +864,9 @@ def _modell_html(daten: dict, vergleich: bool) -> str:
                 f"{e(eintrag['bereich'])}</td><td class='erw'>{e(z.erwartung_text)}</td></tr>")
     zeilen.append("</tbody></table>")
     leg = ("<p class='leg'>Gelb = am Rand des erlaubten Bereichs · Rot = außerhalb der "
-           "physikalischen Erwartung · Mauszeiger auf einem Namen zeigt die Definition. "
+           "physikalischen Erwartung · „Stellgröße“ = Prozessrauschen des Filters, wird "
+           "nicht als Physik gewertet (weder gelb noch rot) · Mauszeiger auf einem Namen zeigt "
+           "die Definition. "
            "± = Unsicherheit (1σ) aus der Maximum-Likelihood-Schätzung; bei abgeleiteten "
            "Größen aus Stichproben der Kovarianz; „±?“ = nicht bestimmbar (Parameter am Rand "
            "oder flache Likelihood).")

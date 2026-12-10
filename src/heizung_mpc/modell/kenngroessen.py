@@ -77,8 +77,12 @@ def abgeleitet(struktur: str, w: dict[str, float]) -> dict[str, float]:
                                         -(c[andere] + a0[np.ix_(andere, [ia])][:, 0] * T_INNEN))
         return float(-60 * (a0 @ x + c)[ia])
 
+    bilanz = verlust_bilanz(struktur, w)
     erg = {"verlust_tag": verlust(1.0), "verlust_nacht": verlust(0.0),
-           "verlust_luft": 60 * (T_INNEN - T_AUSSEN) / w["tau_la"]}
+           "verlust_luft": 60 * (T_INNEN - T_AUSSEN) / w["tau_la"],
+           # stationäre Bilanz: Verlust ohne jede Zusatzwärme und netto (mit Steigleitung,
+           # Nachbarn, konstanter Fremdwärme und dem Mittel eines Störprofils)
+           "verlust_brutto": bilanz["verlust"], "verlust_netto": bilanz["netto"]}
     if "h" in s.zustaende:
         ih = s.zustaende.index("h")
         v30 = 0.3 ** w["gamma"]
