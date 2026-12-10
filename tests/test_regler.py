@@ -195,6 +195,39 @@ def test_zyklus_kosten_vergleicht_je_minute_und_haelt_die_obere_grenze() -> None
     assert np.isfinite(hilft)
 
 
+def test_oeffnungskosten_frei_bis_zur_haelfte_dann_quadratisch_mal_dauer() -> None:
+    v = planer.Vorgaben(oeffnung_frei=0.5, gewicht_oeffnung=0.4)
+    k = planer.oeffnungskosten(np.array([0.2, 0.5, 0.75, 1.0, 1.0]),
+                               np.array([600, 600, 60, 60, 120]), v)
+    assert k[0] == 0.0 and k[1] == 0.0  # bis zur freien Öffnung kostet auch ein langer Puls nichts
+    assert k[2] == pytest.approx(0.1) and k[3] == pytest.approx(0.4)  # quadratisch bis 100 %
+    assert k[4] == pytest.approx(2 * k[3])  # je Minute, die das Ventil offen ist
+    assert not planer.oeffnungskosten(np.array([1.0]), np.array([600]), planer.Vorgaben(
+        gewicht_oeffnung=0.0)).any()
+    # die Kosten zählen einmal je Puls, wie die Strafe für die Ventilbewegungen
+    minute = np.arange(60)
+    klein = 19.7 + 0.25 * np.exp(-((minute - 15) / 8.0) ** 2)
+    ohne, mit = (planer.zyklus_kosten(klein[None, :], klein[None, :] + 0.1, np.array([1]), 19.9,
+                                      20.1, v, None, z)[0][0] for z in (0.0, np.array([0.4])))
+    zyklus = planer.zyklus_kosten(klein[None, :], klein[None, :] + 0.1, np.array([1]), 19.9,
+                                  20.1, v)[1][0]
+    assert mit - ohne == pytest.approx(0.4 / zyklus)
+
+
+def test_planer_nimmt_grosse_oeffnungen_nur_wenn_es_sich_lohnt() -> None:
+    m = _modell()
+    # Halten (0,3 K unter Soll): Mit Öffnungskosten bleibt der Puls in der freien Zone
+    frei = planer.plane(_daten(19.7), m, C, 20.0, planer.Vorgaben(gewicht_oeffnung=0.0))
+    teuer = planer.plane(_daten(19.7), m, C, 20.0, planer.Vorgaben(gewicht_oeffnung=5.0))
+    assert frei.art == "puls" and teuer.art == "puls"
+    assert teuer.oeffnung <= 50 and teuer.oeffnung <= frei.oeffnung
+    assert teuer.spitze == pytest.approx(frei.spitze, abs=0.1)  # dieselbe Wärme, nur sanfter
+    # eine höhere freie Öffnung lässt größere Öffnungen wieder zu
+    weit = planer.plane(_daten(19.7), m, C, 20.0, planer.Vorgaben(gewicht_oeffnung=5.0,
+                                                                  oeffnung_frei=0.8))
+    assert teuer.oeffnung <= weit.oeffnung <= 80
+
+
 def test_planer_wartet_mit_begruendung() -> None:
     m = _modell()
     warm = planer.plane(_daten(20.4), m, C, 20.0)

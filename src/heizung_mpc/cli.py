@@ -310,7 +310,8 @@ def _regler_probe(args) -> int:
     from .regler import probe
 
     print("Bericht:", probe.rechne(_engine(), tage=args.tage, kerne=args.kerne, ausgabe=_ausgabe,
-                                   ziel_unter_soll=args.ziel_unter_soll))
+                                   ziel_unter_soll=args.ziel_unter_soll,
+                                   gewicht_oeffnung=args.gewicht_oeffnung))
     return 0
 
 
@@ -613,6 +614,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--kerne", type=int, default=4)
     p.add_argument("--ziel-unter-soll", type=float, default=None,
                    help="Vergleichsprobe mit anderem Ziel (K unter Soll; eigener Bericht)")
+    p.add_argument("--gewicht-oeffnung", type=float, default=None,
+                   help="Vergleichsprobe mit anderen Öffnungskosten (K²·min je Minute bei "
+                        "100 %%; eigener Bericht)")
     p = befehl("vorpruefung", _vorpruefung, "Vorprüfungen ohne Modell (Verzug, Hub je Öffnung, "
                "Nachbarräume, Verlauf nach dem Heizen); nur Labor")
     p.add_argument("--nur-bericht", action="store_true", help="nichts rechnen, Bericht neu")

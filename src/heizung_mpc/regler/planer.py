@@ -17,6 +17,13 @@ Grenze der Vorhersage (80. Perzentil, kalibrierte Intervalle) bleibt im Zyklus u
 Soll + 0,1 K. Ein Puls kommt nur in Frage, wenn er über seinen eigenen Zyklus besser ist als
 „nichts tun“ im selben Zeitraum – ein Puls ohne Wirkung kostet nur die Strafe.
 
+Öffnungskosten (Vorgabe des Nutzers vom 10.12.): Große Öffnungen sollen die Ausnahme sein –
+der Heizkreis des Hauses soll einen kühlen Rücklauf sehen. Bis zur freien Öffnung (50 %) kostet
+ein Puls nichts extra; darüber steigen die Kosten quadratisch bis 100 %, gezählt je Minute, die
+das Ventil offen ist. Dagegen steht die Abweichung vom Ziel: Liegt der Raum weit unter dem
+Soll, lohnt sich die große Öffnung trotzdem. Das ist eine Vorliebe, keine Aussage des Modells
+(dort hängt der Rücklauf fast nur an der Wärmemenge je Puls).
+
 Der Planer nutzt alle Meldungen des Fühlers, auch aus Zeiten, die für das Training
 ausgenommen sind (Kochen, Lüften vermutet, Kalibrier-Fenster): Ein Regler muss auf die
 Temperatur reagieren, die wirklich herrscht.
@@ -64,6 +71,10 @@ class Vorgaben:
     # etwa alle 17 min mit weniger als 0,1 K Schwankung – der ruhige Raum hat Vorrang,
     # sinnlose Kleinstpulse lohnen sich trotzdem nicht.
     strafe_puls: float = 0.02
+    # Öffnungskosten (Vorgabe des Nutzers vom 10.12.): bis `oeffnung_frei` nichts, darüber
+    # quadratisch bis 100 %; `gewicht_oeffnung` = Kosten in K²·min je Minute bei 100 %
+    oeffnung_frei: float = 0.5
+    gewicht_oeffnung: float = 0.0
     oeffnung_min: float = 0.10
     # Abstand der kleinsten Öffnung zum Totbereich des Ventils (darunter fließt kein Wasser).
     # Entscheidung des Nutzers vom 10.12.: kleine Öffnungen sind in Ordnung – mit 10 bzw. 20
@@ -153,14 +164,23 @@ def untergrenze(d: RaumDaten, m: Modell, v: Vorgaben) -> tuple[float, float]:
     return min(stufen * v.oeffnung_schritt, 1.0), u0
 
 
+def oeffnungskosten(oeffnung: np.ndarray, dauer_s: np.ndarray, v: Vorgaben) -> np.ndarray:
+    """Kosten der Öffnung je Puls in K²·min: bis zur freien Öffnung 0, darüber quadratisch bis
+    100 % (dort `gewicht_oeffnung` je Minute), mal die Dauer in Minuten."""
+    ueber = np.clip((np.asarray(oeffnung, dtype=float) - v.oeffnung_frei)
+                    / max(1.0 - v.oeffnung_frei, 1e-9), 0.0, 1.0)
+    return v.gewicht_oeffnung * ueber * ueber * np.asarray(dauer_s, dtype=float) / 60.0
+
+
 def zyklus_kosten(mu: np.ndarray, oben: np.ndarray, beginn: np.ndarray, ziel: float,
-                  grenze: float, v: Vorgaben, mu_nichts: np.ndarray | None = None
-                  ) -> tuple[np.ndarray, ...]:
+                  grenze: float, v: Vorgaben, mu_nichts: np.ndarray | None = None,
+                  zusatz: np.ndarray | float = 0.0) -> tuple[np.ndarray, ...]:
     """Je Plan (Zeile; Spalte k = Minute k + 1 ab jetzt): mittlere Kosten je Minute über den
     Zyklus, Länge des Zyklus (min), Minute und Höhe der Spitze, höchste obere Grenze im
     Zyklus. `beginn`: Spalte, ab der der Puls wirkt. Pläne, deren obere Grenze im Zyklus über
     `grenze` liegt, kosten unendlich – ebenso Pläne, die über ihren Zyklus nicht besser sind
-    als „nichts tun“ im selben Zeitraum (`mu_nichts`: Vorhersage ohne Puls)."""
+    als „nichts tun“ im selben Zeitraum (`mu_nichts`: Vorhersage ohne Puls). `zusatz`: weitere
+    Kosten je Plan in K²·min, einmal je Puls (Öffnungskosten)."""
     n, h = mu.shape
     minute = np.arange(h)[None, :]
     nach_beginn = minute >= beginn[:, None]
@@ -174,7 +194,7 @@ def zyklus_kosten(mu: np.ndarray, oben: np.ndarray, beginn: np.ndarray, ziel: fl
     im_zyklus = minute <= ende[:, None]
     abw = mu - ziel
     je_minute = np.where(abw > 0, v.gewicht_ueber, 1.0) * abw * abw
-    kosten = ((je_minute * im_zyklus).sum(axis=1) + v.strafe_puls) / (ende + 1)
+    kosten = ((je_minute * im_zyklus).sum(axis=1) + v.strafe_puls + zusatz) / (ende + 1)
     hoechste = np.where(im_zyklus & nach_beginn, oben, -np.inf).max(axis=1)
     kosten = np.where(hoechste > grenze, np.inf, kosten)
     if mu_nichts is not None:
@@ -301,7 +321,8 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
 
     def bewerte(nr: np.ndarray):
         mu, oben = rechne(p_beginn, p_oeffnung, alle_dauern[nr])
-        return (mu, *zyklus_kosten(mu, oben, p_beginn + 1, ziel, grenze, v, mu0[0]))
+        return (mu, *zyklus_kosten(mu, oben, p_beginn + 1, ziel, grenze, v, mu0[0],
+                                   oeffnungskosten(p_oeffnung, alle_dauern[nr], v)))
 
     lo, hi = np.zeros(n, dtype=np.int64), np.full(n, len(alle_dauern) - 1, dtype=np.int64)
     while int((hi - lo).max()) > 2:
