@@ -72,9 +72,11 @@ class Vorgaben:
     # sinnlose Kleinstpulse lohnen sich trotzdem nicht.
     strafe_puls: float = 0.02
     # Öffnungskosten (Vorgabe des Nutzers vom 10.12.): bis `oeffnung_frei` nichts, darüber
-    # quadratisch bis 100 %; `gewicht_oeffnung` = Kosten in K²·min je Minute bei 100 %
+    # quadratisch bis 100 %; `gewicht_oeffnung` = Kosten in K²·min je Minute bei 100 %.
+    # 0,5 nach der Probe vom 10.12.: Mit 0,02 und 0,1 blieb es beim Aufheizen bei 100 %; mit
+    # 0,5 lag die größte Öffnung bei 60 bis 90 %, bei gleicher Lage zum Soll (PLAN.md).
     oeffnung_frei: float = 0.5
-    gewicht_oeffnung: float = 0.0
+    gewicht_oeffnung: float = 0.5
     oeffnung_min: float = 0.10
     # Abstand der kleinsten Öffnung zum Totbereich des Ventils (darunter fließt kein Wasser).
     # Entscheidung des Nutzers vom 10.12.: kleine Öffnungen sind in Ordnung – mit 10 bzw. 20
