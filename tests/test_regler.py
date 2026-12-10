@@ -284,8 +284,10 @@ def test_abbruch_bei_zwei_stunden_zu_kalt_mit_ausnahmen() -> None:
 
 
 def test_abbruch_bei_stummem_fuehler() -> None:
-    assert "Lebenszeichen" in abbruch.pruefe(_lage(fuehler_alter_min=75.0))
-    assert abbruch.pruefe(_lage(fuehler_alter_min=30.0)) is None
+    assert "Lebenszeichen" in abbruch.pruefe(_lage(fuehler_alter_min=185.0))
+    # eine Stunde ohne Meldung ist bei ruhiger Temperatur normal (Fühler meldet bei Änderung)
+    assert abbruch.pruefe(_lage(fuehler_alter_min=75.0)) is None
+    assert abbruch.pruefe(_lage(fuehler_alter_min=170.0)) is None
     assert abbruch.pruefe(_lage(n=0)) is None
 
 
@@ -357,7 +359,7 @@ def test_dienst_gibt_den_raum_bei_abbruch_zurueck(monkeypatch, tmp_path) -> None
     import dataclasses
 
     d = _daten(19.0)
-    df = d.df.assign(lebenszeichen_alter_min=90.0)
+    df = d.df.assign(lebenszeichen_alter_min=200.0)
     d = dataclasses.replace(d, df=df)
     n, ha, s, protokoll = _dienst(monkeypatch, tmp_path, d, "on")
     jetzt = d.index[-1] + pd.Timedelta(seconds=10)
@@ -461,7 +463,7 @@ def test_protokoll_kennt_keine_nicht_zahlen() -> None:
 def test_abbruch_test_mit_testwert(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(dienst, "daten_ordner", lambda: tmp_path)
     assert dienst.testwert("KU") is None
-    (tmp_path / dienst.TESTDATEI).write_text('{"raum": "WZ", "fuehler_alter_min": 90}',
+    (tmp_path / dienst.TESTDATEI).write_text('{"raum": "WZ", "fuehler_alter_min": 200}',
                                              encoding="utf-8")
     assert dienst.testwert("KU") is None and (tmp_path / dienst.TESTDATEI).exists()
     d = _daten(20.0)
@@ -702,13 +704,15 @@ def test_sperre_nach_einem_puls_uebersteht_den_neustart(monkeypatch, tmp_path, t
     jetzt = pd.Timestamp.now(tz="Europe/Berlin")
     with test_engine.begin() as c:
         c.execute(dienst.text("DELETE FROM regler_protokoll"))
-    dienst.protokolliere(test_engine, "WZ", "puls", True, {"dauer_s": 60, "spitze_min": 33})
+    dienst.protokolliere(test_engine, "WZ", "puls", True,
+                         {"dauer_s": 60, "spitze_min": 33, "soll": 17.0})
     dienst.protokolliere(test_engine, "SZ", "puls", False, {"dauer_s": 60, "spitze_min": 40})
     dienst.protokolliere(test_engine, "KU", "puls", True, {"dauer_s": 60, "spitze_min": 0})
     sperren = dienst.lade_sperren(test_engine, jetzt - pd.Timedelta(hours=6))
     assert set(sperren) == {"WZ", "KU"}  # der nur geplante Puls (Probe) sperrt nicht
-    assert pd.Timedelta(minutes=32) < sperren["WZ"] - jetzt < pd.Timedelta(minutes=34)
-    assert pd.Timedelta(0) < sperren["KU"] - jetzt < pd.Timedelta(minutes=2)
+    assert pd.Timedelta(minutes=32) < sperren["WZ"][0] - jetzt < pd.Timedelta(minutes=34)
+    assert pd.Timedelta(0) < sperren["KU"][0] - jetzt < pd.Timedelta(minutes=2)
+    assert sperren["WZ"][1] == 17.0 and sperren["KU"][1] is None
     assert dienst.lade_sperren(test_engine, jetzt + pd.Timedelta(hours=1)) == {}
     # der Dienst startet neu: Der Raum bleibt gesperrt, es kommt kein zweiter Puls
     d = _daten(19.0)
@@ -724,3 +728,33 @@ def test_sperre_nach_einem_puls_uebersteht_den_neustart(monkeypatch, tmp_path, t
     dienst.lauf(test_engine, ha, s, n, meldungen.append, runden=1)
     assert gesehen["WZ"] is not None and gesehen["WZ"] > jetzt + pd.Timedelta(minutes=30)
     assert any("gesperrt bis" in m for m in meldungen)
+
+
+def test_hoeheres_soll_hebt_die_sperre_nach_einem_puls_auf(monkeypatch, tmp_path) -> None:
+    d = _daten(19.0)
+    n, ha, s, _protokoll = _dienst(monkeypatch, tmp_path, d, "on")
+    zustand: dict = {}
+    jetzt = d.index[-1] + pd.Timedelta(seconds=10)
+    pulse = lambda: [a for a in s.aufrufe if a[0] == "puls"]
+    meldungen: list[str] = []
+    runde = lambda minute: dienst.runde(None, ha, s, n, zustand,
+                                        jetzt + pd.Timedelta(minutes=minute), meldungen.append,
+                                        daten_holen=False)
+    runde(0)
+    assert len(pulse()) == 1 and zustand["WZ"].soll_bei_puls == 20.0
+    runde(1)
+    assert len(pulse()) == 1  # gesperrt bis zur vorhergesagten Spitze
+    # ein niedrigeres oder kaum höheres Soll hebt die Sperre nicht auf
+    ha.zustaende[n.soll["WZ"]]["state"] = "20.2"
+    runde(2)
+    assert len(pulse()) == 1 and zustand["WZ"].gesperrt_bis is not None
+    # ein höheres Soll ist ein neuer Auftrag: sofort neu planen
+    ha.zustaende[n.soll["WZ"]]["state"] = "21.0"
+    runde(3)
+    assert len(pulse()) == 2 and zustand["WZ"].soll_bei_puls == 21.0
+    assert any("Sperre" in m and "aufgehoben" in m for m in meldungen)
+    # läuft gerade ein Puls, wird trotzdem nicht nachgestellt
+    ha.zustaende[n.soll["WZ"]]["state"] = "22.0"
+    ha.zustaende[n.puls["WZ"]]["state"] = "on"
+    runde(4)
+    assert len(pulse()) == 2

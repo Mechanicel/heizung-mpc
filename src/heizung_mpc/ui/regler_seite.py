@@ -164,7 +164,7 @@ def _inhalt(stand: dict) -> None:
         ui.label("Ein Raum wird nur gesteuert, wenn sein Schalter „Modell steuert“ in Home "
                  "Assistant an ist; ein- und ausgeschaltet wird dort. Abbruch-Kriterien: "
                  "mehr als 0,4 K über Soll nach eigenem Heizen, mehr als 2 h mehr als 0,4 K "
-                 "unter Soll, Raumfühler 60 min stumm – dann geht der Raum zurück an den "
+                 "unter Soll, Raumfühler 180 min stumm – dann geht der Raum zurück an den "
                  "Blueprint.").classes("text-slate-600 text-sm")
         for k in RAEUME:
             s = stand.get(k)

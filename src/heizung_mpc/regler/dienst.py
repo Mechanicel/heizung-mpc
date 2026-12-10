@@ -53,6 +53,7 @@ MAX_ALTER_MIN = 4  # ältere Daten: nicht planen
 ZIEL_RECHENZEIT_S = 2.0  # Planung aller Räume je Runde; darüber wird es gemeldet
 DATEN_FEHLEN_MIN = 6  # so lange ohne frische Daten: gesteuerten Raum zurückgeben
 NICHT_GESTEUERT_MIN = 5  # Schalter an, aber der Dienst kann den Raum so lange nicht steuern
+SOLL_SPRUNG = 0.25  # K: ab so viel mehr Soll als beim letzten Puls fällt dessen Sperre weg
 SPERRE_WARTEN_S = 30.0  # so lange wartet eine Runde auf die Sperre „datenlauf“
 WARTEN_NEU_MIN = 15  # ein unveränderter Grund fürs Warten wird so oft neu protokolliert
 RUECKBLICK_MIN = 360  # Minuten für die Abbruch-Kriterien
@@ -71,6 +72,7 @@ class RaumZustand:
     letzter_erfolg: pd.Timestamp | None = None  # letzte Runde, die den Raum behandelt hat
     takt: dict = field(default_factory=dict)  # Stand dieser Runde (für die Seite „Regler“)
     modell_id: int | None = None  # Modell, mit dem zuletzt geplant wurde
+    soll_bei_puls: float | None = None  # Soll, für das der letzte Puls geplant war
     zaehler: dict = field(default_factory=dict)  # Entscheidungen des Tages nach Art und Grund
     zaehler_tag: str = ""  # lokales Datum, zu dem die Zähler gehören
 
@@ -167,17 +169,19 @@ def lade_pulse(eng, seit: pd.Timestamp) -> dict[str, list[tuple[pd.Timestamp, in
     return erg
 
 
-def lade_sperren(eng, seit: pd.Timestamp) -> dict[str, pd.Timestamp]:
+def lade_sperren(eng, seit: pd.Timestamp) -> dict[str, tuple[pd.Timestamp, float | None]]:
     """Je Raum: bis wann nach dem letzten ausgelösten Puls kein neuer kommen darf (Start +
-    Minuten bis zur vorhergesagten Spitze). Nach einem Neustart weiß der Dienst das nur aus
-    dem Protokoll – ohne diese Sperre käme sonst gleich der nächste Puls."""
+    Minuten bis zur vorhergesagten Spitze) und für welches Soll er geplant war. Nach einem
+    Neustart weiß der Dienst das nur aus dem Protokoll – ohne diese Sperre käme sonst gleich
+    der nächste Puls."""
     with eng.connect() as c:
         zeilen = c.execute(text(
             "SELECT DISTINCT ON (raum) raum, ts, daten FROM regler_protokoll "
             "WHERE art = 'puls' AND steuert AND ts >= :t ORDER BY raum, ts DESC"),
             {"t": seit.tz_convert("UTC")}).all()
-    return {z.raum: pd.Timestamp(z.ts).tz_convert(TZ)
-            + pd.Timedelta(minutes=max(int(z.daten.get("spitze_min") or 0), 1)) for z in zeilen}
+    return {z.raum: (pd.Timestamp(z.ts).tz_convert(TZ)
+                     + pd.Timedelta(minutes=max(int(z.daten.get("spitze_min") or 0), 1)),
+                     z.daten.get("soll")) for z in zeilen}
 
 
 TESTDATEI = "regler_test.json"
@@ -441,6 +445,14 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
         _warten(eng, k, z, steuert, jetzt, f"Daten {alter:.0f} min alt", {})
         z.takt |= {"art": "warten", "grund": f"Daten {alter:.0f} min alt"}
         return None
+    if (not puls_laeuft and z.gesperrt_bis is not None and jetzt < z.gesperrt_bis
+            and z.soll_bei_puls is not None and np.isfinite(soll)
+            and soll > z.soll_bei_puls + SOLL_SPRUNG):
+        # höheres Soll als beim letzten Puls: Das ist ein neuer Auftrag. Nicht auf die Spitze
+        # des alten Pulses warten (seine Wärme kennt das Modell und rechnet sie mit).
+        ausgabe(f"{k}: Soll von {z.soll_bei_puls:.1f} auf {soll:.1f} °C erhöht – Sperre "
+                f"bis {z.gesperrt_bis:%H:%M} aufgehoben")
+        z.gesperrt_bis = None
     if puls_laeuft or (z.gesperrt_bis is not None and jetzt < z.gesperrt_bis):
         # ein Puls läuft oder wirkt nach: nicht nachstellen
         z.takt |= {"art": "warten", "grund": "Puls läuft" if puls_laeuft else (
@@ -465,6 +477,7 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
         z.kontrolle = {"start": jetzt, "dauer_s": e.dauer_s}
     protokolliere(eng, k, "puls", steuert, daten)
     z.gesperrt_bis = jetzt + pd.Timedelta(minutes=max(e.spitze_min, 1))
+    z.soll_bei_puls = soll if np.isfinite(soll) else None
     z.takt |= {"art": "puls" if steuert and schreiber is not None else "probe",
                "grund": f"{e.oeffnung} % für {e.dauer_s} s", "spitze": e.spitze,
                "spitze_min": e.spitze_min, "oben": e.oben}
@@ -494,9 +507,10 @@ def lauf(eng, ha, schreiber: Schreiber | None, namen: Namen | None, ausgabe=prin
     zustand = {k: RaumZustand(pulse=p) for k, p in lade_pulse(
         eng, jetzt - pd.Timedelta(minutes=RUECKBLICK_MIN)).items()}
     lade_zaehler(zustand, jetzt)
-    for k, bis in lade_sperren(eng, jetzt - pd.Timedelta(minutes=RUECKBLICK_MIN)).items():
+    sperren = lade_sperren(eng, jetzt - pd.Timedelta(minutes=RUECKBLICK_MIN))
+    for k, (bis, soll_puls) in sperren.items():
         if k in zustand and bis > jetzt:
-            zustand[k].gesperrt_bis = bis
+            zustand[k].gesperrt_bis, zustand[k].soll_bei_puls = bis, soll_puls
             ausgabe(f"{k}: nach dem Puls vor dem Neustart gesperrt bis {bis:%H:%M}")
     ausgabe("Regler gestartet: " + ("mit Schreibzugriff über die Erlaubnisliste"
                                     if schreiber is not None else "nur Probe, kein Schreiben"))

@@ -9,7 +9,8 @@ Ein Raum geht an den Blueprint zurück, wenn
   mit Lüften (Fenster offen, Lüften erkannt, 30 min danach), in der Nachtpause der
   Hausheizung laut Modell und in der Aufheizphase nach einem Soll-Sprung (bis zum ersten
   Erreichen von Soll − 0,4 K, höchstens 90 min), oder
-- der Raumfühler 60 min kein Lebenszeichen gibt.
+- der Raumfühler 180 min kein Lebenszeichen gibt (er meldet nur bei Änderung: Bei ruhiger
+  Temperatur sind Lücken bis knapp drei Stunden normal).
 
 Rein rechnerisch auf den letzten Minuten; der Dienst führt die Rückschaltung aus.
 """
@@ -26,7 +27,9 @@ UNTER_MINUTEN = 120
 EIGENES_HEIZEN_MIN = 90  # so lange nach einem Modell-Puls zählt Überschwingen als eigenes
 AUFHEIZEN_MAX_MIN = 90
 NACH_LUEFTEN_MIN = 30
-FUEHLER_STUMM_MIN = 60
+# Entscheidung des Nutzers vom 10.12.: 180 statt 60 min – bei 60 min ging ein Raum zurück, nur
+# weil die Temperatur eine Stunde lang gleich blieb
+FUEHLER_STUMM_MIN = 180
 
 
 @dataclass(frozen=True)
