@@ -51,7 +51,9 @@ class Vorgaben:
     # Ziel = Soll (Entscheidung des Nutzers, 09.12.): Soll − 0,1 K läge genau auf einer
     # Stufengrenze des Fühlers, der dann ständig zwischen zwei Stufen wechselte
     ziel_unter_soll: float = 0.0
-    grenze_ueber_soll: float = 0.1  # K: die obere Grenze der Vorhersage darf so weit über Soll
+    # Entscheidung des Nutzers vom 10.12.: 0,3 statt 0,1 K. Mit 0,1 K lag die vorhergesagte
+    # Spitze stets 0,15 bis 0,25 K unter dem Soll, die Räume blieben zu kalt.
+    grenze_ueber_soll: float = 0.3  # K: die obere Grenze der Vorhersage darf so weit über Soll
     # obere 80-%-Grenze = 80. Perzentil der Vorhersage (Entscheidung des Nutzers, 09.12.),
     # bezogen auf das kalibrierte 95-%-Intervall des Modells: 0,8416 / 1,96
     anteil_oben: float = 0.8416 / 1.96

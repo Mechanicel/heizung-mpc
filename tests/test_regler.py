@@ -149,7 +149,9 @@ def test_planer_waehlt_einen_puls_mit_den_kleinsten_kosten() -> None:
     e = planer.plane(d, m, C, soll=20.0)
     assert e.art == "puls" and e.start_min == 0
     assert 20 <= e.oeffnung <= 100 and 40 <= e.dauer_s <= 1800 and e.dauer_s % 5 == 0
-    assert e.oben <= 20.1 + 1e-9 and e.spitze > e.ohne_puls + 0.05
+    assert e.oben <= 20.3 + 1e-9 and e.spitze > e.ohne_puls + 0.05
+    eng = planer.plane(d, m, C, soll=20.0, v=planer.Vorgaben(grenze_ueber_soll=0.1))
+    assert eng.oben <= 20.1 + 1e-9 and eng.spitze <= e.spitze  # engere Grenze, kleinerer Puls
     assert e.kosten < e.kosten_nichts and e.spitze_min >= 1 and len(e.verlauf) >= 60
     assert e.kandidaten[0]["oeffnung"] == e.oeffnung and e.kandidaten[0]["dauer_s"] == e.dauer_s
     assert e.plaene > 500 and e.rechenzeit_ms > 0
