@@ -105,9 +105,9 @@ selbst (`deploy/install.sh`, braucht sudo ohne Passwort für den Benutzer).
 Modellbau, Walk-Forward, Profil-Likelihood und Versuche laufen im Labor, nicht in Prod:
 eigener Checkout `~/heizung-lab`, eigene `.env` (`APP_MODE=dev`), eigene Datenbank und Rolle
 im selben Postgres. Die Rollen sind getrennt: Das Labor kann nicht auf die Prod-Datenbank
-zugreifen und umgekehrt. Das Labor holt keine Daten aus Home Assistant: Rohdaten und
-bereinigte Daten werden täglich um 05:15 (nach dem Prod-Lauf) von Prod ins Labor kopiert –
-nur in diese Richtung.
+zugreifen und umgekehrt. Das Labor holt keine Daten aus Home Assistant: Rohdaten,
+bereinigte Daten und das Protokoll des Reglers (für die Auswertung der eigenen Pulse) werden
+täglich um 05:15 (nach dem Prod-Lauf) von Prod ins Labor kopiert – nur in diese Richtung.
 
 Für die Live-Anzeige der Oberfläche kann die `.env` des Labors `HA_URL` und einen eigenen
 `HA_TOKEN` bekommen (nur lesend; `einrichten.sh` legt sie ohne an). Dabei gilt:
@@ -145,7 +145,7 @@ heizung-lab logs                     # Ausgabe des Laufs
 - Laufende Kandidaten-Bewertung: `heizung-lab-kandidaten.timer` startet täglich um 05:45
   `deploy/lab/kandidaten_nacht.sh`. Das Skript wartet auf die Datenkopie und einen freien
   Platz und startet dann als gewöhnlichen Lab-Lauf auf `main`
-  `kandidaten --schritte nacht aktivieren`: Walk-Forward aller geschätzten Kombinationen
+  `kandidaten --schritte nacht aktivieren bericht`: Walk-Forward aller geschätzten Kombinationen
   je Raum gegen das aktive Modell (gerechnet wird nur der neue Testtag; Seite „Kandidaten“
   der Lab-Oberfläche) und Aktivschalten der je Raum gewählten Kombination – der einfachsten
   der Spitzengruppe (PLAN.md „Bausteine je Raum“, Regel 5) – nur im Labor, über eine eigene
@@ -179,7 +179,15 @@ heizung-lab run <commit> messen vergleich --dateien <a.json> <b.json>
 
 `config/aktive_modelle.toml` legt je Raum Struktur und Variante fest. „Aktivieren“ heißt:
 diese Datei ändern und committen. Nach dem Deploy übernimmt das nächste `nachtraining` das
-neue Rezept; die Parameter schätzt die Instanz aus ihren eigenen Daten.
+neue Rezept; die Parameter schätzt die Instanz aus ihren eigenen Daten. Das Labor wählt nachts
+frei unter seinen Kandidaten, Prod folgt nicht automatisch: Der nächtliche Lauf des Labors
+nennt je Raum in einer Zeile, ob und wie weit seine Wahl vom Rezept in Prod abweicht.
+
+Sicherung beim Nachtraining: Bei unverändertem Rezept wird das neu geschätzte Modell nur
+aktiv, wenn es den Vortag (60 min, Starts mit Änderung) höchstens 0,02 K schlechter vorhersagt
+als das bisherige. Sonst bleibt das bisherige aktiv; Grund und Parametersprünge über Faktor 2
+stehen beim Lauf (`heizung-mpc db-status`) und als Warnung auf der Übersicht.
+`heizung-mpc nachtraining --ohne-sicherung` erzwingt die Übernahme (nur nach Freigabe).
 
 ## Logs und Zustand
 

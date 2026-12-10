@@ -198,3 +198,43 @@ def test_eigene_pulse_exakt_einsetzen_und_nachrechnen(kw) -> None:
     assert t["spitze_regler"].iloc[0] == 19.9 and t["spitze"].iloc[0] == genau["spitze"].iloc[0]
     assert t["fehler"].iloc[0] == pytest.approx(genau["spitze"].iloc[0] - 20.0)
     assert fp.rechne_nach(d, m, pulse, alle.assign(gewertet=False)).empty
+
+
+def test_bericht_aus_abgelegten_werten_und_pulsen(tmp_path, monkeypatch) -> None:
+    """Der Bericht entsteht aus den abgelegten Dateien, auch ohne Walk-Forward."""
+    import json
+
+    monkeypatch.setattr(fp, "ordner", lambda: tmp_path)
+    monkeypatch.setattr(fp.hp, "_wf_vorhanden", lambda name: False)
+    monkeypatch.setattr(fp.db, "stand_zeile", lambda: "Stand: Test")
+    monkeypatch.setattr(fp.bp, "lade_verlust", lambda k: (0.3, 0.08) if k == "WZ" else (0.0, 0.0))
+    w = rm.startwerte() | {"tau_hk": 90.0, "q_w": 0.38}
+    eintrag = lambda **zus: {
+        "struktur": "LHW", "werte": w | zus, "werte_ml": {"q_w": 0.1}, "am_rand": ["tau_lade"],
+        "am_rand_ml": [], "c": {"ruhig": [0.3, 0.32], "Änderung": [0.5, 0.54]},
+        "aussen_mittel": 4.2, "bilanz": verlust_bilanz("LHW", w | zus, t_aussen=4.2)}
+    werte = {fp.V_BASIS: {"WZ": eintrag(), "SZ": eintrag(tau_hk=30.0)},
+             "Basis+K1": {"WZ": eintrag(u_s=0.25, gamma=1.0)},
+             "Basis+W1": {"WZ": eintrag(f_c1=0.004, f_s1=0.0, f_c2=-0.002, f_s2=0.0,
+                                        k_fest=0.001)},
+             "Basis+W2": {"WZ": eintrag(q_d=3e-4, tau_d=240.0, q_w=0.01)}}
+    (tmp_path / "werte.json").write_text(json.dumps({"stand": "x", "varianten": werte}),
+                                         encoding="utf-8")
+    puls = lambda fehler, klasse, lage="am Soll": {
+        "raum": "WZ", "fehler": fehler, "fehler_stufen": round(fehler / 0.2),
+        "oeffnung_klasse": klasse, "lage": lage}
+    pulse = {fp.V_BASIS: [puls(-0.2, "bis 40 %"), puls(-0.3, "bis 40 %"), puls(-0.25, "bis 40 %"),
+                          puls(0.3, "über 70 %", "Aufheizen")],
+             fp.V_RASTER: [puls(-0.4, "bis 40 %")], "Basis+K1": [puls(0.0, "bis 40 %")]}
+    (tmp_path / "pulse.json").write_text(json.dumps({"stand": "x", "varianten": pulse}),
+                                         encoding="utf-8")
+    text = fp.bericht().read_text(encoding="utf-8")
+    assert "| Basis | WZ | γ 0,50 | " in text and "| Basis+K1 | WZ | u_s 0,25 |" in text
+    assert "90 min (außerhalb 20–45)" in text and "| 30 min |" in text
+    assert "0,100 → 0,380" in text  # Rauschen der Wand: ML → Nachtraining
+    assert "q_d 0,018 K/h je √min, τ_d 240 min" in text
+    # Bilanz: gemessen nur im WZ; Tagesprofil in K/h
+    assert "| 0,30 |" in text and "| Basis+W1 | WZ | +0,24 | +0,00 | -0,12 | +0,00 | +0,06 |" in text
+    assert "| Basis | alle | bis 40 % | 3 | -0,25 K |" in text
+    assert f"| {fp.V_RASTER} | WZ | bis 40 % | 1 | -0,40 K | – |" in text
+    assert text.index(fp.V_RASTER + " | alle") < text.index("| Basis | alle")
