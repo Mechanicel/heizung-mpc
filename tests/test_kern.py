@@ -209,7 +209,7 @@ def test_modell_schneller_weg_wie_allgemeiner_weg(fall: str, monkeypatch) -> Non
 # bekäme in Schätzungen lautlos veraltete Werte. Deshalb: jeden Parameter einzeln ändern und
 # den benutzten Datensatz gegen einen frischen vergleichen.
 ALLE_GROESSEN = [*(p.name for p in rm.PARAMETER), "hk_exp", "f_fenster", "wandverlust",
-                 "lueften_erkannt", "lueften_zustand"]
+                 "lueften_erkannt", "lueften_zustand", "sp_a_00", "sp_w_00"]
 VOLL = {"u0": 0.1, "u0_d0": 0.02, "u0_d1": -0.03, "fuehler_versatz": 0.05, "k_nw": 0.001,
         "k_fest": 0.001, "tau_steig": 40.0, "steig_verz": 10.0, "tau_wa": 4000.0,
         "a_c1": 0.05, "a_s1": -0.04, "a_c2": 0.03, "a_s2": 0.02, "f_fenster": 1.2,
@@ -225,6 +225,8 @@ def _anders(name: str, w: dict[str, float]) -> float:
         return 2.0
     if name in ("wandverlust", "lueften_erkannt", "lueften_zustand"):
         return 1.0
+    if name.startswith("sp_"):  # Störprofil: 0,7 K/h im ersten Abschnitt des Tages
+        return 0.7
     alt = w.get(name, rm.PARAMETER[rm.NAMEN.index(name)].start)
     z = rm.z_aus_wert(name, alt) if alt > 0 or not rm.PARAMETER[rm.NAMEN.index(name)].log else 0.5
     return rm.wert_aus_z(name, z + 0.07 if z < 0.9 else z - 0.07)

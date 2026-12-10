@@ -273,6 +273,16 @@ def _kandidaten(args) -> int:
     return 0
 
 
+def _stoerprofil(args) -> int:
+    """Baustein „Störprofil“ in WZ und AZ gegen die aktiven Rezepte prüfen; nur Labor."""
+    from . import stoerprofilpruefung
+    from .konfig import nur_dev
+
+    nur_dev("Die Prüfung des Störprofils")
+    stoerprofilpruefung.lauf(_engine(), args.schritte, kerne=args.kerne, ausgabe=_ausgabe)
+    return 0
+
+
 def _regler(args) -> int:
     """Direkte Steuerung mit dem Modell: der Dienst (PLAN.md). Ohne private Konfiguration der
     Helfer oder mit --probe wird nur geplant und protokolliert, nichts geschrieben."""
@@ -576,6 +586,11 @@ def _parser() -> argparse.ArgumentParser:
                             "abschnitte", "stoerung", "stoerfaktor", "detektor", "bericht"))
     p.add_argument("--varianten", nargs="+", default=["Basis 2", "B1", "B2"],
                    help="Basis 2, B1, B2 oder „ohne“ (die bessere von B1/B2 ohne Totbereich)")
+    p.add_argument("--kerne", type=int, default=4)
+    p = befehl("stoerprofil", _stoerprofil, "Baustein „Störprofil“ (erwartete Zusatzwärme je "
+               "Uhrzeit) in WZ und AZ gegen die aktiven Rezepte prüfen; nur Labor")
+    p.add_argument("--schritte", nargs="+", default=["bericht"],
+                   choices=("walkforward", "profil", "bericht"))
     p.add_argument("--kerne", type=int, default=4)
     p = befehl("kandidaten", _kandidaten, "Bausteine je Raum kombinieren, je Raum auswählen, "
                "laufend bewerten, im Labor aktiv schalten; nur Labor")

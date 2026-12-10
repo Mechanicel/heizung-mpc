@@ -556,6 +556,43 @@ def verzoegert(u: np.ndarray, totzeit: float) -> np.ndarray:
     return (1 - f) * u1 + f * u2
 
 
+# Störprofil (PLAN.md „Störprofil“): erwartete Zusatzwärme auf die Raumluft je Uhrzeit, in
+# K/h je Abschnitt von `STOERPROFIL_MIN` Minuten. In den Werten eines Modells stehen die
+# Abschnitte als sp_a_00 … (alle Tage gleich) oder sp_w_00 … (Werktag) und sp_e_00 …
+# (Wochenende); zwischen den Mitten der Abschnitte wird linear gerechnet.
+STOERPROFIL_MIN = 30
+STOERPROFIL_FAKTOR_MIN = 1e-6  # kleinster Faktor `k_steig + k_nw`, mit dem es eingespeist wird
+# Arten: "alle" = Mittel über alle Tage, "getrennt" = Mittel je Werktag/Wochenende,
+# "haus" = Median über alle Tage (nur was jeden Tag kommt; Wärme, die nur manchmal kommt,
+# bleibt draußen)
+STOERPROFIL_GRUPPEN = {"alle": ("a",), "getrennt": ("w", "e"), "haus": ("a",)}
+
+
+def stoerprofil_schluessel(gruppe: str) -> list[str]:
+    return [f"sp_{gruppe}_{i:02d}" for i in range(1440 // STOERPROFIL_MIN)]
+
+
+def hat_stoerprofil(w: dict[str, float]) -> bool:
+    return "sp_a_00" in w or "sp_w_00" in w
+
+
+def stoerprofil_verlauf(minute_tag: np.ndarray, wochenende: np.ndarray,
+                        w: dict[str, float]) -> np.ndarray | None:
+    """Zusatzwärme auf die Raumluft in K/min je Minute aus dem Profil in `w`; None, wenn
+    das Modell keines hat."""
+    mitte = (np.arange(1440 // STOERPROFIL_MIN) + 0.5) * STOERPROFIL_MIN
+
+    def kurve(gruppe: str) -> np.ndarray:
+        werte = np.array([w.get(n, 0.0) for n in stoerprofil_schluessel(gruppe)])
+        return np.interp(minute_tag, mitte, werte, period=1440.0) / 60.0
+
+    if "sp_a_00" in w:
+        return kurve("a")
+    if "sp_w_00" in w:
+        return np.where(wochenende, kurve("e"), kurve("w"))
+    return None
+
+
 def _tagesgang(w: dict[str, float]) -> tuple[float, ...]:
     return tuple(w.get(n, 0.0) for n in TAGESGANG)
 

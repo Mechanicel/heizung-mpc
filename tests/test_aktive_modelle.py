@@ -27,13 +27,14 @@ def test_alle_felder_ueberstehen_schreiben_und_lesen(tmp_path) -> None:
     r = Rezept("MAP", "LHW", ("fuehler_versatz", "u0"),
                {"tau_la": 1234.5, "prior_skala_verlust": 0.75}, ("fuehler_versatz",), 7, "b",
                prior=True, fest=("g_sonne", "k_steig"), nachtraining=(30, 60, 120),
-               grenzen={"q_h": [0.0001, 2.0], "q_a": [0.001, 0.5]})
+               grenzen={"q_h": [0.0001, 2.0], "q_a": [0.001, 0.5]}, stoerprofil="getrennt")
     einfach = Rezept("Basis", "L", (), {"tau_la": 500.0}, (), 0, nachtraining=())
     datei = am.schreibe_rezepte({"WZ": r, "SZ": einfach}, tmp_path / "aktive_modelle.toml")
     assert am.lade_rezepte(datei) == {"WZ": r, "SZ": einfach}
     assert {f.name for f in dataclasses.fields(Rezept)} == {
         "name", "struktur", "zusatz", "start", "nachtraining_fest", "modell_id", "totbereich",
-        "prior", "fest", "nachtraining", "grenzen"}, "neues Feld: auch in die Datei aufnehmen"
+        "prior", "fest", "nachtraining", "grenzen", "stoerprofil"}, (
+            "neues Feld: auch in die Datei aufnehmen")
 
 
 def test_datei_im_repo_bleibt_beim_schreiben_unveraendert(tmp_path) -> None:

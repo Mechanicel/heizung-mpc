@@ -46,6 +46,25 @@ class Rezept:
     nachtraining: tuple[int, ...] = (30, 60)
     # einzelne weite Grenzen ersetzen (nur mit `prior`), z. B. Rauschgrenzen: Name → [lo, hi]
     grenzen: dict | None = None
+    # Störprofil (PLAN.md „Störprofil“): "" = keines, "alle" = eine Kurve für alle Tage,
+    # "getrennt" = Werktag und Wochenende, "haus" = eine Kurve aus dem Median der Tage;
+    # gelernt nach der Schätzung aus den Trainingstagen
+    stoerprofil: str = ""
+
+
+def mit_stoerprofil(d, r: Rezept, werte: dict[str, float],
+                    train: tuple[pd.Timestamp, pd.Timestamp]) -> dict[str, float]:
+    """Die geschätzten Werte um das Störprofil des Rezepts ergänzen (ohne Profil: unverändert).
+    Die Größen des Modells bleiben, wie sie ohne Profil geschätzt wurden."""
+    if not r.stoerprofil:
+        return werte
+    from . import stoergroesse as sg
+
+    if r.stoerprofil not in rm.STOERPROFIL_GRUPPEN:
+        raise ValueError(f"Unbekannte Art des Störprofils: {r.stoerprofil}")
+    profil = sg.lerne_profil(d, Modell(rm.STRUKTUREN[r.struktur], werte), train,
+                             art=r.stoerprofil)
+    return werte | profil
 
 
 def trainiere_rezept(d, r: Rezept, train: tuple[pd.Timestamp, pd.Timestamp]
@@ -72,6 +91,7 @@ def trainiere_rezept(d, r: Rezept, train: tuple[pd.Timestamp, pd.Timestamp]
     if r.nachtraining:
         werte, _ = mehrschritt_fit(d, r.struktur, fit.werte, (*gem, *fest_nach), train,
                                    zusatz, ausgabe=still, horizonte=np.array(r.nachtraining))
+    werte = mit_stoerprofil(d, r, werte, train)
     c = kalibriere(Modell(rm.STRUKTUREN[r.struktur], werte), d, train)
     return werte, fit.werte, c
 
@@ -104,5 +124,6 @@ def _trainiere_map(d, r: Rezept, train: tuple[pd.Timestamp, pd.Timestamp]
                                        (*fest, *r.nachtraining_fest, *neu), train, zusatz,
                                        ausgabe=still, horizonte=np.array(r.nachtraining),
                                        strafe=st)
+        werte = mit_stoerprofil(d, r, werte, train)
         c = kalibriere(Modell(rm.STRUKTUREN[r.struktur], werte), d, train)
         return werte, fit.werte, c

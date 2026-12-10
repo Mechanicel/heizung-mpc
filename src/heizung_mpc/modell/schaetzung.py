@@ -69,7 +69,19 @@ class Modell:
                                   lambda: rm.hausheizung(d.minute_tag, self.werte))
 
     def a_steig(self, d: RaumDaten, a_arr: np.ndarray) -> np.ndarray:
-        return rm.steigleitung(d.minute_tag, self.werte, a_arr)
+        """Verlauf des Eingangs ∝ a(t) auf die Raumluft (Steigleitung, Nachbarwärme). Hat das
+        Modell ein Störprofil, kommt dessen Zusatzwärme über denselben Eingang dazu: Der
+        Eingang wirkt mit `k_steig + k_nw` K/min, das Profil wird durch diesen Faktor geteilt
+        und kommt so unverändert in K/min bei der Luft an."""
+        a_st = rm.steigleitung(d.minute_tag, self.werte, a_arr)
+        if not rm.hat_stoerprofil(self.werte):
+            return a_st
+        faktor = self.werte["k_steig"] + self.werte.get("k_nw", 0.0)
+        if faktor < rm.STOERPROFIL_FAKTOR_MIN:
+            return a_st  # Raum ohne diesen Eingang: Das Profil lässt sich nicht einspeisen
+        zusatz = rm.stoerprofil_verlauf(d.minute_tag, np.asarray(d.index.day_of_week >= 5),
+                                        self.werte)
+        return a_st + zusatz / faktor
 
     def y(self, d: RaumDaten) -> np.ndarray:
         """Messwerte; bei geschätztem Versatz liegt die echte Temperatur bei einer

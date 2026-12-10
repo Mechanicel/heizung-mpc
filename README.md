@@ -66,6 +66,7 @@ src/heizung_mpc/
   rezeptpruefung.py    Labor: neues Rezept prüfen (Hausheizprofil, Walk-Forward-Varianten)
   mappruefung.py       Labor: MAP mit Gebäude-Priors, mehrere Startpunkte
   heizkoerperpruefung.py  Labor: Heizkörper-Priors nach Größe (Basis 2, B1, B2), Bewertung
+  stoerprofilpruefung.py  Labor: Baustein „Störprofil“ (Zusatzwärme je Uhrzeit) prüfen
   kandidaten.py        Labor: Bausteine je Raum kombinieren, Auswahl je Raum, laufende
                        Bewertung, Aktivschalten im Labor (Bericht: kandidatenbericht.py)
   totbereichnachlauf.py  Labor: Totbereich nach einer Kalibrierung neu schätzen

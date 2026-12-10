@@ -48,13 +48,15 @@ def lade_rezepte(datei: Path | None = None) -> dict[str, Rezept]:
                         nachtraining=tuple(int(h) for h in r.get("nachtraining", (30, 60))),
                         grenzen=({n: [float(lo), float(hi)]
                                   for n, (lo, hi) in r["grenzen"].items()}
-                                 if r.get("grenzen") else None))
+                                 if r.get("grenzen") else None),
+                        stoerprofil=str(r.get("stoerprofil", "")))
     return erg
 
 
 def schreibe_rezepte(rezepte: dict[str, Rezept], datei: Path | None = None) -> Path:
     """Rezepte als TOML schreiben (Werte auf 6 gültige Stellen). `prior`, `fest`,
-    `nachtraining` und `grenzen` stehen nur in der Datei, wenn sie vom Standard abweichen."""
+    `nachtraining`, `grenzen` und `stoerprofil` stehen nur in der Datei, wenn sie vom Standard
+    abweichen."""
     zahl = lambda v: repr(float(f"{v:.6g}"))
     z = ["# Aktive Modelle je Raum: Struktur, Variante und Startwerte (nur Modellgrößen).",
          "# „Aktivieren“ = diese Datei ändern und committen. Jede Instanz schätzt die Parameter",
@@ -72,6 +74,8 @@ def schreibe_rezepte(rezepte: dict[str, Rezept], datei: Path | None = None) -> P
             z.append(f"fest = {liste(r.fest)}")
         if tuple(r.nachtraining) != (30, 60):
             z.append("nachtraining = [" + ", ".join(str(int(h)) for h in r.nachtraining) + "]")
+        if r.stoerprofil:
+            z.append(f'stoerprofil = "{r.stoerprofil}"')
         z += ["", f"[{k}.start]"]
         z += [f"{n} = {zahl(v)}" for n, v in sorted(r.start.items())
               if isinstance(v, (int, float))]

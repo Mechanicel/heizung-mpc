@@ -74,6 +74,101 @@ def verlauf(d: RaumDaten, m: Modell) -> pd.DataFrame:
     return erg
 
 
+# Störprofil (PLAN.md „Störprofil“, festgelegt vor dem ersten Lauf)
+TAGE_HALB = 7.0  # nach so vielen Tagen zählt das gelernte Profil zur Hälfte (Schrumpfung zu 0)
+ANLAUF_MIN = 120  # so lange nach dem Pausenende der Hausheizung wird nicht gelernt
+
+
+def lerne_profil(d: RaumDaten, m: Modell, train: tuple[pd.Timestamp, pd.Timestamp],
+                 art: str = "alle") -> dict[str, float]:
+    """Störprofil eines Raums aus den Trainingstagen: erwartete Zusatzwärme je Uhrzeit in K/h
+    (Schlüssel wie `rm.stoerprofil_schluessel`), dazu `sp_steigung` (K/h je Einheit a(t),
+    der abgezogene Anteil, nur zur Auswertung).
+
+    1. Detektor-Reihe (Störgröße als Random Walk, festes Rauschen, geglättet) auf dem Modell
+       `m` – nur über die Trainingstage, damit kein Wert vom Testtag einfließt.
+    2. Der Anteil, der mit a(t) läuft, wird abgezogen (Ausgleichsgerade): Tag-Nacht-Stufe
+       und Anlauf der Hausheizung gehören ins Modell, nicht ins Profil.
+    3. Nicht gelernt wird in Minuten mit bekannten Ereignissen (alles, was auch aus dem Fit
+       fällt: Fenster, Lüften, Kochen, Ausschlüsse, stummer Fühler; dazu die halbe Stunde
+       nach dem Lüften und „Lüften erkannt“) und in den `ANLAUF_MIN` Minuten nach dem
+       Pausenende der Hausheizung.
+    4. Mittel je Abschnitt und Tag, dann über die Tage, zu 0 geschrumpft mit n / (n +
+       `TAGE_HALB`), n = Zahl der Tage mit Werten im Abschnitt. Abschnitte ohne Werte: 0.
+    `art`: "alle" = eine Kurve, Mittel über die Tage; "getrennt" = eigene Kurven für Werktage
+    (Mo–Fr) und Wochenende; "haus" = eine Kurve, Median über die Tage – was an den meisten
+    Tagen da ist. Wärme, die nur an manchen Tagen kommt (Menschen, Geräte), hebt den Median
+    kaum und bleibt so aus dem Profil."""
+    if art not in rm.STOERPROFIL_GRUPPEN:
+        raise ValueError(f"Unbekannte Art des Störprofils: {art}")
+    faktor = m.werte["k_steig"] + m.werte.get("k_nw", 0.0)
+    if faktor < rm.STOERPROFIL_FAKTOR_MIN:
+        raise ValueError(f"{d.kuerzel}: kein Eingang ∝ a(t) (k_steig + k_nw = 0) – das "
+                         "Störprofil lässt sich in diesem Raum nicht einspeisen.")
+    t, steigung = tageswerte(d, m, train)
+    t["gruppe"] = np.where(t["wochenende"], "e", "w") if art == "getrennt" else "a"
+    je_tag = t.groupby(["gruppe", "abschnitt", "tag"])["wert"].mean()
+    gruppen = je_tag.groupby(level=[0, 1])
+    mittel = gruppen.median() if art == "haus" else gruppen.mean()
+    n = gruppen.size()
+    geschrumpft = (mittel * n / (n + TAGE_HALB)).to_dict()
+    erg = {"sp_steigung": steigung}
+    for gruppe in rm.STOERPROFIL_GRUPPEN[art]:
+        for i, name in enumerate(rm.stoerprofil_schluessel(gruppe)):
+            erg[name] = float(geschrumpft.get((gruppe, i), 0.0))
+    return erg
+
+
+def tageswerte(d: RaumDaten, m: Modell, train: tuple[pd.Timestamp, pd.Timestamp]
+               ) -> tuple[pd.DataFrame, float]:
+    """Schritte 1 bis 3 von `lerne_profil`: die Minuten, aus denen gelernt wird, als Tabelle
+    (wochenende, abschnitt, tag, wert = unerklärte Wärme in K/h ohne den Anteil ∝ a(t)),
+    dazu die abgezogene Steigung."""
+    dt = d.ausschnitt(*train)
+    ohne = {n: v for n, v in m.werte.items() if not n.startswith("sp_")}
+    det = detektor_modell(Modell(m.struktur, ohne))
+    reihe = verlauf(dt, det)["geglaettet"].to_numpy()
+    a = det.a_verlauf(dt)
+
+    def spalte(name: str) -> np.ndarray:
+        return (dt.df[name].fillna(False).to_numpy(dtype=bool)
+                if name in dt.df.columns and len(dt.df) == len(dt.u)
+                else np.zeros(len(dt.u), dtype=bool))
+
+    ereignis = ~dt.fit_ok | spalte("nach_lueften") | dt.lueften_erkannt()[0]
+    anlauf = np.mod(dt.minute_tag - 60.0 * m.werte["p_ende"], 1440.0) < ANLAUF_MIN
+    ok = np.isfinite(reihe) & ~ereignis
+    steigung = 0.0
+    if ok.sum() > 10 and np.std(a[ok]) > 0:
+        steigung = float(np.polyfit(a[ok], reihe[ok], 1)[0])
+    rest = reihe - steigung * (a - (a[ok].mean() if ok.any() else 0.0))
+    gut = ok & ~anlauf
+    t = pd.DataFrame({
+        "wochenende": np.asarray(dt.index.day_of_week >= 5),
+        "abschnitt": (dt.minute_tag // rm.STOERPROFIL_MIN).astype(int),
+        "tag": np.asarray(dt.index.strftime("%Y-%m-%d")), "wert": rest})[gut]
+    return t.copy(), steigung
+
+
+ERHOEHT = 0.2  # K/h über dem „Haus“-Wert des Abschnitts: ab hier gilt „Zusatzwärme da“
+
+
+def muster(d: RaumDaten, m: Modell, train: tuple[pd.Timestamp, pd.Timestamp]) -> pd.DataFrame:
+    """Wann kommt Wärme, die nicht jeden Tag da ist? Je Tagesart (Werktag/Wochenende) und
+    Abschnitt: Zahl der Tage mit Werten, Anteil der Tage, an denen die unerklärte Wärme um
+    mehr als `ERHOEHT` über dem Median aller Tage („Haus“) liegt, und die mittlere Stärke an
+    diesen Tagen (K/h). Nur zur Auswertung – ein Muster hier passt zu Anwesenheit."""
+    t, _steigung = tageswerte(d, m, train)
+    je_tag = t.groupby(["wochenende", "abschnitt", "tag"])["wert"].mean().reset_index()
+    haus = je_tag.groupby("abschnitt")["wert"].median()
+    je_tag["mehr"] = je_tag["wert"] - je_tag["abschnitt"].map(haus)
+    je_tag["da"] = je_tag["mehr"] > ERHOEHT
+    g = je_tag.groupby(["wochenende", "abschnitt"])
+    staerke = je_tag[je_tag["da"]].groupby(["wochenende", "abschnitt"])["mehr"].mean()
+    return pd.DataFrame({"tage": g.size(), "anteil": g["da"].mean(),
+                         "staerke": staerke}).reset_index()
+
+
 def heizleistung_voll(m: Modell, t_raum: float = 20.0) -> float:
     """Bezugsgröße für den Anteil: Dauerleistung des Heizkörpers auf die Luft in K/h bei
     Ventil 100 %, voller Hausheizung und der Raumtemperatur `t_raum` (eingeschwungen)."""
