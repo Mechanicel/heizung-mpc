@@ -124,6 +124,8 @@ src/heizung_mpc/
                       Messung (Training je Tag ohne den Tag)
     regelguete.py     Regelgüte aus dem Minutenraster: Aufheizen, Halten, Überschwingen,
                       Ventilbewegungen (Vergleichsbasis für den heutigen Regler)
+    eigene_pulse.py   Pulse des Modell-Reglers: Vorhersage aus seinem Protokoll gegen die
+                      Messung, je Raum, Öffnung, Dauer und Lage zum Soll
     bericht.py        Markdown-Bericht zu Modellbau und Vorhersagetest
   ui/               Oberfläche (NiceGUI + Plotly, optionales Extra „ui“)
     app.py            Seiten, Anmeldung, „Daten aktualisieren“
