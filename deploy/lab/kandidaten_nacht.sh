@@ -4,7 +4,8 @@
 # rechnen und die je Raum gewählte Kombination im Labor aktiv schalten; danach den Baustein
 # „Störprofil“ (PLAN.md „Störprofil“) auf denselben Testtagen neu bewerten. Der Lauf selbst ist
 # ein gewöhnlicher Lab-Lauf (`heizung-lab run`): niedrigste Priorität, begrenzter Speicher.
-# An Prod ändert er nichts.
+# An Prod ändert er nichts: Das Labor wählt frei, Prod folgt nicht automatisch. Protokoll und
+# Bericht nennen je Raum in einer Zeile, ob und wie weit die Wahl vom Rezept in Prod abweicht.
 set -euo pipefail
 ZIEL="${LAB_KANDIDATEN_ZIEL:-main}"
 LAB_BEFEHL="${LAB_BEFEHL:-/usr/local/bin/heizung-lab}"
@@ -17,7 +18,7 @@ belegt() {
 # warten, bis die Datenkopie fertig ist und kein anderer Lab-Lauf läuft (höchstens 3 h)
 for _ in $(seq 1 360); do
   if ! belegt; then
-    exec "$LAB_BEFEHL" run "$ZIEL" kette kandidaten --schritte nacht aktivieren \
+    exec "$LAB_BEFEHL" run "$ZIEL" kette kandidaten --schritte nacht aktivieren bericht \
       + stoerprofil --schritte walkforward profil bericht
   fi
   sleep 30

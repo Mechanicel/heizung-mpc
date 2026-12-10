@@ -103,6 +103,12 @@ def schreibe() -> Path:
           "(alle Starts, ruhig und mit Änderung, obere Grenze höchstens +0,02 K); unter diesen "
           "die kleinste Hauptkennzahl."), ""]
 
+    t += ["## Labor gegen Prod", "",
+          ("Das Labor wählt jede Nacht frei unter seinen Kandidaten; Prod folgt nicht "
+           "automatisch. Dort ändert sich ein Rezept nur über die Aktivierungsregel und mit "
+           "dem OK des Nutzers (`config/aktive_modelle.toml`)."), "",
+          *(f"- {e['zeile']}" for e in st["prod"].values()), ""]
+
     # ------------------------------------------------------------ Auswahl
     t += ["## Auswahl je Raum (Regeln 1 und 5)", "",
           ("„beste“: kleinste Hauptkennzahl unter denen, die gegen „Basis“ nicht schlechter "

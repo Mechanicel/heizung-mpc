@@ -126,7 +126,7 @@ def _bewerten(args) -> int:
 def _nachtraining(args) -> int:
     from .aktive_modelle import nachtrainieren
 
-    nachtrainieren(_engine(), args.raum, ausgabe=_ausgabe)
+    nachtrainieren(_engine(), args.raum, ausgabe=_ausgabe, sicherung=not args.ohne_sicherung)
     return 0
 
 
@@ -551,8 +551,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--versuch", action="store_true",
                    help="den neuesten Versuch statt des aktiven Modells bewerten")
     p = befehl("nachtraining", _nachtraining, "aktive Modelle (config/aktive_modelle.toml) "
-               "auf den eigenen Daten neu schätzen und aktiv setzen")
+               "auf den eigenen Daten neu schätzen und aktiv setzen – nur wenn das neue "
+               "Modell den Vortag nicht schlechter vorhersagt als das bisherige")
     p.add_argument("--raum", nargs="+", default=raeume)
+    p.add_argument("--ohne-sicherung", action="store_true",
+                   help="das neue Modell auch dann aktiv setzen, wenn es den Vortag schlechter "
+                        "vorhersagt (nur nach Freigabe)")
     p = befehl("modelle-exportieren", _modelle_exportieren,
                "aktive Modelle als Rezepte nach config/aktive_modelle.toml (nur Entwicklung)")
     p.add_argument("--raum", nargs="+", default=raeume)

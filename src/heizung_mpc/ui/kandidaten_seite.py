@@ -96,6 +96,16 @@ def einrichten(kopf: Callable[[str], None]) -> None:
                 "Gewählt ist daraus die Kombination mit den wenigsten geschätzten Größen (bei "
                 "Gleichstand die mit der kleineren Hauptkennzahl). Negative Differenz = besser."
             ).classes("text-slate-600 text-sm")
+            prod = stand.get("prod") or {}
+            if prod:
+                with ui.card().classes("w-full"):
+                    ui.label("Labor gegen Prod").classes("text-lg font-semibold")
+                    ui.label("Das Labor wählt nachts frei; Prod folgt nicht automatisch, "
+                             "sondern nur über die Aktivierungsregel und mit dem OK des "
+                             "Nutzers.").classes("text-slate-600 text-sm")
+                    for e in prod.values():
+                        ui.label(e["zeile"]).classes(
+                            "text-sm " + ("text-amber-700" if e["weicht_ab"] else ""))
             aktiv = stand.get("aktiv_labor") or {}
             for raum in RAEUME:
                 zeilen = raum_zeilen(stand, raum)

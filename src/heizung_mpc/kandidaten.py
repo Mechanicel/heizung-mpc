@@ -459,11 +459,53 @@ def stand(namen: list[str] | None = None) -> dict:
                               if raum != "alle" else {}),
                            **({"beste_diff": gegen[0], "beste_von": gegen[1],
                                "beste_bis": gegen[2]} if gegen else {})})
-    return {"stand": db.stand_zeile(), "erzeugt": str(pd.Timestamp.now(tz="Europe/Berlin"))[:16],
-            "testtage": sorted(basis["testtag"].unique()),
-            "basis": {raum: {s: float(kz_basis.loc[raum, s]) for s in kz_basis}
-                      for raum in kz_basis.index},
-            "auswahl": wahl, "zeilen": zeilen}
+    erg = {"stand": db.stand_zeile(), "erzeugt": str(pd.Timestamp.now(tz="Europe/Berlin"))[:16],
+           "testtage": sorted(basis["testtag"].unique()),
+           "basis": {raum: {s: float(kz_basis.loc[raum, s]) for s in kz_basis}
+                     for raum in kz_basis.index},
+           "auswahl": wahl, "zeilen": zeilen}
+    return erg | {"prod": gegen_prod(erg)}
+
+
+def prod_rezepte() -> dict[str, str]:
+    """Name des aktiven Rezepts je Raum in Prod (`config/aktive_modelle.toml`; im Walk-Forward
+    ist das „Basis“)."""
+    from .aktive_modelle import lade_rezepte
+
+    return {k: r.name for k, r in lade_rezepte().items()}
+
+
+def gegen_prod(st: dict, prod: dict[str, str] | None = None) -> dict[str, dict]:
+    """Labor gegen Prod (Entscheidung des Nutzers vom 10.12.): Das Labor wählt nachts frei,
+    Prod folgt nicht automatisch – dort ändert sich ein Rezept nur über die Aktivierungsregel
+    und mit dem OK des Nutzers. Je Raum: die Wahl des Labors, das aktive Rezept von Prod, ob
+    sie abweichen und wie weit (Hauptkennzahl beider und die gepaarte Differenz auf den
+    ungestörten Starts mit Änderung; negativ = die Wahl des Labors sagt besser vorher).
+    `zeile` ist der Satz für den nächtlichen Bericht."""
+    prod = prod_rezepte() if prod is None else prod
+    zahl = lambda v, vz=False: ("–" if v is None or not np.isfinite(v) else
+                                f"{v:{'+' if vz else ''}.3f}".replace(".", ","))
+    erg = {}
+    for raum, w in st["auswahl"].items():
+        name, aktiv = w["gewaehlt"], prod.get(raum, "–")
+        abweichend = name not in (V_BASIS, aktiv)
+        z = next((x for x in st["zeilen"] if x["raum"] == raum and x["name"] == name), {})
+        e = {"labor": name if abweichend else aktiv, "prod": aktiv, "weicht_ab": abweichend,
+             "haupt_labor": w["haupt"], "haupt_prod": w["haupt_basis"],
+             "diff": z.get("ungestoert_diff"), "von": z.get("ungestoert_von"),
+             "bis": z.get("ungestoert_bis"), "testtage": w["testtage"]}
+        if abweichend:
+            e["zeile"] = (
+                f"{raum}: Labor wählt „{name}“, Prod hat „{aktiv}“ – Hauptkennzahl "
+                f"{zahl(e['haupt_labor'])} gegen {zahl(e['haupt_prod'])} K, Differenz "
+                f"{zahl(e['diff'], True)} K [{zahl(e['von'], True)}; {zahl(e['bis'], True)}] "
+                f"auf {e['testtage']} Testtagen (negativ = Wahl des Labors besser)")
+        else:
+            e["zeile"] = (f"{raum}: keine Abweichung – Labor wählt das Rezept von Prod "
+                          f"(„{aktiv}“, Hauptkennzahl {zahl(e['haupt_prod'])} K, "
+                          f"{e['testtage']} Testtage)")
+        erg[raum] = e
+    return erg
 
 
 def walkforward_fortschreiben(eng, name: str, kerne: int = 4, ausgabe=print) -> int:
@@ -509,6 +551,9 @@ def nacht(eng, kerne: int = 4, ausgabe=print) -> Path:
                 f"Spitzengruppe: " + ", ".join(f"{s['name']} [{s['groessen']}]"
                                                for s in w["spitze"])
                 + f"; {w['testtage']} Testtage")
+    ausgabe("Labor gegen Prod (Prod folgt nicht automatisch):")
+    for e in st["prod"].values():
+        ausgabe("  " + e["zeile"])
     return ziel
 
 

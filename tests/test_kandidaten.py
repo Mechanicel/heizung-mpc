@@ -255,6 +255,19 @@ def test_bericht_aus_einem_stand_ohne_weitere_ergebnisse(monkeypatch, tmp_path) 
     zeile = next(z for z in st["zeilen"] if z["name"] == "E1" and z["raum"] == "KU")
     assert zeile["erfuellt"] and abs(zeile["ungestoert_diff"] + 0.08) < 1e-9
     assert abs(zeile["b2_ungestoert_diff"] + 0.07) < 1e-9
+    # Labor gegen Prod: eine Zeile je Raum, im Bericht und im Stand
+    assert "## Labor gegen Prod" in text and text.count("\n- ") >= 4
+    prod = kd.gegen_prod(st, {"WZ": "E1", "SZ": "E1+E3b", "KU": "B2", "AZ": "B2"})
+    assert not prod["WZ"]["weicht_ab"] and "keine Abweichung" in prod["WZ"]["zeile"]
+    assert prod["SZ"]["weicht_ab"] and prod["SZ"]["labor"] == "E1" and prod["SZ"]["prod"] == (
+        "E1+E3b")
+    assert "Labor wählt „E1“, Prod hat „E1+E3b“" in prod["SZ"]["zeile"]
+    assert "0,100 gegen 0,200 K, Differenz -0,100 K [" in prod["SZ"]["zeile"]
+    assert not prod["AZ"]["weicht_ab"] and prod["KU"]["weicht_ab"]
+    # wählt das Labor „Basis“, ist das dasselbe wie das Rezept von Prod
+    basis = kd.gegen_prod({"auswahl": {"WZ": st["auswahl"]["WZ"] | {"gewaehlt": "Basis"}},
+                           "zeilen": []}, {"WZ": "E1+E3"})
+    assert not basis["WZ"]["weicht_ab"] and basis["WZ"]["labor"] == "E1+E3"
 
 
 def test_seite_zeigt_basis_zuerst_und_markiert_die_wahl(monkeypatch) -> None:

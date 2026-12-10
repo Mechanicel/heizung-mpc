@@ -74,6 +74,10 @@ def taeglicher_lauf(eng: Engine, jetzt: pd.Timestamp | None = None) -> list[str]
     probleme = []
     for z in zeilen:
         start = pd.Timestamp(z.start).tz_convert(TZ)
+        if z.art == "nachtraining" and z.status == "ok" and any(
+                marke in (z.meldung or "") for marke in ("nicht aktiviert", "Sprünge")):
+            # Sicherung beim Nachtraining: abgelehntes Modell oder Sprung einer Größe
+            probleme.append(f"Nachtraining am {start:%d.%m. %H:%M}: {(z.meldung or '')[:400]}")
         if z.status == "fehler":
             probleme.append(f"{z.art} am {start:%d.%m. %H:%M} fehlgeschlagen: "
                             f"{(z.meldung or '')[:160]}")

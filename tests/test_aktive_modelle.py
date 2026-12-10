@@ -2,6 +2,7 @@
 
 import dataclasses
 
+import pandas as pd
 import pytest
 
 from heizung_mpc import aktive_modelle as am
@@ -51,6 +52,93 @@ def test_datei_im_repo_ist_lesbar_und_vollstaendig() -> None:
     for r in rezepte.values():
         assert r.struktur in rm.STRUKTUREN
         assert all(n in r.start for n in rm.HAUSHEIZUNG)  # gemeinsame Hausheizung steht drin
+
+
+@pytest.fixture(scope="module")
+def kw():
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "kennwerte", Path(__file__).resolve().parent.parent / "scripts" / "kennwerte.py")
+    modul = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modul)
+    return modul
+
+
+def test_spruenge_melden_nur_aenderungen_ueber_faktor_zwei() -> None:
+    alt = rm.startwerte() | {"q_a": 0.002, "tau_hk": 30.0, "gamma": 0.5, "u0": 0.001,
+                             "u0_d0": 0.01, "k_fenster": 0.0}
+    neu = alt | {"q_a": 0.1, "tau_hk": 55.0, "gamma": 0.24, "u0": 0.003, "u0_d0": 0.2}
+    sp = am.spruenge("LHWT", ("u0", "u0_d0", "k_fenster"), alt, neu)
+    assert set(sp) == {"q_a", "gamma"} and sp["q_a"] == (0.002, 0.1)
+    # der Totbereich zählt erst ab 1 % seines Bereichs, die Abschnitts-Abweichungen nie
+    assert "u0" in am.spruenge("LHWT", ("u0",), alt, neu | {"u0": 0.02})
+    assert am.spruenge("LHWT", (), alt, alt) == {}
+
+
+def test_vortag_vergleich_haelt_ein_schlechteres_modell_auf(kw) -> None:
+    from heizung_mpc.modell.schaetzung import Modell
+
+    d = kw.daten()
+    ende = d.index[0] + pd.Timedelta(days=2)
+    gut = Modell(rm.STRUKTUREN["LH"], rm.startwerte() | kw.BASIS)
+    # Heizkörper viel zu schwach: Die Vorhersagen mit Heizen liegen klar daneben
+    schlecht = Modell(rm.STRUKTUREN["LH"], rm.startwerte() | kw.BASIS | {"r_h": 0.005})
+    ab = am.pruefe_vortag(d, gut, schlecht, ende)
+    assert not ab["aktivieren"] and ab["neu"] > ab["alt"] + am.RAND_K
+    assert ab["auswahl"] == "mit Änderung" and ab["starts"] >= am.MIN_STARTS
+    assert "schlechter" in ab["grund"]
+    an = am.pruefe_vortag(d, schlecht, gut, ende)
+    assert an["aktivieren"] and an["neu"] < an["alt"] and "schlechter" not in an["grund"]
+    assert am.pruefe_vortag(d, gut, gut, ende)["aktivieren"]  # gleich gut: aktivieren
+    # ohne Daten am Vortag gibt es kein Urteil: Das neue Modell wird aktiv
+    leer = am.pruefe_vortag(d, gut, schlecht, d.index[0])
+    assert leer["aktivieren"] and leer["starts"] == 0 and "zu wenige" in leer["grund"]
+
+
+@pytest.mark.db
+def test_nachtraining_aktiviert_nur_was_den_vortag_nicht_schlechter_vorhersagt(
+        kw, test_engine, monkeypatch) -> None:
+    from heizung_mpc import abfragen
+    from heizung_mpc.db import modelle as dbm
+
+    d = kw.daten()
+    ende = d.index[0] + pd.Timedelta(days=2)
+    gut = rm.startwerte() | kw.BASIS
+    schlecht = gut | {"r_h": 0.005}
+    rezept = Rezept("Test", "LH", (), dict(gut), (), 0)
+    folge = [gut, schlecht, gut, schlecht, gut, schlecht]
+    monkeypatch.setattr(am, "lade_raumdaten", lambda k, eng=None: d)
+    monkeypatch.setattr(am, "trainiere_rezept",
+                        lambda d_, r, train: (dict(folge.pop(0)), {}, {"ruhig": [1.0, 1.0]}))
+    lauf = lambda r=rezept, **kw_: am.nachtrainieren(
+        test_engine, ["WZ"], ausgabe=lambda s: None, rezepte={"WZ": r}, ende=ende, **kw_)["WZ"]
+
+    erstes = lauf()  # noch kein Modell: wird aktiv
+    assert dbm.lade_final(test_engine, "WZ")["id"] == erstes
+    zweites = lauf()  # sagt den Vortag schlechter vorher: bleibt Versuch
+    aktiv = dbm.lade_final(test_engine, "WZ")
+    assert aktiv["id"] == erstes and zweites != erstes
+    abgelehnt = dbm.lade_final(test_engine, "WZ", versuch=True)
+    assert abgelehnt["id"] == zweites and "schlechter" in abgelehnt["zusatz"]["abgelehnt"]
+    assert "r_h" in abgelehnt["zusatz"]["spruenge"]  # Faktor 16 gegenüber dem bisherigen
+    meldung = abfragen.letzte_laeufe(test_engine)["meldung"].iloc[0]
+    assert "0 Räume nachtrainiert" in meldung and "nicht aktiviert: WZ" in meldung
+    assert "Sprünge über Faktor 2: WZ: r_h" in meldung
+    assert any("nicht aktiviert" in p for p in abfragen.taeglicher_lauf(test_engine))
+    drittes = lauf()  # gleich gut wie das aktive: wird aktiv
+    assert dbm.lade_final(test_engine, "WZ")["id"] == drittes
+    assert dbm.lade_final(test_engine, "WZ")["zusatz"]["sicherung"]["aktivieren"] is True
+    # ein geändertes Rezept ist eine Entscheidung des Nutzers: immer aktiv
+    viertes = lauf(dataclasses.replace(rezept, name="Neu"))
+    assert dbm.lade_final(test_engine, "WZ")["id"] == viertes
+    neu = dataclasses.replace(rezept, name="Neu")
+    fuenftes = lauf(neu)  # besser als das aktive: wird aktiv
+    assert dbm.lade_final(test_engine, "WZ")["id"] == fuenftes
+    # ohne Sicherung (ausdrücklich verlangt) wird auch das schlechtere Modell aktiv
+    letztes = lauf(neu, sicherung=False)
+    assert dbm.lade_final(test_engine, "WZ")["id"] == letztes and not folge
 
 
 def test_app_mode() -> None:
