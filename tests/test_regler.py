@@ -238,6 +238,20 @@ def test_abbruch_bei_ueberschwingen_nur_nach_eigenem_heizen() -> None:
     soll = np.full(300, 20.6)
     soll[-20:] = 20.0
     assert abbruch.pruefe(_lage(fuehler=warm, modell_puls=puls, soll=soll)) is None
+    # Soll-Sprung löst einen langen Puls aus, danach wird das Soll wieder gesenkt: Im
+    # Minutenraster steht in der Startminute des Pulses noch das alte Soll. Der Raum ist
+    # wärmer als das neue Soll, aber nicht über dem Soll, für das geheizt wurde.
+    soll = np.full(300, 17.0)
+    soll[-71:-40] = 19.0  # eine Minute nach dem Start des Pulses gilt 19, später wieder 17
+    lang = np.zeros(300, bool)
+    lang[-72:-42] = True
+    hoch = np.full(300, 17.0)
+    hoch[-50:] = 18.4
+    assert abbruch.pruefe(_lage(fuehler=hoch, modell_puls=lang, soll=soll)) is None
+    zu_hoch = hoch.copy()
+    zu_hoch[-10:] = 19.6  # über dem höchsten Soll seit dem Puls: das ist Überschwingen
+    grund = abbruch.pruefe(_lage(fuehler=zu_hoch, modell_puls=lang, soll=soll))
+    assert "Überschwingen" in grund and "Soll 19.0" in grund
     genau = np.full(300, 20.4)  # genau 0,4 K darüber zählt noch nicht
     assert abbruch.pruefe(_lage(fuehler=genau, modell_puls=puls)) is None
 

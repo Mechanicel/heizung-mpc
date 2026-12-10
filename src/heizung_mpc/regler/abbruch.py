@@ -1,8 +1,9 @@
 """Abbruch-Kriterien der direkten Steuerung (PLAN.md „Direkte Steuerung mit dem Modell“).
 
 Ein Raum geht an den Blueprint zurück, wenn
-- der Fühler mehr als 0,4 K über Soll liegt und das am eigenen Heizen liegt (ein Modell-Puls
-  in den letzten 90 min, Soll seitdem nicht gesenkt), oder
+- der Fühler nach eigenem Heizen (ein Modell-Puls in den letzten 90 min) mehr als 0,4 K
+  über dem höchsten Soll liegt, das seit diesem Puls galt – wird das Soll nach dem Puls
+  gesenkt, ist der Raum zu Recht wärmer als das neue Soll –, oder
 - der Fühler unter der Steuerung des Modells mehr als 2 h mehr als 0,4 K unter Soll liegt
   (die Zeit vor der Übernahme zählt nicht). Nicht mitgezählt werden Minuten
   mit Lüften (Fenster offen, Lüften erkannt, 30 min danach), in der Nachtpause der
@@ -74,9 +75,13 @@ def pruefe(lage: Lage) -> str | None:
         pulse = np.flatnonzero(lage.modell_puls)
         pulse = pulse[pulse >= len(f) - EIGENES_HEIZEN_MIN]
         if len(pulse):
-            seit = int(pulse[0])
-            if np.nanmin(soll[seit:]) >= soll[seit] - 0.05:  # Soll seitdem nicht gesenkt
-                return (f"Überschwingen: {f[-1]:.1f} °C bei Soll {soll[-1]:.1f} °C nach "
+            # Maßstab ist das höchste Soll seit dem Puls: Für dieses Soll wurde geheizt. Wird
+            # es danach gesenkt, liegt der Raum zu Recht über dem neuen Soll. (Nicht das Soll
+            # in der Startminute nehmen: Im Minutenraster kommt ein Soll-Sprung, der den Puls
+            # auslöst, oft erst eine Minute später an.)
+            hoechstes = float(np.nanmax(soll[int(pulse[0]):]))
+            if f[-1] > hoechstes + UEBER:
+                return (f"Überschwingen: {f[-1]:.1f} °C bei Soll {hoechstes:.1f} °C nach "
                         "eigenem Heizen")
     ausgenommen = (_nachlauf(lage.lueften, NACH_LUEFTEN_MIN) | lage.pause.astype(bool)
                    | _aufheizen(soll, f))
