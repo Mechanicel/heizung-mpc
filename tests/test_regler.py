@@ -125,27 +125,30 @@ def test_puls_profil_zaehlt_die_angebrochene_minute_anteilig() -> None:
     wirksam = lambda u: max(u - 0.1, 0.0) / 0.9
     assert wirksam(p[1]) == pytest.approx(wirksam(0.4) * 5 / 60)
     assert planer.puls_profil(0.4, 30, 0.0).tolist() == [0.2]
-    assert len(planer.dauern(planer.Vorgaben())) == 349  # 60 s bis 30 min in 5-s-Schritten
+    assert len(planer.dauern(planer.Vorgaben())) == 353  # 40 s bis 30 min in 5-s-Schritten
 
 
 def test_untergrenze_haelt_abstand_zum_totbereich() -> None:
     d, v = _daten(), planer.Vorgaben()
     u_min, u0 = planer.untergrenze(d, _modell(), v)
-    assert u0 == pytest.approx(0.12) and u_min == pytest.approx(0.25)  # 0,12 + 0,10 → 25 %
+    assert u0 == pytest.approx(0.12) and u_min == pytest.approx(0.20)  # 0,12 + 0,05 → 20 %
+    weit = planer.Vorgaben(abstand=0.10, abstand_frisch=0.20)
+    assert planer.untergrenze(d, _modell(), weit)[0] == pytest.approx(0.25)
     assert planer.untergrenze(d, _modell(u0=0.0), v)[0] == pytest.approx(0.10)
     # frisch kalibriert: mehr Abstand
     import dataclasses
 
     abschnitt = (np.arange(len(d.u)) >= len(d.u) - 100).astype(np.int64)
     frisch = dataclasses.replace(d, abschnitt=abschnitt)
-    assert planer.untergrenze(frisch, _modell(), v)[0] == pytest.approx(0.35)
+    assert planer.untergrenze(frisch, _modell(), weit)[0] == pytest.approx(0.35)
+    assert planer.untergrenze(frisch, _modell(), v)[0] == pytest.approx(0.20)
 
 
 def test_planer_waehlt_einen_puls_mit_den_kleinsten_kosten() -> None:
     d, m = _daten(19.0), _modell()
     e = planer.plane(d, m, C, soll=20.0)
     assert e.art == "puls" and e.start_min == 0
-    assert 25 <= e.oeffnung <= 100 and 60 <= e.dauer_s <= 1800 and e.dauer_s % 5 == 0
+    assert 20 <= e.oeffnung <= 100 and 40 <= e.dauer_s <= 1800 and e.dauer_s % 5 == 0
     assert e.oben <= 20.1 + 1e-9 and e.spitze > e.ohne_puls + 0.05
     assert e.kosten < e.kosten_nichts and e.spitze_min >= 1 and len(e.verlauf) >= 60
     assert e.kandidaten[0]["oeffnung"] == e.oeffnung and e.kandidaten[0]["dauer_s"] == e.dauer_s
@@ -374,7 +377,7 @@ def test_probe_haelt_den_raum_unter_der_oberen_grenze() -> None:
     von = d.index[0] + pd.Timedelta(hours=24)
     erg = probe.probe_raum(d, _modell(), C, von, d.index[-1])
     assert erg["pulse"], "der Planer heizt, wenn der Raum unter dem Ziel liegt"
-    assert all(25 <= p["oeffnung"] <= 100 and p["dauer_s"] >= 30 for p in erg["pulse"])
+    assert all(20 <= p["oeffnung"] <= 100 and p["dauer_s"] >= 40 for p in erg["pulse"])
     k = erg["modell"]
     assert k["heizphasen"] == len(erg["pulse"]) and k["ueber_max"] <= 0.2 + 1e-9
     assert erg["heute"]["heizphasen"] == 0 and 0 < erg["tage"] < 1

@@ -63,11 +63,14 @@ class Vorgaben:
     # sinnlose Kleinstpulse lohnen sich trotzdem nicht.
     strafe_puls: float = 0.02
     oeffnung_min: float = 0.10
-    abstand: float = 0.10  # über dem Totbereich
-    abstand_frisch: float = 0.20  # in den ersten Tagen nach einer Kalibrierung
+    # Abstand der kleinsten Öffnung zum Totbereich des Ventils (darunter fließt kein Wasser).
+    # Entscheidung des Nutzers vom 10.12.: kleine Öffnungen sind in Ordnung – mit 10 bzw. 20
+    # Punkten Abstand war der kleinste Puls so groß, dass ihn die obere Grenze verbot.
+    abstand: float = 0.05
+    abstand_frisch: float = 0.05  # in den ersten Tagen nach einer Kalibrierung
     frisch_stunden: float = 72.0
     oeffnung_schritt: float = 0.05
-    dauer_min_s: int = 60  # Mindestdauer, bis die Fahrzeit des Ventils gemessen ist
+    dauer_min_s: int = 40  # Mindestdauer (Entscheidung des Nutzers vom 10.12., vorher 60 s)
     dauer_max_s: int = 1800
     dauer_schritt_s: int = 5
     horizont_min: int = 120
@@ -333,7 +336,8 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
         erg.start_min = int(p_beginn[i])
         return fertig(erg)
     return fertig(Entscheidung(
-        "puls", "Auskühlschutz" if auskuehlen else "kleinste Kosten", soll, temperatur,
+        "puls", ("Auskühlschutz" if auskuehlen and float(a_arr[s]) < v.pause_a
+                 else "kleinste Kosten"), soll, temperatur,
         oeffnung, dauer, 0, float(spitze[i]), int(k_spitze[i]), float(hoechste[i]), ohne,
         float(kosten[i]), kosten_nichts,
         verlauf=[float(x) for x in mu[i, :max(int(zyklus[i]) + 15, 60)]],
