@@ -19,6 +19,12 @@ obere Grenze, Verlauf). Hier steht das neben den Meldungen des Fühlers.
   Grund in der Liste.
 - **Folgepuls:** Der vorige Puls des Raums endete höchstens `FOLGE_MIN` Minuten vor dem
   Beginn – seine Wärme kommt noch an und überlagert sich.
+- **Folgepuls-Sperre:** Seit `SPERRE_AB` kommt nach einem Puls 30 min lang kein neuer,
+  solange der Fühler mindestens das Soll meldet. Die Tabellen stehen deshalb getrennt für
+  die Pulse davor und seither.
+- **Im Minutenraster:** Mit dem Öffnungsanteil (`offen_anteil`) steht jeder Puls
+  sekundengenau im Raster. Der Bericht weist für jeden Puls die offenen Sekunden nach – auch
+  für die, die im Zustand zum Minutenbeginn fehlen.
 - **Unsicherheit:** 90-%-Intervall des Mittels aus `ZIEHUNGEN` Ziehungen mit Zurücklegen über
   die Pulse. Pulse eines Tages hängen zusammen (Wetter, Hausheizung, Modellstand); die
   Intervalle sind deshalb eher zu schmal.
@@ -44,6 +50,9 @@ FOLGE_MIN = 30  # voriger Puls endete höchstens so viele Minuten vorher: Folgep
 STUFE = 0.2  # Raster des Fühlers in K
 AUFHEIZEN_AB = 0.5  # so viel unter dem Soll (geschätzt): Aufheizen, sonst Halten
 AM_SOLL = 0.1  # höchstens so viel unter dem Soll: „am Soll“
+# seit diesem Neustart des Reglers gilt die Folgepuls-Sperre (Entscheidung des Nutzers)
+SPERRE_AB = pd.Timestamp("2026-12-10 20:05:53", tz=TZ)
+ZEITRAEUME = ("vor der Sperre", "seit der Sperre")
 ZIEHUNGEN = 2000
 MIN_FUER_INTERVALL = 3
 OEFFNUNG_KLASSEN = ((40, "bis 40 %"), (70, "über 40 bis 70 %"), (100, "über 70 %"))
@@ -51,7 +60,7 @@ DAUER_KLASSEN = ((90, "bis 90 s"), (300, "über 90 bis 300 s"), (10**9, "über 3
 LAGEN = ("am Soll", "bis 0,5 K darunter", "Aufheizen")
 FELDER = ("oeffnung", "dauer_s", "soll", "temperatur", "spitze", "spitze_min", "oben",
           "ohne_puls", "modell_id", "grund", "verlauf")
-ERGEBNIS_SPALTEN = ("t_start", "fenster_min", "raster_min", "spitze_gem", "hub_gem",
+ERGEBNIS_SPALTEN = ("t_start", "fenster_min", "raster_min", "offen_s", "spitze_gem", "hub_gem",
                     "spitze_gem_min", "fehler", "fehler_stufen", "fehler_hub", "ueber_soll",
                     "ueber_oben", "zeitfehler")
 STOERUNGEN = (("fenster_offen", "Fenster offen"), ("lueften_vermutet", "Lüften vermutet"),
@@ -118,6 +127,10 @@ def werte_puls(m: pd.DataFrame, p: dict, naechster: pd.Timestamp | None = None,
     um_puls = m[(m.index >= start) & (m.index <= ende_puls.ceil("min") + pd.Timedelta(minutes=2))]
     z["raster_min"] = int((_spalte(um_puls, "heizt")
                            & (um_puls["ventil"].fillna(0.0).to_numpy() > 0)).sum())
+    # offene Sekunden nach dem Öffnungsanteil des Rasters (NaN, wo das Raster ihn nicht kennt)
+    bis_ende = um_puls[um_puls.index <= (ende_puls + pd.Timedelta(seconds=5)).floor("min")]
+    if "offen_anteil" in bis_ende and len(bis_ende) and bis_ende["offen_anteil"].notna().all():
+        z["offen_s"] = float(60.0 * bis_ende["offen_anteil"].sum())
     gruende = [name for spalte, name in STOERUNGEN if _spalte(w, spalte).any()]
     f = w["fuehler_korr"].to_numpy(dtype=float)[1:]
     if np.isnan(f).all():
@@ -182,6 +195,7 @@ def werte_alle(pulse: pd.DataFrame, raster: dict[str, pd.DataFrame]) -> pd.DataF
     unter = alle["soll"] - alle["temperatur"]
     alle["lage"] = np.where(unter >= AUFHEIZEN_AB, LAGEN[2],
                             np.where(unter <= AM_SOLL, LAGEN[0], LAGEN[1]))
+    alle["zeitraum"] = np.where(alle["beginn"] >= SPERRE_AB, ZEITRAEUME[1], ZEITRAEUME[0])
     return alle.sort_values(["raum", "beginn"]).reset_index(drop=True)
 
 
@@ -240,7 +254,7 @@ def _reihenfolge(t: pd.DataFrame, nach: list[str]) -> pd.DataFrame:
     """Zeilen in fester Reihenfolge: Räume wie in der Konfiguration, Klassen aufsteigend."""
     ordnung = {"raum": list(RAEUME), "oeffnung_klasse": [n for _, n in OEFFNUNG_KLASSEN],
                "dauer_klasse": [n for _, n in DAUER_KLASSEN], "lage": list(LAGEN),
-               "folge": [False, True]}
+               "folge": [False, True], "zeitraum": list(ZEITRAEUME)}
     rang = lambda spalte: t[spalte].map(
         lambda v: ordnung[spalte].index(v) if v in ordnung.get(spalte, []) else 99)
     return t.assign(**{f"_{s}": rang(s) for s in nach}).sort_values(
@@ -302,6 +316,16 @@ def bericht(alle: pd.DataFrame) -> Path:
                   if len(gross) else "keine")
                + ". Seit den Öffnungskosten (10.12.) wählt der Planer sie kaum noch; die "
                "Zeilen „über 70 %“ beschreiben deshalb nur diese Tage."), "",
+              "## Vor und seit der Folgepuls-Sperre", "",
+              (f"Seit {SPERRE_AB:%d.%m. %H:%M} kommt nach einem Puls {FOLGE_MIN} min lang kein "
+               "neuer, solange der Fühler mindestens das Soll meldet. Folgepulse gibt es "
+               "seither nur noch, wenn der Fühler unter dem Soll meldet."), "",
+              "### Je Raum und Öffnung", "",
+              *_zeilen(alle, ["zeitraum", "raum", "oeffnung_klasse"],
+                       ["Zeitraum", "Raum", "Öffnung"]),
+              "### Je Raum: einzelner Puls gegen Folgepuls (ohne Aufheizen)", "",
+              *_zeilen(alle[alle["lage"] != LAGEN[2]], ["zeitraum", "raum", "folge"],
+                       ["Zeitraum", "Raum", "Folgepuls"]),
               "## Je Raum", "", *_zeilen(alle, ["raum"], ["Raum"]),
               "## Je Raum und Öffnung", "",
               *_zeilen(alle, ["raum", "oeffnung_klasse"], ["Raum", "Öffnung"]),
@@ -319,15 +343,31 @@ def bericht(alle: pd.DataFrame) -> Path:
               *_zeilen(alle, ["oeffnung_klasse"], ["Öffnung"]),
               *_zeilen(alle, ["lage"], ["Lage"]),
               "## Sichtbarkeit im Minutenraster", "",
-              ("Das Minutenraster zeigt Ventil und „heizt“ zum Minutenbeginn. Ein Puls von "
-               "weniger als einer Minute kann dort ganz fehlen, längere werden auf ganze "
-               "Minuten gerundet – daraus lernt das Modell."), "",
-              "| Raum | Pulse | im Raster unsichtbar | Minuten im Raster / Dauer (Mittel) |",
-              "|---|---|---|---|"]
+              ("Der Zustand zum Minutenbeginn (Ventil und „heizt“) zeigt einen Puls nur in "
+               "ganzen Minuten; liegt er innerhalb einer Minute, fehlt er dort ganz. Der "
+               "Öffnungsanteil rechnet aus den Zeitstempeln der Meldungen, wie lange das "
+               "Ventil in jeder Minute offen war – daraus lernt das Modell. „Offen“ ist die "
+               "Zeit von der Meldung „heizt“ bis zum Schließen; sie liegt wegen der "
+               "Funklaufzeit wenige Sekunden unter der befohlenen Dauer."), "",
+              ("| Raum | Pulse | im Zustand zum Minutenbeginn unsichtbar | Minuten dort / "
+               "Dauer (Mittel) | mit Öffnungsanteil gerechnet | davon ohne offene Zeit | "
+               "offen / befohlen (Mittel) | offen − befohlen (Median) |"), "|" + "---|" * 8]
         for raum, g in alle[alle["raster_min"].notna()].groupby("raum", sort=False):
             verh = 60.0 * g["raster_min"] / g["dauer_s"]
+            genau = g[g["offen_s"].notna()]
             t.append(f"| {raum} | {len(g)} | {int((g['raster_min'] == 0).sum())} | "
-                     f"{_z(verh.mean(), 2)} |")
+                     f"{_z(verh.mean(), 2)} | {len(genau)} | "
+                     f"{int((genau['offen_s'] < 1.0).sum())} | "
+                     f"{_z((genau['offen_s'] / genau['dauer_s']).mean(), 2)} | "
+                     f"{_z((genau['offen_s'] - genau['dauer_s']).median(), 1, ' s', True)} |")
+        fehlend = alle[(alle["raster_min"] == 0)]
+        if len(fehlend):
+            t += ["", ("Pulse, die im Zustand zum Minutenbeginn fehlen, und ihre offene Zeit "
+                       "nach dem Öffnungsanteil:"), "",
+                  "| Raum | Beginn | Öffnung | befohlen | offen laut Öffnungsanteil |",
+                  "|---|---|---|---|---|"]
+            t += [f"| {z.raum} | {z.beginn:%d.%m. %H:%M:%S} | {z.oeffnung} % | {z.dauer_s} s | "
+                  f"{_z(z.offen_s, 1, ' s')} |" for z in fehlend.itertuples()]
         t += ["", "## Alle Pulse", "",
               ("| Raum | Beginn | Öffnung | Dauer | Soll | geschätzt | letzte Meldung | Spitze "
                "vorhergesagt (nach min) | Spitze gemessen (nach min) | Fehler | in Stufen | "

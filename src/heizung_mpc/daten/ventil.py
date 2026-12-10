@@ -1,4 +1,11 @@
-"""Ventil-Zustände: Kalibrierungen der Thermostate und Undicht-Phasen.
+"""Ventil-Zustände: Öffnungsanteil je Minute, Kalibrierungen der Thermostate und
+Undicht-Phasen.
+
+Öffnungsanteil: Das Minutenraster zeigt Ventil und „heizt“ nur zum Minutenbeginn – ein Puls
+innerhalb einer Minute fehlt dort, alle anderen sind auf ganze Minuten gerundet.
+`offen_je_minute` rechnet stattdessen aus den Zeitstempeln der Meldungen, wie lange das Ventil
+in jeder Minute offen war. Dieselbe Funktion legt die geplanten Pulse des Reglers auf die
+Minuten (`puls_je_minute`): Raster und Planer rechnen angebrochene Minuten gleich.
 
 Kalibrierungen: Das Thermostat meldet Schließ-Spannung (`valve_closing_limit_voltage`),
 Leerweg (`idle_steps`) und Schließweg (`closing_steps`). Ändert sich einer dieser Werte, wurde
@@ -11,10 +18,60 @@ und Totbereich. Erkennung mit derselben Regel wie die Warnung in Home Assistant.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pandas as pd
 
 from ..db.rohwerte import kalibrierungen  # noqa: F401  (hier weiter verfügbar)
+
+
+def offen_je_minute(zeit_s: np.ndarray, stellung: np.ndarray, gitter_s: np.ndarray,
+                    ende_s: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Öffnungsanteil je Minute aus dem sekundengenauen Verlauf der wirksamen Ventilstellung.
+
+    `stellung[i]` gilt ab `zeit_s[i]` (Sekunden, aufsteigend) bis zur nächsten Meldung: eine
+    Stufenfunktion mit 0 = zu und NaN = unbekannt. Die letzte Meldung gilt bis `ende_s` (das
+    Datenende; ohne Angabe bis zum Ende der letzten Minute); danach gilt das Ventil als zu,
+    denn die laufende Minute ist noch nicht vorbei. Je Minute [gitter_s[k], gitter_s[k] + 60):
+
+    - Anteil der Minute, in dem die Stellung über 0 lag (0 … 1),
+    - mittlere Stellung in dieser Zeit (0, wenn das Ventil nie offen war).
+
+    Minuten, in denen die Stellung auch nur zeitweise unbekannt ist oder die vor der ersten
+    Meldung beginnen, bekommen in beiden Feldern NaN."""
+    t = np.asarray(zeit_s, dtype=float)
+    u = np.asarray(stellung, dtype=float)
+    g0 = np.asarray(gitter_s, dtype=float)
+    leer = np.full(len(g0), np.nan)
+    if len(t) == 0 or len(g0) == 0:
+        return leer, leer.copy()
+    ende = float(g0[-1] + 60.0) if ende_s is None else float(ende_s)
+    stuetz = np.r_[t, max(ende, t[-1])]
+    dauer = np.diff(stuetz)  # so lange gilt jede Stufe
+    offen = np.nan_to_num(u) > 0
+    summe = lambda je_stufe: np.r_[0.0, np.cumsum(je_stufe * dauer)]
+    # Integrale bis zu jeder Stützstelle; dazwischen linear, weil die Stufen konstant sind
+    in_minute = lambda s: np.interp(g0 + 60.0, stuetz, s) - np.interp(g0, stuetz, s)
+    sekunden = in_minute(summe(offen))
+    gewichtet = in_minute(summe(np.where(offen, u, 0.0)))
+    unbekannt = (in_minute(summe(np.isnan(u))) > 1e-9) | (g0 < t[0])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mittel = np.where(sekunden > 1e-9, gewichtet / sekunden, 0.0)
+    anteil = np.clip(sekunden / 60.0, 0.0, 1.0)
+    return np.where(unbekannt, np.nan, anteil), np.where(unbekannt, np.nan, mittel)
+
+
+def puls_je_minute(beginn_s: float, dauer_s: float) -> np.ndarray:
+    """Anteil je Minute, in dem ein Puls offen ist, der `beginn_s` Sekunden nach dem Beginn
+    der ersten Minute anfängt und `dauer_s` Sekunden dauert – mit derselben Funktion gerechnet
+    wie das Minutenraster. Das erste Feld gehört zur Minute, in der `beginn_s` = 0 liegt."""
+    ende = max(beginn_s + dauer_s, beginn_s)
+    n = max(math.ceil(ende / 60.0 - 1e-9), 1)
+    anteil, _ = offen_je_minute(np.array([0.0, beginn_s, ende]), np.array([0.0, 1.0, 0.0]),
+                                60.0 * np.arange(n), ende_s=60.0 * n)
+    return anteil
+
 
 ZU_MINUTEN = 60  # Ventil und Fenster so lange zu
 UEBER_SOLL = 0.6  # K über dem Soll

@@ -25,7 +25,7 @@ from ..konfig import modell_ordner
 from ..modell import diagnose as dg
 from ..modell.parallel import verteile
 from ..modell.raumdaten import RaumDaten, lade_raumdaten
-from .planer import Vorgaben, plane, puls_profil, untergrenze
+from .planer import Vorgaben, plane, puls_minuten
 
 VORLAUF = pd.Timedelta(hours=24)
 AUFHEIZEN_UNTER = 0.5  # K unter Soll beim Planen: Der Puls zählt als Aufheizen, sonst Halten
@@ -39,13 +39,15 @@ def soll_verlauf(d: RaumDaten) -> np.ndarray:
     return df["soll"].where(~aus).ffill().bfill().to_numpy(dtype=float)
 
 
-def _strecke(d: RaumDaten, m_ohne, u: np.ndarray) -> RaumDaten:
-    """Verlauf, den das Modell mit dieser Ventilstellung erzeugt, als Fühlermeldungen."""
+def _strecke(d: RaumDaten, m_ohne, u: np.ndarray, anteil: np.ndarray) -> RaumDaten:
+    """Verlauf, den das Modell mit dieser Ventilstellung (Öffnung und Öffnungsanteil je
+    Minute) erzeugt, als Fühlermeldungen."""
     # in der Modellwelt gibt es keine Lecks, Ausfälle oder Kochzeiten: alle Meldungen zählen
     df = d.df.assign(heizt=pd.array(u > 0, dtype="boolean"), ventil=u * 100.0,
                      ausschluss=False, lueften_vermutet=False, kochen=False)
     return dg.simulierte_daten(
-        dataclasses.replace(d, u=u, df=df, fit_ok=np.ones(len(u), dtype=bool)), m_ohne, 0)
+        dataclasses.replace(d, u=u, anteil=anteil, df=df, fit_ok=np.ones(len(u), dtype=bool)),
+        m_ohne, 0)
 
 
 def probe_raum(d: RaumDaten, m, c: dict, von: pd.Timestamp, bis: pd.Timestamp,
@@ -59,9 +61,10 @@ def probe_raum(d: RaumDaten, m, c: dict, von: pd.Timestamp, bis: pd.Timestamp,
         sprung[i:i + SPRUNG_MIN] = True
     i0 = int(d.index.searchsorted(von))
     u = d.u.copy()
-    u[i0:] = 0.0
+    anteil = d.anteil.copy() if d.anteil is not None else (d.u > 0).astype(float)
+    u[i0:], anteil[i0:] = 0.0, 0.0
     m_ohne = mit_rauschen(m, 0.0)
-    sim = _strecke(d, m_ohne, u)
+    sim = _strecke(d, m_ohne, u, anteil)
     pulse, gruende, zeiten, ram = [], {}, [], []
     gesperrt_bis = i0
     a_arr = m.a_verlauf(d)
@@ -76,11 +79,14 @@ def probe_raum(d: RaumDaten, m, c: dict, von: pd.Timestamp, bis: pd.Timestamp,
             grund = "Puls später geplant" if e.grund.startswith("Puls in") else e.grund
             gruende[grund] = gruende.get(grund, 0) + 1
             continue
-        profil = puls_profil(e.oeffnung / 100.0, e.dauer_s, untergrenze(bisher, m, v)[1],
-                             m.durchfluss if v.anteil_nach_durchfluss else None)
-        ende = min(i + 1 + len(profil), len(u))
-        u[i + 1:ende] = profil[:ende - i - 1]
-        sim = _strecke(d, m_ohne, u)
+        # der Puls steht in der Strecke genau so, wie der Planer ihn gerechnet hat: ausgelöst
+        # mit der nächsten vollen Minute, angebrochene Minuten mit ihrem Anteil
+        teil = puls_minuten(v, 60.0, 0, e.dauer_s)
+        ende = min(i + len(teil), len(u))
+        offen = teil[:ende - i] > 0
+        u[i:ende] = np.where(offen, e.oeffnung / 100.0, u[i:ende])
+        anteil[i:ende] = np.where(offen, teil[:ende - i], anteil[i:ende])
+        sim = _strecke(d, m_ohne, u, anteil)
         gesperrt_bis = i + max(e.spitze_min, 1)
         aufheizen = bool(sprung[i] or e.temperatur <= e.soll - AUFHEIZEN_UNTER)
         pulse.append({"zeit": d.index[i], "tag": str(d.index[i].date()),
@@ -208,9 +214,7 @@ def bericht(ergebnisse: list[dict], von: pd.Timestamp, bis: pd.Timestamp,
           f"100 %, dort {_z(v.gewicht_oeffnung, 2)} K²·min je Minute offen. Folgepuls-Sperre: "
           + (f"{_z(v.folge_sperre_min, 0)} min nach einem Puls kein neuer, solange der Fühler "
              "mindestens das Soll meldet" if v.folge_sperre_min > 0 else "aus")
-          + "; angebrochene Minute " + ("nach dem Durchfluss des Modells"
-                                        if v.anteil_nach_durchfluss else "nach der Öffnung")
-          + "."), ""]
+          + ". Angebrochene Minuten zählen mit ihrem Anteil am Durchfluss."), ""]
     kopf = ["Raum", "Modell", "", "Heizphasen je Tag", "Ventilbewegungen je Tag",
             "Heizminuten je Tag", "größte Öffnung", "Stufenwechsel des Fühlers je Tag",
             "Stufenwechsel je Stunde beim Halten", "Zeit genau auf Soll beim Halten",

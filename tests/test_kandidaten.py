@@ -213,6 +213,41 @@ def test_walkforward_wird_nur_um_fehlende_testtage_ergaenzt(monkeypatch, tmp_pat
     assert len(pd.read_parquet(tmp_path / "e1_werte.parquet")) == 2
 
 
+def test_walkforward_rechnet_testtage_mit_geaenderten_eingangsdaten_einmal_neu(
+        monkeypatch, tmp_path) -> None:
+    """Eine Tabelle von vor dem Öffnungsanteil (ohne Kennung des Datenstands) behält die
+    Testtage davor; die Testtage ab dem Stichtag werden einmal neu gerechnet."""
+    tage = [pd.Timestamp(t, tz="Europe/Berlin") for t in ("2026-12-08", "2026-12-09",
+                                                           "2026-12-10")]
+    namen = [t.strftime("%Y-%m-%d") for t in tage]
+    spalten = {"raum": "WZ", "start": 0, "m60": 1.0, "y60": 1.0, "erkannt60": False}
+    pd.DataFrame([spalten | {"testtag": n} for n in namen]).to_parquet(tmp_path / "e1.parquet")
+    pd.DataFrame({"raum": "WZ", "testtag": namen, "u0": 0.1}).to_parquet(
+        tmp_path / "e1_werte.parquet")
+    gerechnet: list[list[str]] = []
+
+    def walkforward(eng, raeume, rezepte, kerne=None, ausgabe=print, tage=None):
+        neu = [t.strftime("%Y-%m-%d") for t in tage]
+        gerechnet.append(neu)
+        tabelle = pd.DataFrame([spalten | {"testtag": n, "m60": 2.0} for n in neu])
+        tabelle.to_parquet(tmp_path / "e1.parquet")
+        pd.DataFrame({"raum": "WZ", "testtag": neu, "u0": 0.2}).to_parquet(
+            tmp_path / "e1_werte.parquet")
+        return tabelle
+
+    monkeypatch.setattr(kd.wf, "ordner", lambda: tmp_path)
+    monkeypatch.setattr(kd.wf, "walkforward", walkforward)
+    monkeypatch.setattr(kd.hp, "rezepte", lambda name: {"WZ": None})
+    monkeypatch.setattr(kd.wf, "testtage", lambda eng: tage)
+    assert kd.walkforward_fortschreiben(None, "E1") == 2
+    assert gerechnet == [["2026-12-09", "2026-12-10"]]
+    alle = pd.read_parquet(tmp_path / "e1.parquet").set_index("testtag")["m60"]
+    assert alle.to_dict() == {"2026-12-08": 1.0, "2026-12-09": 2.0, "2026-12-10": 2.0}
+    werte = pd.read_parquet(tmp_path / "e1_werte.parquet").set_index("testtag")["u0"]
+    assert werte.to_dict() == {"2026-12-08": 0.1, "2026-12-09": 0.2, "2026-12-10": 0.2}
+    assert kd.walkforward_fortschreiben(None, "E1") == 0 and len(gerechnet) == 1  # nur einmal
+
+
 def test_bericht_aus_einem_stand_ohne_weitere_ergebnisse(monkeypatch, tmp_path) -> None:
     """Der Bericht entsteht auch, wenn nur der Walk-Forward gerechnet ist."""
     from heizung_mpc import kandidatenbericht as kb

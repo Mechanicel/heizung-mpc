@@ -72,6 +72,13 @@ def stellung(df: pd.DataFrame) -> np.ndarray:
     heizt = df["heizt"]
     u = np.where(heizt.fillna(False).to_numpy(dtype=bool), ventil, 0.0)
     u[heizt.isna().to_numpy()] = np.nan
+    if "offen_anteil" in df and "offen_ventil" in df:
+        # mit Öffnungsanteil: Auch ein Puls innerhalb einer Minute zählt, mit der Öffnung der
+        # offenen Zeit (der Zustand zum Minutenbeginn zeigt ihn nicht)
+        anteil = df["offen_anteil"].to_numpy(dtype=float)
+        offen = df["offen_ventil"].to_numpy(dtype=float)
+        genau = ~np.isnan(anteil) & ~np.isnan(offen)
+        u = np.where(genau, np.where(anteil > 0, offen, 0.0), u)
     return u
 
 

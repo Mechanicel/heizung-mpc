@@ -49,8 +49,8 @@ def test_modell_formt_die_oeffnung_nur_mit_eigener_kennlinie(kw) -> None:
     offen = d.u > 0
     assert offen.any() and np.all(mit.u_wirksam(d)[offen] > ohne.u_wirksam(d)[offen])
     x = np.array([0.0, 0.25, 1.0])
-    assert ohne.durchfluss(x) == pytest.approx(x ** ohne.werte["gamma"])
-    assert mit.durchfluss(x) == pytest.approx(rm.saettigung(x, 0.2))
+    assert ohne.wirksam(x, 0.0) == pytest.approx(x)
+    assert mit.wirksam(x, 0.0) == pytest.approx(rm.saettigung(x, 0.2))
     # die Sättigung ändert die Likelihood, der Schlüssel der Zwischenergebnisse kennt sie
     maske = np.ones(len(d.u), bool)
     assert _modell(kw, u_s=0.2).log_likelihood(d, maske) != _modell(kw, u_s=2.0).log_likelihood(
@@ -131,20 +131,21 @@ def test_stationaere_bilanz(kw) -> None:
     assert abkuehlraten("LHW", w, t_aussen=17.0)[0] < 0  # nur Zusatzwärme: Raum wird wärmer
 
 
-def test_puls_profil_nach_durchfluss() -> None:
-    # γ = 0,5: der halbe Durchfluss braucht ein Viertel der wirksamen Öffnung
-    fluss = lambda x: np.asarray(x) ** 0.5
-    p = planer.puls_profil(0.5, 90, 0.1, fluss)
-    wirksam = lambda u: (u - 0.1) / 0.9
-    assert p[0] == 0.5 and fluss(wirksam(p[1])) == pytest.approx(0.5 * fluss(wirksam(0.5)),
-                                                                 rel=1e-3)
-    alt = planer.puls_profil(0.5, 90, 0.1)
-    assert wirksam(alt[1]) == pytest.approx(0.5 * wirksam(0.5))
-    assert p[1] < alt[1]  # bei γ < 1 rechnete der alte Weg zu viel Wärme für den Bruchteil
-    # lineare Kennlinie: beide Wege gleich; unter dem Totbereich fließt nichts
-    assert planer.puls_profil(0.5, 90, 0.1, lambda x: x) == pytest.approx(alt)
-    assert planer.puls_profil(0.05, 30, 0.1, fluss).tolist() == [0.0]
-    assert planer.puls_profil(0.4, 30, 0.0, lambda x: x).tolist() == pytest.approx([0.2])
+def test_angebrochene_minute_zaehlt_beim_durchfluss(kw) -> None:
+    """Eine halbe Minute bei gleicher Öffnung liefert den halben Durchfluss – nicht den
+    Durchfluss der halben Öffnung."""
+    m = _modell(kw, gamma=0.5, u0=0.1)
+    fluss = lambda wirksam, gamma: float(wirksam) ** gamma  # Durchfluss = wirksame Öffnung^γ
+    voll = float(m.wirksam(0.5, 0.1))
+    halb = float(m.wirksam(0.5, 0.1, 0.5))
+    assert fluss(halb, 0.5) == pytest.approx(0.5 * fluss(voll, 0.5))
+    assert halb == pytest.approx(voll * 0.25)  # γ = 0,5: ein Viertel der wirksamen Öffnung
+    assert float(m.wirksam(0.5, 0.1, 1.0)) == voll and float(m.wirksam(0.5, 0.1, 0.0)) == 0.0
+    assert float(m.wirksam(0.05, 0.1, 0.5)) == 0.0  # unter dem Totbereich fließt nichts
+    # mit eigener Kennlinie (Sättigung) gilt dasselbe für den Durchfluss
+    s = _modell(kw, gamma=0.8, u0=0.1, u_s=0.2)
+    assert fluss(s.wirksam(0.5, 0.1, 0.25), 0.8) == pytest.approx(
+        0.25 * fluss(s.wirksam(0.5, 0.1), 0.8))
 
 
 def _rezept(struktur: str = "LHWT", gamma: float = 0.5) -> Rezept:
@@ -193,9 +194,16 @@ def test_eigene_pulse_exakt_einsetzen_und_nachrechnen(kw) -> None:
     d = dataclasses.replace(d, u=u)
     beginn = d.index[s] + pd.Timedelta(seconds=12)
     pulse = pd.DataFrame([{"beginn": beginn, "oeffnung": 50, "dauer_s": 150}])
-    exakt = fp.mit_exakten_pulsen(d, m, pulse)
-    assert exakt.u[s] == 0.5 and exakt.u[s + 1] == 0.5 and 0.1 < exakt.u[s + 2] < 0.5
-    assert exakt.u[s + 3] == 0.0 and d.u[s] == 0.0  # das Original bleibt
+    v = planer.Vorgaben()
+    exakt = fp.mit_exakten_pulsen(d, pulse, v)
+    # ausgelöst 12 s nach der vollen Minute, Heizen gemeldet `verzug_auf_s` später
+    offen_s = 150 + v.verzug_zu_s - v.verzug_auf_s
+    erste = 60 - 12 - v.verzug_auf_s
+    assert exakt.u[s:s + 3].tolist() == [0.5, 0.5, 0.5] and exakt.u[s + 3] == 0.0
+    assert exakt.anteil[s:s + 4] == pytest.approx(
+        [erste / 60, 1.0, (offen_s - erste - 60) / 60, 0.0])
+    assert 60 * exakt.anteil[s:s + 4].sum() == pytest.approx(offen_s)
+    assert d.u[s] == 0.0 and d.anteil is None  # das Original bleibt
     alle = pd.DataFrame([{"raum": d.kuerzel, "beginn": beginn, "gewertet": True,
                           "fenster_min": 40, "spitze_gem": 20.0, "t_start": 19.8, "dauer_s": 150,
                           "oeffnung_klasse": "über 40 bis 70 %", "lage": "am Soll",

@@ -46,6 +46,9 @@ ZAHLEN = (
     "lebenszeichen_alter_min", "soll", "ventil", "extern", "trv_lokal", "aussen",
     "bewoelkung", "sonnenhoehe", "sonne", "restwaerme", "nachheiz_faktor",
     "verlust_korrektur", "nachwaerme_erwartet", "feuchte_spanne",
+    # Öffnungsanteil je Minute (Migration 0006): Anteil der Minute mit offenem Ventil und die
+    # Öffnung in dieser Zeit, sekundengenau aus den Zeitstempeln; leer vor dem Stichtag
+    "offen_anteil", "offen_ventil",
 )
 BOOLS = (
     "fuehler_lebt", "thermostat_aus", "heizt", "fenster_offen", "lueften_vermutet",

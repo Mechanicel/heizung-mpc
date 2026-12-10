@@ -4,9 +4,15 @@ dem Modell“). Rein rechnerisch: keine Datenbank, kein Home Assistant.
 Vorausschauend mit gleitendem Horizont (2 h): Jede Minute werden „nichts tun“ und Pulse
 verglichen, die jetzt oder in bis zu 30 min beginnen (Beginn im 5-Minuten-Raster) – Öffnung
 von der Untergrenze (10 %, mindestens Totbereich + Abstand; nach einer Kalibrierung mehr
-Abstand) bis 100 %, Dauer 30 s bis 30 min in 5-s-Schritten. Eine angebrochene Minute zählt im
-Minutenraster des Modells anteilig (wirksame Öffnung × Sekunden/60). Ausgeführt wird nur ein
-Puls, der jetzt beginnt; sonst wird gewartet und in der nächsten Minute neu gerechnet.
+Abstand) bis 100 %, Dauer 30 s bis 30 min in 5-s-Schritten. Ausgeführt wird nur ein Puls, der
+jetzt beginnt; sonst wird gewartet und in der nächsten Minute neu gerechnet.
+
+Angebrochene Minuten: Ein Puls wird sekundengenau auf die Minuten gelegt – ab dem Zeitpunkt,
+zu dem er ausgelöst würde, mit dem Anteil jeder Minute, in dem das Ventil offen ist
+(`puls_minuten`). In die wirksame Öffnung rechnet das Modell diesen Anteil selbst um
+(`Modell.wirksam`: der Anteil zählt beim Durchfluss, nicht bei der Öffnung). Das Minutenraster
+legt die gemessenen Pulse mit denselben beiden Funktionen ab: Was der Planer erwartet und was
+das Modell danach aus dem Raster liest, ist dieselbe Rechnung.
 
 Kosten eines Plans = mittlere Kosten je Minute über seinen Zyklus: von jetzt, bis die
 Vorhersage nach der Spitze wieder auf das Ziel (das Soll) gefallen ist – dann wäre der
@@ -33,8 +39,9 @@ Kern in einem Aufruf (`raummodell.vorhersagen_mehrere` mit eigener Stellgröße 
 Dauer wird je Beginn und Öffnung per Dreiteilungssuche auf dem 5-s-Raster gefunden, nicht
 durch Ausprobieren aller Schritte.
 
-Nicht berücksichtigt (bekannt, noch nicht gemessen): Funklaufzeit des Befehls und Fahrzeit des
-Ventilmotors. Ein Puls „jetzt“ beginnt im Modell mit der nächsten vollen Minute.
+Funklaufzeit: Das Thermostat meldet das Heizen einige Sekunden nach dem Auslösen, das Skript
+schließt rund eine Sekunde nach der befohlenen Dauer (`Vorgaben.verzug_auf_s`, `verzug_zu_s`).
+Die Fahrzeit des Ventilmotors ist nicht gemessen und bleibt unberücksichtigt.
 """
 
 from __future__ import annotations
@@ -48,6 +55,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ..daten.ventil import puls_je_minute
 from ..modell import raummodell as rm
 from ..modell.raumdaten import SIGMA_STUFE, VAR_STUFE, RaumDaten, messungen
 from ..modell.schaetzung import Modell
@@ -97,10 +105,12 @@ class Vorgaben:
     # Vorhersage (−0,21 K). Die Probe in der Modellwelt unterschätzt den Nutzen, weil dort
     # die Strecke den Fehler bei Folgepulsen nicht hat.
     folge_sperre_min: float = 30.0
-    # Angebrochene Minute nach dem Durchfluss des Modells statt nach der Öffnung (Standard
-    # aus): Sonst rechnet der Planer für den Bruchteil (Anteil × Öffnung)^γ statt
-    # Anteil × Öffnung^γ – bei γ < 1 zu viel, bei γ > 1 zu wenig Wärme.
-    anteil_nach_durchfluss: bool = False
+    # Wie das Minutenraster einen ausgelösten Puls zeigt (gemessen an 54 Pulsen vom 09. und
+    # 10.12.): Das Thermostat meldet das Heizen im Median 3,6 s nach dem Auslösen, das Skript
+    # schließt rund 1,3 s nach der befohlenen Dauer. Im Raster ist ein Puls deshalb im Median
+    # 2,3 s kürzer als befohlen (5 bis 95 %: 1,2 bis 4,1 s).
+    verzug_auf_s: float = 3.6
+    verzug_zu_s: float = 1.3
     auskuehlschutz: float = 1.5  # K unter Soll: heizen auch in der Nachtpause
     pause_a: float = 0.1  # a(t) darunter: Nachtpause der Hausheizung laut Modell
     rueckblick_stunden: float = 36.0  # so weit zurück läuft der Filter vor dem Planen
@@ -149,32 +159,15 @@ def dauern(v: Vorgaben) -> np.ndarray:
     return np.arange(v.dauer_min_s, v.dauer_max_s + 1, v.dauer_schritt_s)
 
 
-def puls_profil(oeffnung: float, dauer_s: int, u0: float, durchfluss=None) -> np.ndarray:
-    """Öffnung je Minute für einen Puls: volle Minuten mit der Öffnung, die angebrochene
-    Minute mit der Öffnung, deren wirksamer Anteil (nach dem Totbereich) dem Bruchteil
-    entspricht. Mit `durchfluss` (Funktion wirksame Öffnung → Durchfluss des Modells,
-    `Modell.durchfluss`) bekommt die angebrochene Minute die Öffnung, deren Durchfluss dem
-    Bruchteil des vollen entspricht – dann stimmt die Wärmemenge auch bei gekrümmter
-    Kennlinie."""
-    voll, rest = divmod(int(dauer_s), 60)
-    profil = [float(oeffnung)] * voll
-    if rest:
-        anteil = rest / 60.0
-        if durchfluss is not None:
-            wirksam = (max(oeffnung - u0, 0.0) / (1.0 - u0)) if u0 > 0 else float(oeffnung)
-            if wirksam <= 0:
-                profil.append(0.0)
-            else:
-                gitter = np.linspace(0.0, wirksam, 257)
-                fluss = np.asarray(durchfluss(gitter), dtype=float)
-                teil = float(np.interp(anteil * fluss[-1], fluss, gitter))
-                profil.append(u0 + teil * (1.0 - u0) if u0 > 0 else teil)
-        elif u0 > 0:
-            wirksam = max(oeffnung - u0, 0.0) / (1.0 - u0) * anteil
-            profil.append(u0 + wirksam * (1.0 - u0) if wirksam > 0 else 0.0)
-        else:
-            profil.append(oeffnung * anteil)
-    return np.array(profil)
+def puls_minuten(v: Vorgaben, versatz_s: float, start_min: int, dauer_s: float) -> np.ndarray:
+    """Öffnungsanteil je Minute für einen Puls, so wie ihn das Minutenraster danach zeigt.
+    Das erste Feld gehört zur letzten Minute der Daten; ausgelöst wird `versatz_s` Sekunden
+    nach deren Beginn, bei einem später geplanten Puls `start_min` Minuten danach. Das
+    Thermostat meldet das Heizen `verzug_auf_s` nach dem Auslösen, geschlossen wird
+    `verzug_zu_s` nach der befohlenen Dauer. Gerechnet mit derselben Funktion wie das Raster
+    (`daten.ventil.puls_je_minute`)."""
+    beginn = versatz_s + 60.0 * start_min + v.verzug_auf_s
+    return puls_je_minute(beginn, max(dauer_s + v.verzug_zu_s - v.verzug_auf_s, 0.0))
 
 
 def untergrenze(d: RaumDaten, m: Modell, v: Vorgaben) -> tuple[float, float]:
@@ -231,10 +224,13 @@ def zyklus_kosten(mu: np.ndarray, oben: np.ndarray, beginn: np.ndarray, ziel: fl
 
 
 def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
-          v: Vorgaben | None = None, seit_puls_min: float | None = None) -> Entscheidung:
-    """Entscheidung für jetzt (= letzte Minute von `d`): Puls oder warten, mit Begründung.
+          v: Vorgaben | None = None, seit_puls_min: float | None = None,
+          versatz_s: float = 60.0) -> Entscheidung:
+    """Entscheidung für jetzt: Puls oder warten, mit Begründung.
     `seit_puls_min`: Minuten seit dem Ende des letzten Pulses (für die Folgepuls-Sperre);
-    ohne Angabe aus dem Minutenraster (dort fehlen Pulse von weniger als einer Minute)."""
+    ohne Angabe aus dem Minutenraster. `versatz_s`: so viele Sekunden nach dem Beginn der
+    letzten Minute von `d` würde ein Puls jetzt ausgelöst (Standard: mit der nächsten vollen
+    Minute)."""
     t0 = time.perf_counter()
     v = v or Vorgaben()
     ende = d.index[-1]
@@ -285,28 +281,35 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
     # wirksame Öffnung der Vergangenheit (wirkt über die Totzeit noch nach), danach 0
     tz = m.werte["totzeit"] if "totzeit" in m.struktur.parameter else 0.0
     k_tz, f_tz = math.floor(tz), tz - math.floor(tz)
+    # Feld `vor` gehört zur letzten Minute der Daten (dort beginnt die Vorhersage), die Felder
+    # davor zu den Minuten davor: Was dort offen war, wirkt über die Totzeit noch nach
     vor = k_tz + 2
     wirksam0 = np.zeros(vor + h)
-    alt = np.asarray(m.u_wirksam(d), dtype=float)
-    wirksam0[:vor] = alt[-vor:] if len(alt) >= vor else np.r_[np.zeros(vor - len(alt)), alt]
+    alt = np.asarray(m.u_wirksam(d), dtype=float)[-(vor + 1):]
+    wirksam0[vor + 1 - len(alt):vor + 1] = alt
     spalten = vor + np.arange(h)
+    # Minuten bis zum Auslösen eines Pulses „jetzt“ (ganze Minuten: so viele Spalten später)
+    spalte_jetzt = int((versatz_s + v.verzug_auf_s) // 60)
+    anteile: dict[tuple[int, int], np.ndarray] = {}
     a_zukunft = a_arr[s:s + h]
     gamma = m.werte["gamma"]
     a0, a1, b = m.kern()
     q = rm.rauschen(m.struktur, m.werte)
     feste = (m.a_steig(ext, a_arr), m.t_aussen(ext), ext.sonne, ext.nachbarn())
     gerechnet = [0]
-    fluss = m.durchfluss if v.anteil_nach_durchfluss else None
 
     def rechne(beginn: np.ndarray, oeffnung: np.ndarray, dauer: np.ndarray):
         """Vorhersage (Mittel, obere Grenze) je Plan; Öffnung 0 = nichts tun."""
         wirksam = np.tile(wirksam0, (len(beginn), 1))
         for j in range(len(beginn)):
             if oeffnung[j] > 0:
-                profil = m.forme(rm.totbereich(
-                    puls_profil(float(oeffnung[j]), int(dauer[j]), u0, fluss), u0))
-                a = vor + 1 + int(beginn[j])  # „jetzt“ = mit der nächsten vollen Minute
-                wirksam[j, a:a + len(profil)] = profil[:max(0, vor + h - a)]
+                schluessel = (int(beginn[j]), int(dauer[j]))
+                if schluessel not in anteile:
+                    anteile[schluessel] = puls_minuten(v, versatz_s, *schluessel)
+                # angebrochene Minuten rechnet das Modell um – wie bei den Pulsen des Rasters
+                teil = m.wirksam(float(oeffnung[j]), u0, anteile[schluessel])[:h]
+                wirksam[j, vor:vor + len(teil)] = np.maximum(wirksam[j, vor:vor + len(teil)],
+                                                             teil)
         verzoegert = ((1 - f_tz) * wirksam[:, spalten - k_tz]
                       + f_tz * wirksam[:, spalten - k_tz - 1])
         stell = np.where(verzoegert > 0, verzoegert ** gamma * a_zukunft[None, :], 0.0)
@@ -356,7 +359,7 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
 
     def bewerte(nr: np.ndarray):
         mu, oben = rechne(p_beginn, p_oeffnung, alle_dauern[nr])
-        return (mu, *zyklus_kosten(mu, oben, p_beginn + 1, ziel, grenze, v, mu0[0],
+        return (mu, *zyklus_kosten(mu, oben, p_beginn + spalte_jetzt, ziel, grenze, v, mu0[0],
                                    oeffnungskosten(p_oeffnung, alle_dauern[nr], v)))
 
     lo, hi = np.zeros(n, dtype=np.int64), np.full(n, len(alle_dauern) - 1, dtype=np.int64)

@@ -112,6 +112,9 @@ class RaumDaten:
     # Datenbestand) und Leerweg des Thermostats je Minute – für den Totbereich je Abschnitt
     abschnitt: np.ndarray | None = None
     leerweg: np.ndarray | None = None
+    # Öffnungsanteil: Anteil der Minute, in dem das Ventil offen war (0 … 1); `u` ist dann die
+    # Öffnung in dieser Zeit. None: `u` gilt für die ganze Minute (Zustand zum Minutenbeginn)
+    anteil: np.ndarray | None = None
     # nicht Teil des Konstruktors: jede Kopie (ausschnitt, dataclasses.replace) beginnt leer
     speicher: Arbeitsspeicher = field(default_factory=Arbeitsspeicher, init=False, repr=False,
                                       compare=False)
@@ -128,7 +131,14 @@ class RaumDaten:
                          None if self.richtung is None else self.richtung[m],
                          None if self.t_nb is None else self.t_nb[m],
                          None if self.abschnitt is None else self.abschnitt[m],
-                         None if self.leerweg is None else self.leerweg[m])
+                         None if self.leerweg is None else self.leerweg[m],
+                         None if self.anteil is None else self.anteil[m])
+
+    @property
+    def u_mittel(self) -> np.ndarray:
+        """Mittlere Öffnung je Minute über die ganze Minute (Öffnung × Öffnungsanteil) – für
+        Kennzahlen wie „Prozent mal Minuten“."""
+        return self.u if self.anteil is None else self.u * self.anteil
 
     def verlaengere(self, minuten: int) -> RaumDaten:
         """Eingänge über das Datenende hinaus fortschreiben, um in die Zukunft zu rechnen.
@@ -154,7 +164,8 @@ class RaumDaten:
             None if self.richtung is None else np.concatenate([self.richtung, np.zeros(minuten)]),
             rand(self.nachbarn()) if n else None,
             None if self.abschnitt is None else rand(self.abschnitt),
-            None if self.leerweg is None else rand(self.leerweg))
+            None if self.leerweg is None else rand(self.leerweg),
+            None if self.anteil is None else np.concatenate([self.anteil, np.zeros(minuten)]))
 
     def nachbarn(self) -> np.ndarray:
         if self.t_nb is not None:
@@ -270,7 +281,8 @@ def _lueften_erkannt(d: RaumDaten) -> tuple[np.ndarray, np.ndarray]:
     n = len(d.u)
     f = pd.Series(d.fuehler).ffill()  # letzte Meldung bis zu jeder Minute
     if len(d.df) == n and "heizt" in d.df.columns:
-        heizt = d.df["heizt"].fillna(False).to_numpy(dtype=bool)
+        # auch ein Puls innerhalb einer Minute zählt als Heizen (Öffnungsanteil)
+        heizt = d.df["heizt"].fillna(False).to_numpy(dtype=bool) | (d.u > 0)
     else:
         heizt = d.u > 0
     fenster = ERKANNT_FENSTER_MIN + 1
@@ -409,14 +421,14 @@ def _lade_raumdaten(kuerzel: str, eng) -> RaumDaten:
     if df is None:
         raise RuntimeError(f"Keine aufbereiteten Daten für {kuerzel} – erst `aufbereiten`.")
     df = df[df.index >= FILTER_START]
-    heizt = df["heizt"].fillna(False).astype(bool)
-    u = (df["ventil"] / 100).where(heizt, 0.0).fillna(0.0).clip(0, 1)
+    u, anteil = ventil_eingang(df)
     y, sig, richtung = messungen(df["fuehler_korr"], df["fit_ok"], mit_richtung=True)
     idx = df.index
     return RaumDaten(
         kuerzel=kuerzel,
         index=idx,
-        u=u.to_numpy(dtype=float),
+        u=u,
+        anteil=anteil,
         t_aussen=df["aussen"].ffill().bfill().to_numpy(dtype=float),
         sonne=df["sonne"].fillna(0.0).to_numpy(dtype=float),
         minute_tag=(idx.hour * 60 + idx.minute).to_numpy(dtype=float),
@@ -429,6 +441,28 @@ def _lade_raumdaten(kuerzel: str, eng) -> RaumDaten:
         t_nb=nachbar_temperatur(kuerzel, idx, df["fuehler_korr"], eng),
         **_kalibrier_abschnitte(kuerzel, idx, eng),
     )
+
+
+def ventil_eingang(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray | None]:
+    """Ventil-Eingang des Modells aus dem Minutenraster: (Öffnung 0 … 1, Öffnungsanteil der
+    Minute). Wo das Raster den Öffnungsanteil kennt (`offen_anteil`, `offen_ventil`), gilt er
+    – sekundengenau, auch für Pulse innerhalb einer Minute. Sonst (ältere Minuten, Lücken) der
+    Zustand zum Minutenbeginn: Öffnung, wenn das Thermostat heizt, für die ganze Minute. Kennt
+    das Raster den Anteil nirgends, ist das zweite Feld None."""
+    heizt = df["heizt"].fillna(False).astype(bool)
+    u = (df["ventil"] / 100).where(heizt, 0.0).fillna(0.0).clip(0, 1)
+    if "offen_anteil" not in df.columns or "offen_ventil" not in df.columns:
+        return u.to_numpy(dtype=float), None
+    genau = (df["offen_anteil"].notna() & df["offen_ventil"].notna()).to_numpy()
+    if not genau.any():
+        return u.to_numpy(dtype=float), None
+    anteil = np.where(genau, df["offen_anteil"].clip(0, 1).fillna(0.0).to_numpy(dtype=float),
+                      (u.to_numpy(dtype=float) > 0).astype(float))
+    oeffnung = np.where(genau, (df["offen_ventil"] / 100).clip(0, 1).fillna(0.0)
+                        .to_numpy(dtype=float), u.to_numpy(dtype=float))
+    # ohne offene Zeit gibt es keine Öffnung (und umgekehrt)
+    offen = (anteil > 0) & (oeffnung > 0)
+    return np.where(offen, oeffnung, 0.0), np.where(offen, anteil, 0.0)
 
 
 def _kalibrier_abschnitte(kuerzel: str, idx: pd.DatetimeIndex, eng) -> dict:

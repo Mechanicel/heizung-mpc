@@ -519,6 +519,13 @@ def walkforward_fortschreiben(eng, name: str, kerne: int = 4, ausgabe=print) -> 
     alt = pd.read_parquet(datei) if datei.exists() else None
     if alt is not None and (f"erkannt{H}" not in alt.columns or not werte_datei.exists()):
         alt = None  # ältere Form der Tabelle: ganz neu rechnen
+    kennung = wf.ordner() / f"{wf._dateiname(name)}_daten.txt"
+    if alt is not None and not (kennung.exists() and kennung.read_text(
+            encoding="utf-8") == wf.DATEN_KENNUNG):
+        # mit einem älteren Stand der Eingangsdaten gerechnet: die betroffenen Testtage neu
+        alt = alt[alt["testtag"] < wf.DATEN_GEAENDERT_AB]
+        if alt.empty:
+            alt = None
     da = set(alt["testtag"].unique()) if alt is not None else set()
     fehlend = [t for t in tage if t.strftime("%Y-%m-%d") not in da]
     if not fehlend:
@@ -529,8 +536,10 @@ def walkforward_fortschreiben(eng, name: str, kerne: int = 4, ausgabe=print) -> 
     if alt is not None:
         heute = {t.strftime("%Y-%m-%d") for t in tage}
         pd.concat([alt[alt["testtag"].isin(heute)], neu], ignore_index=True).to_parquet(datei)
-        pd.concat([alt_werte, pd.read_parquet(werte_datei)],
+        behalten = alt_werte[alt_werte["testtag"].isin(set(alt["testtag"]))]
+        pd.concat([behalten, pd.read_parquet(werte_datei)],
                   ignore_index=True).to_parquet(werte_datei)
+    kennung.write_text(wf.DATEN_KENNUNG, encoding="utf-8")
     return len(fehlend)
 
 

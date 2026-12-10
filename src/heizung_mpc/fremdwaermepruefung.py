@@ -48,7 +48,7 @@ from .modell.parallel import verteile
 from .modell.raumdaten import RaumDaten, lade_raumdaten, minuten
 from .modell.rezept import BEGINN, GEMEINSAM, Rezept, trainiere_rezept
 from .modell.schaetzung import Modell
-from .regler.planer import puls_profil
+from .regler.planer import Vorgaben, puls_minuten
 
 V_BASIS = hp.V_BASIS
 TEXT = {
@@ -184,25 +184,29 @@ def lade_werte() -> dict[str, dict]:
 # ---------------------------------------------------------------- eigene Pulse nachrechnen
 
 
-def mit_exakten_pulsen(d: RaumDaten, m: Modell, pulse: pd.DataFrame) -> RaumDaten:
-    """Kopie der Raumdaten, in der die Pulse des Reglers mit ihrer befohlenen Öffnung und
-    Dauer stehen statt mit den auf ganze Minuten gerundeten Werten des Minutenrasters. Die
-    angebrochene Minute bekommt die Öffnung, deren Durchfluss im Modell dem Bruchteil
-    entspricht."""
+def mit_exakten_pulsen(d: RaumDaten, pulse: pd.DataFrame, v: Vorgaben | None = None
+                       ) -> RaumDaten:
+    """Kopie der Raumdaten, in der die Pulse des Reglers so stehen, wie das Protokoll sie
+    nennt (Zeitpunkt, befohlene Öffnung und Dauer), statt wie das Minutenraster sie zeigt –
+    zur Gegenprobe. Auf die Minuten gelegt werden sie wie im Planer (`puls_minuten`)."""
+    v = v or Vorgaben()
     u = d.u.copy()
-    u0 = rm.totbereich_verlauf(m.werte, d.abschnitt)
+    anteil = d.anteil.copy() if d.anteil is not None else (d.u > 0).astype(float)
     for p in pulse.itertuples():
-        s = int(d.index.searchsorted(p.beginn.floor("min")))
+        start = p.beginn.floor("min")
+        s = int(d.index.searchsorted(start))
         if s >= len(u):
             continue
-        tot = float(u0[s]) if np.ndim(u0) else float(u0)
-        profil = puls_profil(p.oeffnung / 100.0, int(p.dauer_s), tot, m.durchfluss)
+        versatz = (p.beginn - start).total_seconds()
+        teil = puls_minuten(v, versatz, 0, int(p.dauer_s))
         # was das Raster zu diesem Puls zeigt (bis zwei Minuten nach seinem Ende), entfällt
-        frei = min(s + math.ceil(p.dauer_s / 60.0) + 3, len(u))
-        u[s:frei] = 0.0
-        ende = min(s + len(profil), len(u))
-        u[s:ende] = profil[:ende - s]
-    return dataclasses.replace(d, u=u)
+        frei = min(s + math.ceil((versatz + p.dauer_s) / 60.0) + 2, len(u))
+        u[s:frei], anteil[s:frei] = 0.0, 0.0
+        ende = min(s + len(teil), len(u))
+        offen = teil[:ende - s] > 0
+        u[s:ende] = np.where(offen, p.oeffnung / 100.0, 0.0)
+        anteil[s:ende] = np.where(offen, teil[:ende - s], 0.0)
+    return dataclasses.replace(d, u=u, anteil=anteil)
 
 
 def rechne_nach(d: RaumDaten, m: Modell, pulse: pd.DataFrame, alle: pd.DataFrame,
@@ -211,11 +215,12 @@ def rechne_nach(d: RaumDaten, m: Modell, pulse: pd.DataFrame, alle: pd.DataFrame
     des Modells `m` ab der Minute des Pulsbeginns: höchster Wert im selben Fenster wie die
     Messung, mit dem Puls und ohne ihn (derselbe Lauf, nur dieser eine Puls fehlt). `pulse`:
     alle Pulse des Raums (frühere wirken im Zustand nach, spätere im Fenster). Mit `exakt`
-    stehen die Pulse sekundengenau in den Eingängen, sonst wie im Minutenraster."""
+    stehen die Pulse nach dem Protokoll des Reglers in den Eingängen, sonst wie im
+    Minutenraster."""
     g = alle[alle["gewertet"]]
     if g.empty:
         return pd.DataFrame()
-    daten = mit_exakten_pulsen(d, m, pulse) if exakt else d
+    daten = mit_exakten_pulsen(d, pulse) if exakt else d
     starts = np.array([int(d.index.searchsorted(b.floor("min"))) for b in g["beginn"]],
                       dtype=np.int64)
     hor = np.arange(1, HORIZONT + 1, dtype=np.int64)
@@ -279,7 +284,7 @@ def _w_pulse(k: str, name: str, exakt: bool) -> dict:
             "protokoll": [f"  {k} {name}{'' if exakt else ' (Raster)'}: {len(erg)} Pulse"]}
 
 
-V_RASTER = "Basis (Pulse wie im Minutenraster)"
+V_RASTER = "Basis (Pulse wie im Minutenraster)"  # sonst: Pulse nach dem Protokoll
 
 
 def pulse(namen: list[str], kerne: int = 4, ausgabe=print) -> Path:
@@ -464,8 +469,10 @@ def bericht(namen: list[str] | None = None) -> Path:
                "ab der Minute des Pulsbeginns, Fenster wie bei der Messung. Fehler = Vorhersage "
                "minus Messung; negativ: Der Raum wurde wärmer als vorhergesagt. Anders als im "
                "Protokoll des Reglers kennt die Nachrechnung auch spätere Pulse im Fenster. "
-               f"„{V_RASTER}“ rechnet mit den auf ganze Minuten gerundeten Pulsen, alle anderen "
-               "mit der befohlenen Öffnung und Dauer."), "",
+               f"„{V_RASTER}“ rechnet mit den Pulsen, wie das Minutenraster sie zeigt (mit "
+               "Öffnungsanteil sekundengenau aus den Meldungen, davor auf ganze Minuten "
+               "gerundet), alle anderen mit Zeitpunkt, Öffnung und Dauer aus dem Protokoll des "
+               "Reglers."), "",
               "### Nach Öffnung, alle Räume", "",
               *_tab(kopf, _zeilen_pulse(tabellen, "oeffnung_klasse", None)),
               "### Nach Lage zum Soll, alle Räume", "",

@@ -117,14 +117,21 @@ def _modell(**werte) -> Modell:
     return Modell(rm.STRUKTUREN["LHW"], rm.startwerte() | {"u0": 0.12} | werte)
 
 
-def test_puls_profil_zaehlt_die_angebrochene_minute_anteilig() -> None:
-    assert planer.puls_profil(0.4, 120, 0.1).tolist() == [0.4, 0.4]
-    p = planer.puls_profil(0.4, 65, 0.1)
-    assert len(p) == 2 and p[0] == 0.4
-    # wirksam (nach dem Totbereich) ist die zweite Minute 5/60 der vollen Öffnung
-    wirksam = lambda u: max(u - 0.1, 0.0) / 0.9
-    assert wirksam(p[1]) == pytest.approx(wirksam(0.4) * 5 / 60)
-    assert planer.puls_profil(0.4, 30, 0.0).tolist() == [0.2]
+def test_puls_minuten_legt_den_puls_sekundengenau_auf_die_minuten() -> None:
+    ohne = planer.Vorgaben(verzug_auf_s=0.0, verzug_zu_s=0.0)
+    # mit der nächsten vollen Minute ausgelöst: erste Minute leer, dann 60 + 60 s
+    assert planer.puls_minuten(ohne, 60.0, 0, 120).tolist() == pytest.approx([0.0, 1.0, 1.0])
+    # 12 s nach der vollen Minute, 65 s lang: 48 s in der ersten, 17 s in der zweiten Minute
+    assert planer.puls_minuten(ohne, 12.0, 0, 65).tolist() == pytest.approx([48 / 60, 17 / 60])
+    # ein später geplanter Puls beginnt entsprechend viele Minuten danach
+    spaet = planer.puls_minuten(ohne, 12.0, 5, 40)
+    assert spaet[:5].tolist() == [0.0] * 5 and spaet[5] == pytest.approx(40 / 60)
+    # Funklaufzeit: Heizen wird später gemeldet, geschlossen wird kurz nach der Dauer
+    v = planer.Vorgaben()
+    p = planer.puls_minuten(v, 12.0, 0, 40)
+    assert len(p) == 1 and 60 * p[0] == pytest.approx(40 + v.verzug_zu_s - v.verzug_auf_s)
+    assert 60 * planer.puls_minuten(v, 12.0, 0, 230).sum() == pytest.approx(
+        230 + v.verzug_zu_s - v.verzug_auf_s)
     assert len(planer.dauern(planer.Vorgaben())) == 353  # 40 s bis 30 min in 5-s-Schritten
 
 
@@ -273,13 +280,37 @@ def test_folgepuls_sperre_nur_solange_der_fuehler_am_soll_meldet() -> None:
         "Folgepuls gesperrt")
 
 
-def test_planer_rechnet_die_angebrochene_minute_nach_dem_durchfluss() -> None:
-    d, m = _daten(19.0), _modell(gamma=0.4)
-    alt = planer.plane(d, m, C, 20.0)
-    neu = planer.plane(d, m, C, 20.0, planer.Vorgaben(anteil_nach_durchfluss=True))
-    assert alt.art == neu.art == "puls"
-    # gleiche Regeln, nur die Wärme des Bruchteils einer Minute wird anders gerechnet
-    assert neu.oben <= 20.3 + 1e-9 and abs(neu.spitze - alt.spitze) < 0.1
+def test_planer_und_raster_rechnen_denselben_puls_gleich() -> None:
+    """Was der Planer als Wirkung seines Pulses rechnet (Vorhersage mit Puls minus ohne),
+    rechnet das Modell auch, wenn derselbe Puls danach mit Öffnungsanteil im Raster steht."""
+    import dataclasses
+
+    d = _daten(19.0)
+    v = planer.Vorgaben()
+    nie = dataclasses.replace(v, strafe_puls=50.0)  # so teuer, dass kein Puls lohnt
+    hor = np.arange(1, 61, dtype=np.int64)
+    for versatz, werte in ((12.0, {"gamma": 0.4}), (60.0, {"gamma": 0.4}),
+                           (12.0, {"gamma": 0.7, "totzeit": 2.5})):
+        m = _modell(**werte) if "totzeit" not in werte else Modell(
+            rm.STRUKTUREN["LHWT"], rm.startwerte() | {"u0": 0.12} | werte)
+        e = planer.plane(d, m, C, 20.0, v, versatz_s=versatz)
+        ohne = planer.plane(d, m, C, 20.0, nie, versatz_s=versatz)
+        assert e.art == "puls" and ohne.art == "warten"
+        wirkung_planer = np.array(e.verlauf[:60]) - np.array(ohne.verlauf[:60])
+        # derselbe Puls, wie ihn das Raster zeigen würde: Öffnung und Anteil je Minute
+        teil = planer.puls_minuten(v, versatz, 0, e.dauer_s)
+        n = len(d.u)
+        lang = d.verlaengere(len(teil) + 130)
+        u, anteil = lang.u.copy(), np.zeros(len(lang.u))
+        u[n - 1:n - 1 + len(teil)] = np.where(teil > 0, e.oeffnung / 100.0, 0.0)
+        anteil[n - 1:n - 1 + len(teil)] = teil
+        mit_puls = dataclasses.replace(lang, u=u, anteil=anteil)
+        leer = dataclasses.replace(lang, anteil=np.zeros(len(lang.u)))
+        start = np.array([n - 1])
+        wirkung_raster = (m.vorhersage(mit_puls, start, False, hor)[0][0]
+                          - m.vorhersage(leer, start, False, hor)[0][0])
+        assert wirkung_planer.max() > 0.2  # der Puls wirkt deutlich
+        assert np.allclose(wirkung_planer, wirkung_raster, atol=0.005)
 
 
 # ---------------------------------------------------------------- Abbruch-Kriterien

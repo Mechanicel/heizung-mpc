@@ -1,7 +1,10 @@
 """Rohdaten je Raum in ein 1-Minuten-Raster bringen und Störungen markieren.
 
 Grundsätze:
-- Jede Spalte zeigt den letzten bekannten Wert zu Beginn der Minute.
+- Jede Spalte zeigt den letzten bekannten Wert zu Beginn der Minute. Ausnahme: der
+  Öffnungsanteil (`offen_anteil`, `offen_ventil`) – wie lange das Ventil in der Minute offen
+  war und mit welcher Öffnung, sekundengenau aus den Zeitstempeln der Meldungen. Ein Puls
+  innerhalb einer Minute fehlte sonst ganz, alle anderen wären auf ganze Minuten gerundet.
 - Messwerte: `unavailable`/`unknown` sind Lücken (NaN) bis zur nächsten gültigen
   Meldung. Ein fehlendes Ventil ist NaN, nicht 0. Nur Einstellungen (input_number,
   Kalibrierung) werden über solche Lücken hinweg weitergeführt.
@@ -35,8 +38,12 @@ from ..entitaeten import (
 )
 from ..konfig import KONFIG_ORDNER, TZ
 from .sonne import sonnenhoehe
+from .ventil import offen_je_minute
 
 UNGUELTIG = ("unavailable", "unknown", "", "None")
+# Ab hier steht der Öffnungsanteil im Raster: der Beginn der direkten Steuerung mit dem
+# Modell (Entscheidung des Nutzers vom 10.12.). Davor bleibt es beim Zustand zum Minutenbeginn.
+GENAU_AB = pd.Timestamp("2026-12-09 21:32", tz=TZ)
 
 
 @dataclass(frozen=True)
@@ -209,6 +216,49 @@ def steuert_verlauf(roh: pd.DataFrame, kuerzel: str, gitter: pd.DatetimeIndex,
     return an.fillna(False).astype(bool)
 
 
+def _sekunden(zeit: pd.DatetimeIndex | pd.Timestamp):
+    """Sekunden seit 1970 (für das Rechnen mit Zeitspannen)."""
+    return (zeit - pd.Timestamp(0, tz="UTC")).total_seconds()
+
+
+def stellung_verlauf(roh: pd.DataFrame, kuerzel: str) -> pd.Series:
+    """Wirksame Ventilstellung als Stufenfunktion aus den Rohmeldungen: zu jeder Meldung der
+    Ventilöffnung oder des Thermostats die Öffnung in Prozent, solange das Thermostat im
+    Modus heat heizt, sonst 0. NaN, wo der Zustand des Thermostats unbekannt ist oder beim
+    Heizen die Öffnung fehlt (eine Lücke ist keine geschlossene Stellung)."""
+    r = RAEUME[kuerzel]
+    klima = f"climate.thermostat_{r}"
+    ventil = zahl(verlauf(roh, f"number.thermostat_{r}_valve_opening_degree"))
+    modus, aktion = verlauf(roh, klima), verlauf(roh, klima, "hvac_action")
+    zeiten = ventil.index.union(modus.index)
+    if len(zeiten) == 0:
+        return pd.Series(dtype=float)
+    v = ventil.reindex(zeiten, method="ffill").to_numpy(dtype=float)
+    mo = modus.reindex(zeiten, method="ffill")
+    ak = aktion.reindex(zeiten, method="ffill")
+    bekannt = (mo.notna() & ak.notna()).to_numpy()
+    heizt = ((mo == "heat") & (ak == "heating")).fillna(False).to_numpy(dtype=bool)
+    return pd.Series(np.where(bekannt, np.where(heizt, v, 0.0), np.nan), index=zeiten)
+
+
+def oeffnungsanteil(roh: pd.DataFrame, kuerzel: str, gitter: pd.DatetimeIndex,
+                    daten_ende: pd.Timestamp | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Je Minute des Rasters: Anteil der Minute mit offenem Ventil (0 … 1) und die mittlere
+    Öffnung in dieser Zeit (Prozent), ab `GENAU_AB`; davor und bei unbekanntem Zustand NaN.
+    `daten_ende`: bis hierhin reichen die Rohwerte (die laufende Minute ist noch nicht
+    vorbei; was von ihr fehlt, gilt bis zum nächsten Lauf als zu)."""
+    stellung = stellung_verlauf(roh, kuerzel)
+    leer = np.full(len(gitter), np.nan)
+    if stellung.empty or len(gitter) == 0:
+        return leer, leer.copy()
+    anteil, mittel = offen_je_minute(
+        np.asarray(_sekunden(stellung.index)), stellung.to_numpy(dtype=float),
+        np.asarray(_sekunden(gitter)),
+        None if daten_ende is None else float(_sekunden(pd.Timestamp(daten_ende))))
+    davor = np.asarray(gitter < GENAU_AB)
+    return np.where(davor, np.nan, anteil), np.where(davor, np.nan, mittel)
+
+
 def fenster_verlauf(roh: pd.DataFrame, kuerzel: str, gitter: pd.DatetimeIndex,
                     eigene: tuple[str, ...] | None = None) -> pd.Series:
     """Fenster offen je Minute (nullable bool). Grundlage ist der Eintrag des Raums in
@@ -299,6 +349,7 @@ def bereite_raum_auf(
     standort: tuple[float, float] | None,
     ausschluesse: list[Ausschluss],
     regeln: Regeln | None = None,
+    daten_ende: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     regeln = regeln or Regeln()
     r = RAEUME[kuerzel]
@@ -350,6 +401,8 @@ def bereite_raum_auf(
     # Im Modus off meldet das TRVZB teils weiter hvac_action=heating -> nur bei heat werten
     df["heizt"] = ((df["hvac_action"] == "heating") & (df["modus"] == "heat")).astype("boolean")
     df["ventil"] = mess(f"number.thermostat_{r}_valve_opening_degree")
+    anteil, offen = oeffnungsanteil(roh, kuerzel, gitter, daten_ende)
+    df["offen_anteil"], df["offen_ventil"] = np.round(anteil, 4), np.round(offen, 2)
     df["extern"] = mess(f"number.thermostat_{r}_external_temperature_input")
     # spiegelt nur den externen Wert, kein Ersatz für die Heizkörpertemperatur
     df["trv_lokal"] = mess(f"sensor.thermostat_{r}_local_temperature")
@@ -459,11 +512,12 @@ LOOKBACK = pd.Timedelta(hours=24)
 
 
 def bereite_auf(eng, voll: bool = False, ausgabe=print, aus_dateien: bool = True,
-                warten: bool | float = False) -> dict[str, int]:
+                warten: bool | float = False, ab: pd.Timestamp | None = None) -> dict[str, int]:
     """Rohwerte aus der Datenbank → Minutenraster je Raum (Tabelle `minuten`).
 
     Inkrementell: nur der neue Zeitraum plus Vorlauf wird neu berechnet und geschrieben.
-    `voll=True` rechnet alles neu (z. B. nach geänderten Ausschlüssen oder Regeln).
+    `voll=True` rechnet alles neu (z. B. nach geänderten Ausschlüssen oder Regeln), `ab`
+    alles ab diesem Zeitpunkt (z. B. nach einer neuen Spalte).
     `aus_dateien=False` ignoriert Standort und Ausschlüsse aus privat/config (Tests).
     `warten`: so viele Sekunden auf die Sperre warten, wenn ein anderer Datenlauf läuft.
     """
@@ -477,6 +531,8 @@ def bereite_auf(eng, voll: bool = False, ausgabe=print, aus_dateien: bool = True
             letzte = None if voll else rohwerte.letzte_minute(eng, k)
             schreib[k] = start_daten if letzte is None else max(start_daten,
                                                                  letzte - NEU_BERECHNEN)
+            if ab is not None:
+                schreib[k] = max(start_daten, min(schreib[k], pd.Timestamp(ab)))
         rechne_ab = max(start_daten, min(schreib.values()) - WARMUP)
         roh = rohwerte.lade_roh(eng, rechne_ab - LOOKBACK, ende + pd.Timedelta(minutes=1))
         gitter = raster(rechne_ab, ende)
@@ -489,7 +545,7 @@ def bereite_auf(eng, voll: bool = False, ausgabe=print, aus_dateien: bool = True
             ausschluesse = lade_ausschluesse()
         geschrieben: dict[str, int] = {}
         for k in RAEUME:
-            df = bereite_raum_auf(roh, k, gitter, standort, ausschluesse)
+            df = bereite_raum_auf(roh, k, gitter, standort, ausschluesse, daten_ende=ende)
             geschrieben[k] = rohwerte.schreibe_minuten(lauf.conn, k, df, lauf.id, schreib[k])
             neu = df[df.index >= schreib[k]]
             mit = neu["fuehler"].notna()

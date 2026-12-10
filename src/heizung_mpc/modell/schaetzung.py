@@ -161,11 +161,13 @@ class Modell:
             return d.t_aussen
         return d.t_aussen + fremd / b_offen[self.struktur.luft, 0]
 
-    def _u_schluessel(self) -> tuple:
+    def _u_schluessel(self, d: RaumDaten | None = None) -> tuple:
         w = self.werte
         tz = w["totzeit"] if "totzeit" in self.struktur.parameter else None
+        # mit Öffnungsanteil hängt die wirksame Öffnung auch von γ ab (`rm.anteilig`)
+        g = w["gamma"] if d is not None and d.anteil is not None else None
         return (tz, w.get("u0", 0.0), w.get("kal_dauer", 0.0), w.get("s_n"), w.get("s_m"),
-                w.get("tz_fluss", 0.0), w.get("u_s"),
+                w.get("tz_fluss", 0.0), w.get("u_s"), g,
                 *sorted((n, v) for n, v in w.items() if n.startswith("u0_d")))
 
     def forme(self, wirksam: np.ndarray) -> np.ndarray:
@@ -178,16 +180,25 @@ class Modell:
             wirksam = rm.saettigung(wirksam, w["u_s"])
         return wirksam
 
-    def durchfluss(self, wirksam: np.ndarray) -> np.ndarray:
-        """Durchfluss (0 … 1) zur wirksamen Öffnung nach dem Totbereich, wie ihn das Modell
-        rechnet: eigene Kennlinie (`forme`), dann u^γ."""
-        return np.asarray(self.forme(wirksam), dtype=float) ** self.werte["gamma"]
+    def wirksam(self, oeffnung: np.ndarray | float, u0: np.ndarray | float,
+                anteil: np.ndarray | float | None = None) -> np.ndarray:
+        """Wirksame Öffnung, mit der das Modell rechnet, aus Öffnung (0 … 1), Totbereich und
+        – wenn bekannt – dem Anteil der Minute, in dem das Ventil offen war. Die eine Stelle,
+        an der eine (auch angebrochene) Minute umgerechnet wird: für die gemessenen Pulse des
+        Rasters (`u_wirksam`) und für die geplanten des Reglers (`regler.planer`)."""
+        w = self.forme(rm.totbereich(np.asarray(oeffnung, dtype=float), u0))
+        return w if anteil is None else rm.anteilig(w, anteil, self.werte["gamma"])
 
     def u_wirksam(self, d: RaumDaten) -> np.ndarray:
         """Wirksame Öffnung ohne Verzögerung: Totbereich abgezogen, Kalibrier-Stoß ergänzt,
-        durch die eigene Kennlinie des Modells geformt (`forme`)."""
+        durch die eigene Kennlinie des Modells geformt (`forme`); mit Öffnungsanteil im
+        Raster zählt eine angebrochene Minute anteilig (`wirksam`)."""
         w = self.werte
-        u = rm.totbereich(d.u, rm.totbereich_verlauf(w, d.abschnitt))
+        u0 = rm.totbereich_verlauf(w, d.abschnitt)
+        if d.anteil is not None:
+            return rm.kalibrier_stoss(self.wirksam(d.u, u0, d.anteil), d.kalibrier_minuten(),
+                                      w.get("kal_dauer", 0.0))
+        u = rm.totbereich(d.u, u0)
         u = rm.kalibrier_stoss(u, d.kalibrier_minuten(), w.get("kal_dauer", 0.0))
         return self.forme(u)
 
@@ -202,7 +213,7 @@ class Modell:
 
     def u(self, d: RaumDaten) -> np.ndarray:
         """Wirksame Ventilöffnung je Minute: Totbereich abgezogen, um die Totzeit verzögert."""
-        return d.speicher.zuletzt("u", self._u_schluessel(), lambda: self._u(d))
+        return d.speicher.zuletzt("u", self._u_schluessel(d), lambda: self._u(d))
 
     def _schnell(self) -> bool:
         """Lineares Modell mit höchstens vier Zuständen: der feste Kern (`modell/kern.py`)."""

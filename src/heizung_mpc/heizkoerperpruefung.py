@@ -378,7 +378,7 @@ def _basis_kennung() -> str:
     from dataclasses import asdict
 
     inhalt = json.dumps({k: asdict(r) for k, r in lade_rezepte().items()}, sort_keys=True,
-                        default=str)
+                        default=str) + wf.DATEN_KENNUNG
     return hashlib.sha256(inhalt.encode("utf-8")).hexdigest()
 
 

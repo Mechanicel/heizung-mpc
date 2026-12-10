@@ -84,7 +84,14 @@ def _standort(args) -> int:
 def _aufbereiten(args) -> int:
     from .daten.aufbereitung import bereite_auf
 
-    bereite_auf(_engine(), voll=args.voll, ausgabe=_ausgabe)
+    ab = None
+    if args.ab:
+        import pandas as pd
+
+        from .konfig import TZ
+
+        ab = pd.Timestamp(args.ab, tz=TZ)
+    bereite_auf(_engine(), voll=args.voll, ausgabe=_ausgabe, ab=ab, warten=90.0)
     return _plots(args) if args.plots else 0
 
 
@@ -335,8 +342,6 @@ def _regler_probe(args) -> int:
     eigene = {n: w for n, w in (("folge_sperre_min", args.folge_sperre),
                                 ("abstand", args.abstand),
                                 ("abstand_frisch", args.abstand)) if w is not None}
-    if args.anteil_nach_durchfluss:
-        eigene["anteil_nach_durchfluss"] = True
     print("Bericht:", probe.rechne(_engine(), tage=args.tage, kerne=args.kerne, ausgabe=_ausgabe,
                                    ziel_unter_soll=args.ziel_unter_soll,
                                    gewicht_oeffnung=args.gewicht_oeffnung,
@@ -530,6 +535,8 @@ def _parser() -> argparse.ArgumentParser:
     befehl("standort", _standort, "Standort aus HA nach privat/config/ holen")
     p = befehl("aufbereiten", _aufbereiten, "Minutenraster je Raum (inkrementell)")
     p.add_argument("--voll", action="store_true", help="alles neu berechnen")
+    p.add_argument("--ab", default=None, help="alles ab diesem Zeitpunkt neu berechnen, z. B. "
+                   "2026-12-09T21:32 (lokale Zeit)")
     p.add_argument("--plots", action="store_true", help="danach Übersichtsplots erzeugen")
     befehl("plots", _plots, "Übersichtsplots je Raum und Tag")
     p = befehl("fit", _fit, "Raummodell schätzen und bewerten")
@@ -668,8 +675,6 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--abstand", type=float, default=None,
                    help="Vergleichsprobe mit anderem Abstand der kleinsten Öffnung zum "
                         "Totbereich (Anteil, z. B. 0.2)")
-    p.add_argument("--anteil-nach-durchfluss", action="store_true",
-                   help="Vergleichsprobe: angebrochene Minute nach dem Durchfluss des Modells")
     p = befehl("vorpruefung", _vorpruefung, "Vorprüfungen ohne Modell (Verzug, Hub je Öffnung, "
                "Nachbarräume, Verlauf nach dem Heizen); nur Labor")
     p.add_argument("--nur-bericht", action="store_true", help="nichts rechnen, Bericht neu")

@@ -31,6 +31,11 @@ from ..modell.schaetzung import Modell
 from . import vorhersagetest as vt
 
 ERSTER_TESTTAG = pd.Timestamp("2026-12-04", tz=TZ)
+# Stand der Eingangsdaten: Seit dem Öffnungsanteil im Minutenraster (ab 09.12. 21:32) sind die
+# Ventil-Eingänge der Testtage ab `DATEN_GEAENDERT_AB` andere. Tabellen, die davor gerechnet
+# wurden, passen für diese Testtage nicht mehr zu neu gerechneten.
+DATEN_KENNUNG = "oeffnungsanteil"
+DATEN_GEAENDERT_AB = "2026-12-09"
 KURZES_TRAINING = 7  # Tage; darunter gekennzeichnet (Arroyo et al. 2020)
 
 

@@ -484,6 +484,13 @@ def totbereich(u: np.ndarray, u0: float | np.ndarray) -> np.ndarray:
     return np.clip(u - u0, 0.0, None) / (1.0 - u0)
 
 
+def anteilig(wirksam: np.ndarray, anteil: np.ndarray | float, gamma: float) -> np.ndarray:
+    """Wirksame Öffnung einer Minute, in der das Ventil nur einen Teil der Zeit offen war: die
+    Öffnung, deren Durchfluss (wirksam^γ) dem Anteil des vollen Durchflusses entspricht, also
+    wirksam · Anteil^(1/γ). Anteil 1 lässt die Öffnung unverändert, Anteil 0 ergibt 0."""
+    return wirksam * np.clip(anteil, 0.0, 1.0) ** (1.0 / gamma)
+
+
 def totbereich_verlauf(w: dict[str, float], abschnitt: np.ndarray | None) -> float | np.ndarray:
     """Totbereich je Minute: Raumwert + Abweichung des Kalibrier-Abschnitts. Ohne Abschnitts-
     Parameter der einfache Raumwert (Zahl). Eine Abhängigkeit vom Leerweg des Thermostats

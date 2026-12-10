@@ -54,6 +54,7 @@ ZIEL_RECHENZEIT_S = 2.0  # Planung aller Räume je Runde; darüber wird es gemel
 DATEN_FEHLEN_MIN = 6  # so lange ohne frische Daten: gesteuerten Raum zurückgeben
 NICHT_GESTEUERT_MIN = 5  # Schalter an, aber der Dienst kann den Raum so lange nicht steuern
 SOLL_SPRUNG = 0.25  # K: ab so viel mehr Soll als beim letzten Puls fällt dessen Sperre weg
+RUNDE_BIS_PULS_S = 2.0  # vom Beginn einer Runde bis zum Auslösen eines Pulses (gemessen)
 SPERRE_WARTEN_S = 30.0  # so lange wartet eine Runde auf die Sperre „datenlauf“
 WARTEN_NEU_MIN = 15  # ein unveränderter Grund fürs Warten wird so oft neu protokolliert
 RUECKBLICK_MIN = 360  # Minuten für die Abbruch-Kriterien
@@ -460,7 +461,9 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
         return None
     seit_puls = (_minuten(jetzt, z.pulse[-1][0] + pd.Timedelta(seconds=z.pulse[-1][1]))
                  if z.pulse else None)
-    e = plane(d, m, c, soll, seit_puls_min=seit_puls)
+    # so viele Sekunden nach dem Beginn der letzten Datenminute würde ein Puls ausgelöst
+    versatz = max((jetzt - d.index[-1]).total_seconds() + RUNDE_BIS_PULS_S, 0.0)
+    e = plane(d, m, c, soll, seit_puls_min=seit_puls, versatz_s=versatz)
     kurve = [x for x in e.verlauf[:90] if np.isfinite(x)]
     z.takt |= {"art": "kein_puls", "grund": e.grund, "temperatur": e.temperatur,
                "hoechster": max(kurve) if kurve else None,

@@ -86,7 +86,7 @@ def werte_ereignis(d: RaumDaten, m: Modell, start: int, ende: int, bis: int,
     z = {
         "raum": d.kuerzel, "beginn": d.index[start], "puls_min": int(ende - start),
         "offen_min": int((u > 0).sum()), "oeffnung": float(u[u > 0].mean() * 100.0),
-        "staerke": float(u.sum() * 100.0),  # Prozent mal Minuten
+        "staerke": float(d.u_mittel[start:ende].sum() * 100.0),  # Prozent mal Minuten
         "fenster_min": int(bis - ende), "gestoert": gestoert, "t_start": t_start,
         "soll": float(d.df["soll"].iloc[start]) if "soll" in d.df else np.nan,
     }
