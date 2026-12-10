@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Nächtliche Kandidaten-Bewertung im Labor (PLAN.md „Bausteine je Raum“, Schritt 4):
 # nach der Datenkopie Prod → Labor den Walk-Forward der Kandidaten gegen das aktive Modell
-# rechnen und die je Raum gewählte Kombination im Labor aktiv schalten. Der Lauf selbst ist
+# rechnen und die je Raum gewählte Kombination im Labor aktiv schalten; danach den Baustein
+# „Störprofil“ (PLAN.md „Störprofil“) auf denselben Testtagen neu bewerten. Der Lauf selbst ist
 # ein gewöhnlicher Lab-Lauf (`heizung-lab run`): niedrigste Priorität, begrenzter Speicher.
 # An Prod ändert er nichts.
 set -euo pipefail
@@ -16,7 +17,8 @@ belegt() {
 # warten, bis die Datenkopie fertig ist und kein anderer Lab-Lauf läuft (höchstens 3 h)
 for _ in $(seq 1 360); do
   if ! belegt; then
-    exec "$LAB_BEFEHL" run "$ZIEL" kandidaten --schritte nacht aktivieren
+    exec "$LAB_BEFEHL" run "$ZIEL" kette kandidaten --schritte nacht aktivieren \
+      + stoerprofil --schritte walkforward profil bericht
   fi
   sleep 30
 done
