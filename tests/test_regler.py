@@ -248,6 +248,13 @@ def test_abbruch_bei_ueberschwingen_nur_nach_eigenem_heizen() -> None:
     hoch = np.full(300, 17.0)
     hoch[-50:] = 18.4
     assert abbruch.pruefe(_lage(fuehler=hoch, modell_puls=lang, soll=soll)) is None
+    # dasselbe, wenn nur noch das Ende des langen Pulses in die letzten 90 min reicht und das
+    # Soll schon vor diesem Rest gesenkt wurde: Maßstab bleibt das Soll seit dem Pulsbeginn
+    soll_frueh = np.full(300, 17.0)
+    soll_frueh[-116:-92] = 19.0  # gesenkt, bevor das 90-min-Fenster beginnt
+    rest = np.zeros(300, bool)
+    rest[-117:-87] = True  # Puls von Minute −117 bis −88: drei Minuten liegen im Fenster
+    assert abbruch.pruefe(_lage(fuehler=hoch, modell_puls=rest, soll=soll_frueh)) is None
     zu_hoch = hoch.copy()
     zu_hoch[-10:] = 19.6  # über dem höchsten Soll seit dem Puls: das ist Überschwingen
     grund = abbruch.pruefe(_lage(fuehler=zu_hoch, modell_puls=lang, soll=soll))

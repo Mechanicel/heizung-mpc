@@ -82,7 +82,12 @@ def pruefe(lage: Lage) -> str | None:
             # es danach gesenkt, liegt der Raum zu Recht über dem neuen Soll. (Nicht das Soll
             # in der Startminute nehmen: Im Minutenraster kommt ein Soll-Sprung, der den Puls
             # auslöst, oft erst eine Minute später an.)
-            hoechstes = float(np.nanmax(soll[int(pulse[0]):]))
+            # „Seit dem Puls“ heißt ab seinem Beginn – auch wenn der vor den letzten 90 min
+            # liegt und nur sein Ende noch ins Fenster reicht.
+            seit = int(pulse[0])
+            while seit > 0 and lage.modell_puls[seit - 1]:
+                seit -= 1
+            hoechstes = float(np.nanmax(soll[seit:]))
             if f[-1] > hoechstes + UEBER:
                 return (f"Überschwingen: {f[-1]:.1f} °C bei Soll {hoechstes:.1f} °C nach "
                         "eigenem Heizen")
