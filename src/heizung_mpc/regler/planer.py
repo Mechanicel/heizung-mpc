@@ -91,12 +91,13 @@ class Vorgaben:
     horizont_min: int = 120
     start_max_min: int = 30  # so weit in der Zukunft darf ein geplanter Puls beginnen
     start_schritt_min: int = 5
-    # Folgepuls-Sperre (Entscheidung des Nutzers vom 10.12., alle Räume): So viele Minuten
-    # nach dem Ende eines Pulses kommt kein neuer, solange der Fühler mindestens das Soll
-    # meldet. Anlass: Im WZ lagen alle vier Folgepulse eine oder zwei Stufen über der
-    # Vorhersage (−0,21 K). Die Probe in der Modellwelt unterschätzt den Nutzen, weil dort
-    # die Strecke den Fehler bei Folgepulsen nicht hat.
-    folge_sperre_min: float = 30.0
+    # Folgepuls-Sperre, ABGESCHALTET (Entscheidung des Nutzers vom 10.12. abends): So viele
+    # Minuten nach dem Ende eines Pulses käme kein neuer, solange der Fühler mindestens das
+    # Soll meldet. Sie gliche einen Modellfehler aus (im WZ lagen alle vier Folgepulse über
+    # der Vorhersage) und verhinderte genau die Daten, aus denen das Modell die Überlagerung
+    # von Pulsen lernen kann. Der Fehler wird im Modell behoben. Einschalten nur mit dem OK
+    # des Nutzers, mit Ablaufkriterium und eigener Kennzahl (PLAN.md, Grundsatz zum Regler).
+    folge_sperre_min: float = 0.0
     # Angebrochene Minute nach dem Durchfluss des Modells statt nach der Öffnung (Standard
     # aus): Sonst rechnet der Planer für den Bruchteil (Anteil × Öffnung)^γ statt
     # Anteil × Öffnung^γ – bei γ < 1 zu viel, bei γ > 1 zu wenig Wärme.

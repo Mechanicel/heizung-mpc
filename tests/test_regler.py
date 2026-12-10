@@ -248,9 +248,9 @@ def test_planer_wartet_mit_begruendung() -> None:
 
 def test_folgepuls_sperre_nur_solange_der_fuehler_am_soll_meldet() -> None:
     m = _modell()
-    aus = planer.Vorgaben(folge_sperre_min=0.0)
-    an = planer.Vorgaben()
-    assert an.folge_sperre_min == 30.0  # Standard seit 10.12.: 30 min, alle Räume
+    aus = planer.Vorgaben()
+    assert aus.folge_sperre_min == 0.0  # Standard: abgeschaltet (Entscheidung des Nutzers)
+    an = planer.Vorgaben(folge_sperre_min=30.0)
     am_soll = _daten(20.0)
     # ausgeschaltet: Die Zeit seit dem letzten Puls spielt keine Rolle
     assert planer.plane(am_soll, m, C, 20.0, aus, seit_puls_min=5.0).grund == planer.plane(
