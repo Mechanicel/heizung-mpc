@@ -110,8 +110,9 @@ def test_nachtraining_aktiviert_nur_was_den_vortag_nicht_schlechter_vorhersagt(
     rezept = Rezept("Test", "LH", (), dict(gut), (), 0)
     folge = [gut, schlecht, gut, schlecht, gut, schlecht]
     monkeypatch.setattr(am, "lade_raumdaten", lambda k, eng=None: d)
+    c = {"alle": [1.0, 1.0], "ruhig": [1.0, 1.0], "Änderung": [1.0, 1.0]}
     monkeypatch.setattr(am, "trainiere_rezept",
-                        lambda d_, r, train: (dict(folge.pop(0)), {}, {"ruhig": [1.0, 1.0]}))
+                        lambda d_, r, train: (dict(folge.pop(0)), {}, c))
     lauf = lambda r=rezept, **kw_: am.nachtrainieren(
         test_engine, ["WZ"], ausgabe=lambda s: None, rezepte={"WZ": r}, ende=ende, **kw_)["WZ"]
 
