@@ -118,34 +118,78 @@ class Modell:
     def sigma(self, d: RaumDaten) -> np.ndarray:
         return self._messung(d)[1]
 
+    def _fremd_schluessel(self) -> tuple:
+        return tuple(self.werte.get(n) for n in (*rm.FREMD, *rm.FREMD_WE))
+
+    def fremdwaerme(self, d: RaumDaten) -> np.ndarray | None:
+        """Tagesprofil der Fremdwärme auf die Raumluft in K/min je Minute; None, wenn das
+        Modell keines hat."""
+        if not rm.hat_fremdwaerme(self.werte):
+            return None
+        return d.speicher.zuletzt(
+            "fremd", self._fremd_schluessel(),
+            lambda: rm.fremdwaerme_verlauf(d.minute_tag, np.asarray(d.index.day_of_week >= 5),
+                                           self.werte))
+
     def t_aussen(self, d: RaumDaten) -> np.ndarray:
         """Außentemperatur als Eingang; beim Lüften (`k_fenster`) um so viel abgesenkt, dass
-        der direkte Verlust der Luft um k_fenster·(Raum beim Öffnen − außen) steigt."""
+        der direkte Verlust der Luft um k_fenster·(Raum beim Öffnen − außen) steigt. Das
+        Tagesprofil der Fremdwärme kommt über denselben Eingang zur Luft: Er wirkt mit
+        1/τ_la, das Profil wird mit τ_la malgenommen und kommt so unverändert in K/min an."""
         kf = self.werte.get("k_fenster", 0.0)
-        if not kf or self._zustandsabhaengig():
+        fremd = self.fremdwaerme(d)
+        lueften = bool(kf) and not self._zustandsabhaengig()
+        if fremd is None and not lueften:
             return d.t_aussen
         tau_la = self.werte["tau_la"]
         erkannt = self._erkannt()
+        if fremd is None:
+            return d.speicher.zuletzt(
+                "t_aussen", (kf, tau_la, erkannt),
+                lambda: d.t_aussen - kf * tau_la * d.fenster_antrieb(erkannt))
         return d.speicher.zuletzt(
-            "t_aussen", (kf, tau_la, erkannt),
-            lambda: d.t_aussen - kf * tau_la * d.fenster_antrieb(erkannt))
+            "t_aussen_fremd", (kf if lueften else 0.0, tau_la, erkannt, self._fremd_schluessel()),
+            lambda: (d.t_aussen + tau_la * fremd
+                     - (kf * tau_la * d.fenster_antrieb(erkannt) if lueften else 0.0)))
+
+    def t_aussen_offen(self, d: RaumDaten, b_offen: np.ndarray) -> np.ndarray:
+        """Wie `t_aussen` für die Minuten mit offenem Fenster, wenn das Lüften dem Zustand
+        folgt (`b_offen` aus `rm.matrizen_offen`): Dort wirkt der Eingang stärker auf die
+        Luft, die Fremdwärme wird entsprechend durch diesen Faktor geteilt."""
+        fremd = self.fremdwaerme(d)
+        if fremd is None:
+            return d.t_aussen
+        return d.t_aussen + fremd / b_offen[self.struktur.luft, 0]
 
     def _u_schluessel(self) -> tuple:
         w = self.werte
         tz = w["totzeit"] if "totzeit" in self.struktur.parameter else None
         return (tz, w.get("u0", 0.0), w.get("kal_dauer", 0.0), w.get("s_n"), w.get("s_m"),
-                w.get("tz_fluss", 0.0),
+                w.get("tz_fluss", 0.0), w.get("u_s"),
                 *sorted((n, v) for n, v in w.items() if n.startswith("u0_d")))
+
+    def forme(self, wirksam: np.ndarray) -> np.ndarray:
+        """Eigene Kennlinie des Modells auf der Öffnung nach dem Totbereich: S-Kurve (`s_n`)
+        oder Sättigung (`u_s`). Ohne beides unverändert – dann wirkt nur u^γ."""
+        w = self.werte
+        if "s_n" in w:
+            wirksam = rm.s_kurve(wirksam, w["s_n"], w.get("s_m", 1.0))
+        if "u_s" in w:
+            wirksam = rm.saettigung(wirksam, w["u_s"])
+        return wirksam
+
+    def durchfluss(self, wirksam: np.ndarray) -> np.ndarray:
+        """Durchfluss (0 … 1) zur wirksamen Öffnung nach dem Totbereich, wie ihn das Modell
+        rechnet: eigene Kennlinie (`forme`), dann u^γ."""
+        return np.asarray(self.forme(wirksam), dtype=float) ** self.werte["gamma"]
 
     def u_wirksam(self, d: RaumDaten) -> np.ndarray:
         """Wirksame Öffnung ohne Verzögerung: Totbereich abgezogen, Kalibrier-Stoß ergänzt,
-        auf Wunsch (`s_n`) durch die S-Kurve des Ventils geformt."""
+        durch die eigene Kennlinie des Modells geformt (`forme`)."""
         w = self.werte
         u = rm.totbereich(d.u, rm.totbereich_verlauf(w, d.abschnitt))
         u = rm.kalibrier_stoss(u, d.kalibrier_minuten(), w.get("kal_dauer", 0.0))
-        if "s_n" in w:
-            u = rm.s_kurve(u, w["s_n"], w.get("s_m", 1.0))
-        return u
+        return self.forme(u)
 
     def _u(self, d: RaumDaten) -> np.ndarray:
         u = self.u_wirksam(d)
@@ -246,7 +290,8 @@ class Modell:
                 sp.fg_offen_schluessel = schluessel
             cache_o = sp.fg_offen
         filterlauf, _ = kern.kerne(nz)
-        a_st, ta, nb = self.a_steig(d, a_arr), d.t_aussen, d.nachbarn()
+        a_st, nb = self.a_steig(d, a_arr), d.nachbarn()
+        ta_zu, ta_offen = self.t_aussen(d), self.t_aussen_offen(d, b_o)
         y, sigma, q = self.y(d), self.sigma(d), rm.rauschen(s, self.werte)
         ll, n_mess = 0.0, 0
         for von, bis in rm.abschnitte_gleicher_art(offen):
@@ -257,6 +302,7 @@ class Modell:
                 y_t[0] = np.nan
                 x0, p0 = xs[von].copy(), ps[von].copy()
             m_a0, m_b, c = (a0_o, b_o, cache_o) if offen[von] else (a0, b, cache)
+            ta = ta_offen if offen[von] else ta_zu
             teil_ll, teil_n = filterlauf(
                 m_a0, a1, m_b, s.mess, v[t], a_st[t], ta[t], d.sonne[t], nb[t], y_t, sigma[t],
                 maske[t], x0, p0, q, c[0], c[1], c[2], True, xs[t], ps[t], verlauf,

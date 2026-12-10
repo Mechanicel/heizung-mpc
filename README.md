@@ -67,6 +67,8 @@ src/heizung_mpc/
   mappruefung.py       Labor: MAP mit Gebäude-Priors, mehrere Startpunkte
   heizkoerperpruefung.py  Labor: Heizkörper-Priors nach Größe (Basis 2, B1, B2), Bewertung
   stoerprofilpruefung.py  Labor: Baustein „Störprofil“ (Zusatzwärme je Uhrzeit) prüfen
+  fremdwaermepruefung.py  Labor: Ventilkennlinie (Sättigung, gemeinsames γ) und Fremdwärme
+                       von innen (Tagesprofil, Störzustand) prüfen, eigene Pulse nachrechnen
   kandidaten.py        Labor: Bausteine je Raum kombinieren, Auswahl je Raum, laufende
                        Bewertung, Aktivschalten im Labor (Bericht: kandidatenbericht.py)
   totbereichnachlauf.py  Labor: Totbereich nach einer Kalibrierung neu schätzen

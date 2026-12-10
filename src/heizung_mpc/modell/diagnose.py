@@ -183,12 +183,14 @@ def _simuliere_mit_fenster(d: RaumDaten, m: Modell, a0, a1, b, a_arr, q, rausch)
     a0_o, b_o = rm.matrizen_offen(s, m.werte, a0, b)
     v = rm.stellgroesse(m.werte["gamma"], m.u(d), a_arr)
     a_st, nb, offen = m.a_steig(d, a_arr), d.nachbarn(), d.fenster_offen()
+    ta_zu, ta_offen = m.t_aussen(d), m.t_aussen_offen(d, b_o)
     x = rm.anfangszustand(s, d.t0)
     luft = np.empty(len(d.u))
     for von, bis in rm.abschnitte_gleicher_art(offen):
         t = slice(von, bis + 1)
         m_a0, m_b = (a0_o, b_o) if offen[von] else (a0, b)
-        xs = rm.simuliere_rauschen_zustand(m_a0, a1, m_b, v[t], a_st[t], d.t_aussen[t],
+        ta = ta_offen if offen[von] else ta_zu
+        xs = rm.simuliere_rauschen_zustand(m_a0, a1, m_b, v[t], a_st[t], ta[t],
                                            d.sonne[t], nb[t], x, q, rausch[t])
         luft[t] = xs[:, s.mess]
         x = xs[-1].copy()

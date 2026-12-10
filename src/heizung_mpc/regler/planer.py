@@ -91,6 +91,14 @@ class Vorgaben:
     horizont_min: int = 120
     start_max_min: int = 30  # so weit in der Zukunft darf ein geplanter Puls beginnen
     start_schritt_min: int = 5
+    # Folgepuls-Sperre (Vorschlag vom 10.12., Standard aus): So viele Minuten nach dem Ende
+    # eines Pulses kommt kein neuer, solange der Fühler mindestens das Soll meldet. Anlass:
+    # Im WZ lagen alle vier Folgepulse eine oder zwei Stufen über der Vorhersage.
+    folge_sperre_min: float = 0.0
+    # Angebrochene Minute nach dem Durchfluss des Modells statt nach der Öffnung (Standard
+    # aus): Sonst rechnet der Planer für den Bruchteil (Anteil × Öffnung)^γ statt
+    # Anteil × Öffnung^γ – bei γ < 1 zu viel, bei γ > 1 zu wenig Wärme.
+    anteil_nach_durchfluss: bool = False
     auskuehlschutz: float = 1.5  # K unter Soll: heizen auch in der Nachtpause
     pause_a: float = 0.1  # a(t) darunter: Nachtpause der Hausheizung laut Modell
     rueckblick_stunden: float = 36.0  # so weit zurück läuft der Filter vor dem Planen
@@ -139,18 +147,31 @@ def dauern(v: Vorgaben) -> np.ndarray:
     return np.arange(v.dauer_min_s, v.dauer_max_s + 1, v.dauer_schritt_s)
 
 
-def puls_profil(oeffnung: float, dauer_s: int, u0: float) -> np.ndarray:
+def puls_profil(oeffnung: float, dauer_s: int, u0: float, durchfluss=None) -> np.ndarray:
     """Öffnung je Minute für einen Puls: volle Minuten mit der Öffnung, die angebrochene
     Minute mit der Öffnung, deren wirksamer Anteil (nach dem Totbereich) dem Bruchteil
-    entspricht."""
+    entspricht. Mit `durchfluss` (Funktion wirksame Öffnung → Durchfluss des Modells,
+    `Modell.durchfluss`) bekommt die angebrochene Minute die Öffnung, deren Durchfluss dem
+    Bruchteil des vollen entspricht – dann stimmt die Wärmemenge auch bei gekrümmter
+    Kennlinie."""
     voll, rest = divmod(int(dauer_s), 60)
     profil = [float(oeffnung)] * voll
     if rest:
-        if u0 > 0:
-            wirksam = max(oeffnung - u0, 0.0) / (1.0 - u0) * rest / 60.0
+        anteil = rest / 60.0
+        if durchfluss is not None:
+            wirksam = (max(oeffnung - u0, 0.0) / (1.0 - u0)) if u0 > 0 else float(oeffnung)
+            if wirksam <= 0:
+                profil.append(0.0)
+            else:
+                gitter = np.linspace(0.0, wirksam, 257)
+                fluss = np.asarray(durchfluss(gitter), dtype=float)
+                teil = float(np.interp(anteil * fluss[-1], fluss, gitter))
+                profil.append(u0 + teil * (1.0 - u0) if u0 > 0 else teil)
+        elif u0 > 0:
+            wirksam = max(oeffnung - u0, 0.0) / (1.0 - u0) * anteil
             profil.append(u0 + wirksam * (1.0 - u0) if wirksam > 0 else 0.0)
         else:
-            profil.append(oeffnung * rest / 60.0)
+            profil.append(oeffnung * anteil)
     return np.array(profil)
 
 
@@ -208,11 +229,16 @@ def zyklus_kosten(mu: np.ndarray, oben: np.ndarray, beginn: np.ndarray, ziel: fl
 
 
 def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
-          v: Vorgaben | None = None) -> Entscheidung:
-    """Entscheidung für jetzt (= letzte Minute von `d`): Puls oder warten, mit Begründung."""
+          v: Vorgaben | None = None, seit_puls_min: float | None = None) -> Entscheidung:
+    """Entscheidung für jetzt (= letzte Minute von `d`): Puls oder warten, mit Begründung.
+    `seit_puls_min`: Minuten seit dem Ende des letzten Pulses (für die Folgepuls-Sperre);
+    ohne Angabe aus dem Minutenraster (dort fehlen Pulse von weniger als einer Minute)."""
     t0 = time.perf_counter()
     v = v or Vorgaben()
     ende = d.index[-1]
+    if seit_puls_min is None and v.folge_sperre_min > 0:
+        offen = np.flatnonzero(d.u > 0)
+        seit_puls_min = float(len(d.u) - 1 - offen[-1]) if len(offen) else None
     u_min, u0 = untergrenze(d, m, v)  # auf allen Daten: Kalibrierungen der letzten Tage
     d = d.ausschnitt(ende - pd.Timedelta(hours=v.rueckblick_stunden),
                      ende + pd.Timedelta(minutes=1))
@@ -268,13 +294,15 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
     q = rm.rauschen(m.struktur, m.werte)
     feste = (m.a_steig(ext, a_arr), m.t_aussen(ext), ext.sonne, ext.nachbarn())
     gerechnet = [0]
+    fluss = m.durchfluss if v.anteil_nach_durchfluss else None
 
     def rechne(beginn: np.ndarray, oeffnung: np.ndarray, dauer: np.ndarray):
         """Vorhersage (Mittel, obere Grenze) je Plan; Öffnung 0 = nichts tun."""
         wirksam = np.tile(wirksam0, (len(beginn), 1))
         for j in range(len(beginn)):
             if oeffnung[j] > 0:
-                profil = rm.totbereich(puls_profil(float(oeffnung[j]), int(dauer[j]), u0), u0)
+                profil = m.forme(rm.totbereich(
+                    puls_profil(float(oeffnung[j]), int(dauer[j]), u0, fluss), u0))
                 a = vor + 1 + int(beginn[j])  # „jetzt“ = mit der nächsten vollen Minute
                 wirksam[j, a:a + len(profil)] = profil[:max(0, vor + h - a)]
         verzoegert = ((1 - f_tz) * wirksam[:, spalten - k_tz]
@@ -308,6 +336,9 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
         erg.grund = "Ventil ist offen"
     elif math.isfinite(letzte) and letzte >= soll + 0.2 - 1e-6:
         erg.grund = "Fühler meldet über Soll"
+    elif (seit_puls_min is not None and seit_puls_min < v.folge_sperre_min
+          and math.isfinite(letzte) and letzte >= soll - 1e-6):
+        erg.grund = "Folgepuls gesperrt: Fühler am Soll"
     elif float(a_arr[s]) < v.pause_a and not auskuehlen:
         erg.grund = "Nachtpause der Hausheizung laut Modell"
     if erg.grund:

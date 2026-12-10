@@ -44,14 +44,20 @@ SD_HK_GROESSE = math.log(1.5)
 # gemeinsame Abkühlzeit (gleiche Bauart): je Raum nur wenig Abweichung durch den Einbau
 SD_TAU_SCHMAL = math.log(1.15)
 SCHWACH = ("tau_lade", "r_h", "tau_la", "tau_lw", "r_w", "tau_wa", "q_h", "q_a", "q_w",
-           "q_d", "tau_d", "tau_wk", "r_x", "s_n", "s_m", "tau_s")
+           "q_d", "tau_d", "tau_wk", "r_x", "s_n", "s_m", "tau_s", "u_s")
+# gemeinsame Ventilkennlinie (gleiche Thermostate): je Raum log-normal um den gemeinsamen
+# Exponenten. ANNAHME zur Breite: Ventileinsätze und Heizkörper sind verschieden alt, die
+# Kennlinien der Räume dürfen sich um etwa Faktor 1,3 je Standardabweichung unterscheiden.
+SD_GAMMA = math.log(1.3)
 # Größen, die null sein können: Prior um null (Normalverteilung), Standardabweichung in
 # K/min. ANNAHME zur Größenordnung: Sonne bis etwa 0,5 K/h je Fenstereinheit, Steigleitung
 # bis etwa 1 K/h, konstante Zusatzwärme bis etwa 0,5 K/h. Ohne Information aus den Daten
 # bleibt die Größe damit bei null.
 SD_UM_NULL = {"g_sonne": 0.5 / 60, "k_steig": 1.0 / 60, "k_fest": 0.5 / 60, "k_nw": 0.5 / 60,
               # Lüften: bei 15 K Unterschied etwa 0,1 K/min Abfall → um 0,007 je Minute
-              "k_fenster": 0.01}
+              "k_fenster": 0.01,
+              # Tagesprofil der Fremdwärme: je Fourier-Term bis etwa 0,5 K/h
+              **{n: 0.5 / 60 for n in (*rm.FREMD, *rm.FREMD_WE)}}
 
 
 @dataclass(frozen=True)
@@ -138,11 +144,13 @@ def strafe_tau_gemeinsam(tau_gem: float | None) -> float:
 
 def priors_raum(struktur: str, g: dict | None, skala_verlust: float | None,
                 zusatz: tuple[str, ...] = (), skala_hk: float | None = None,
-                tau_hk_gem: float | None = None) -> list[Prior]:
+                tau_hk_gem: float | None = None, gamma_gem: float | None = None) -> list[Prior]:
     """Priors eines Raums. `skala_verlust` = gemeinsamer Maßstab (1/min je Außenwand);
     ohne Gebäudedaten oder Maßstab entfällt der Verlust-Prior. Mit `skala_hk` (Maßstab c)
     und Größenangabe ersetzt der Prior nach Größe den schwachen Prior von `r_h`; mit
-    `tau_hk_gem` gilt für die Abkühlzeit die schmale Abweichung vom gemeinsamen Wert."""
+    `tau_hk_gem` gilt für die Abkühlzeit die schmale Abweichung vom gemeinsamen Wert, mit
+    `gamma_gem` für den Exponenten der Ventilkennlinie ein Prior um den gemeinsamen Wert
+    (ohne Angabe bleibt γ wie bisher ohne Prior)."""
     s = rm.STRUKTUREN[struktur]
     namen = (*s.parameter, *zusatz)
     start = {p.name: p.start for p in rm.PARAMETER}
@@ -159,6 +167,9 @@ def priors_raum(struktur: str, g: dict | None, skala_verlust: float | None,
         lo, hi = HK_ABKUEHL
         pr.append(Prior("tau_hk", math.sqrt(lo * hi), math.log(hi / lo) / 4.0,
                         "Abkühlzeit Heizkörper 20–60 min"))
+    if "gamma" in namen and gamma_gem:
+        pr.append(Prior("gamma", gamma_gem, SD_GAMMA,
+                        "gemeinsame Ventilkennlinie, Abweichung je Raum"))
     pr += [Prior(n, 0.0, sd, "schwach um null (Annahme zur Größenordnung)", um_null=True)
            for n, sd in SD_UM_NULL.items() if n in namen]
     if g and skala_verlust:

@@ -458,7 +458,9 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
         z.takt |= {"art": "warten", "grund": "Puls läuft" if puls_laeuft else (
             f"wartet auf die vorhergesagte Spitze (bis {z.gesperrt_bis:%H:%M})")}
         return None
-    e = plane(d, m, c, soll)
+    seit_puls = (_minuten(jetzt, z.pulse[-1][0] + pd.Timedelta(seconds=z.pulse[-1][1]))
+                 if z.pulse else None)
+    e = plane(d, m, c, soll, seit_puls_min=seit_puls)
     kurve = [x for x in e.verlauf[:90] if np.isfinite(x)]
     z.takt |= {"art": "kein_puls", "grund": e.grund, "temperatur": e.temperatur,
                "hoechster": max(kurve) if kurve else None,

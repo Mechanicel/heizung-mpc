@@ -132,11 +132,22 @@ PARAMETER: tuple[Param, ...] = (
     Param("s_m", 0.02, 50.0, True, 1.0, "–", "S-Kurve des Ventils: Lage"),
     Param("tz_fluss", 0.0, 10.0, False, 0.5, "min", "Totzeit-Zuschlag je (1/Öffnung − 1)"),
     Param("tau_s", 0.3, 60.0, True, 5.0, "min", "Trägheit des Fühlers"),
+    # Kennlinie mit Sättigung (PLAN.md „Kennlinie und Fremdwärme von innen“), nur wenn
+    # ausdrücklich geschätzt: (1 − e^(−x/u_s)) / (1 − e^(−1/u_s)) statt u^γ
+    Param("u_s", 0.03, 5.0, True, 0.5, "–", "Ventilkennlinie: Öffnung, ab der sie abflacht"),
+    # Tagesprofil der Fremdwärme von innen je Raum (Zusatzwärme auf die Luft), nur wenn
+    # ausdrücklich geschätzt; mit …e ein eigenes Profil für das Wochenende
+    *(Param(n + e, -0.02, 0.02, False, 0.0, "K/min",
+            f"Fremdwärme {t}{' (Wochenende)' if e else ''}")
+      for e in ("", "e") for n, t in (("f_c1", "cos(24 h)"), ("f_s1", "sin(24 h)"),
+                                      ("f_c2", "cos(12 h)"), ("f_s2", "sin(12 h)"))),
     Param("q_d", 1e-6, 0.01, True, 3e-4, "K/min/√min", "Rauschen Störgröße"),
     Param("tau_d", 10.0, 1e4, True, 240.0, "min", "Rückkehr der Störgröße zu 0"),
 )
 NAMEN = tuple(p.name for p in PARAMETER)
 HAUSHEIZUNG = ("p_start", "p_ende", "tau_ab", "tau_an")
+FREMD = ("f_c1", "f_s1", "f_c2", "f_s2")  # Tagesprofil der Fremdwärme (alle Tage / Werktag)
+FREMD_WE = tuple(n + "e" for n in FREMD)  # eigenes Profil für das Wochenende (wahlweise)
 TAGESGANG = ("a_c1", "a_s1", "a_c2", "a_s2")
 _GEMEINSAM = ("g_sonne", "k_steig", "gamma", *HAUSHEIZUNG)
 
@@ -241,7 +252,8 @@ GRENZEN_WEIT: dict[str, tuple[float, float]] = {
     "q_h": (1e-4, 10.0), "q_a": (1e-4, 1.0), "q_w": (1e-6, 1.0),
     "q_d": (1e-7, 0.05), "tau_d": (5.0, 1e5), "k_fenster": (0.0, 0.2),
     "tau_wk": (0.1, 600.0), "r_x": (0.005, 200.0), "s_n": (0.2, 20.0), "s_m": (0.005, 200.0),
-    "tz_fluss": (0.0, 30.0), "tau_s": (0.1, 240.0),
+    "tz_fluss": (0.0, 30.0), "tau_s": (0.1, 240.0), "u_s": (0.02, 20.0),
+    **{n: (-0.05, 0.05) for n in (*FREMD, *FREMD_WE)},
 }
 _weit = False
 
@@ -314,7 +326,7 @@ def ableitung_wert_nach_z(name: str, wert: float) -> float:
 # nur vorhanden, wenn ausdrücklich geschätzt
 OPTIONAL = ("steig_verz", "tau_steig", *(f"u0_d{j}" for j in range(MAX_ABSCHNITTE)),
             "q_d", "tau_d", "kal_dauer", "k_fenster", "f_lw", "tau_wk", "r_x", "f_str", "s_n",
-            "s_m", "tz_fluss", "tau_s")
+            "s_m", "tz_fluss", "tau_s", "u_s", *FREMD, *FREMD_WE)
 
 
 def startwerte() -> dict[str, float]:
@@ -516,6 +528,37 @@ def s_kurve(u: np.ndarray, n: float, m: float) -> np.ndarray:
     x = np.clip(u, 0.0, 1.0)
     oben = x**n
     return oben / (oben + m * (1.0 - x) ** n + 1e-300)
+
+
+def saettigung(u: np.ndarray, u_s: float) -> np.ndarray:
+    """Ventilkennlinie mit Sättigung auf der Öffnung nach dem Totbereich:
+    (1 − e^(−x/u_s)) / (1 − e^(−1/u_s)). Kleines u_s: Schon kleine Öffnungen lassen fast den
+    vollen Durchfluss durch; großes u_s: nahezu linear. 0 bleibt 0 und 1 bleibt 1."""
+    x = np.clip(u, 0.0, 1.0)
+    return np.expm1(-x / u_s) / np.expm1(-1.0 / u_s)
+
+
+def hat_fremdwaerme(w: dict[str, float]) -> bool:
+    return FREMD[0] in w
+
+
+def fremdwaerme_verlauf(minute_tag: np.ndarray, wochenende: np.ndarray,
+                        w: dict[str, float]) -> np.ndarray:
+    """Tagesprofil der Fremdwärme auf die Raumluft in K/min je Minute:
+    c1·cos ω + s1·sin ω + c2·cos 2ω + s2·sin 2ω mit ω = 2π·Minute/1440 – dieselben Terme wie
+    der Tagesgang der Hausheizung, aber je Raum und als Zusatzwärme (der Mittelwert über den
+    Tag ist 0; eine konstante Zusatzwärme ist `k_fest`). Mit den Größen …e gilt am Wochenende
+    ein eigenes Profil."""
+    om = 2.0 * np.pi * minute_tag / 1440.0
+
+    def kurve(namen: tuple[str, ...]) -> np.ndarray:
+        c1, s1, c2, s2 = (w.get(n, 0.0) for n in namen)
+        return c1 * np.cos(om) + s1 * np.sin(om) + c2 * np.cos(2 * om) + s2 * np.sin(2 * om)
+
+    q = kurve(FREMD)
+    if FREMD_WE[0] in w:
+        q = np.where(wochenende, kurve(FREMD_WE), q)
+    return q
 
 
 def verzoegert_fluss(u: np.ndarray, totzeit: float, zuschlag: float) -> np.ndarray:

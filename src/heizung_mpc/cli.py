@@ -295,6 +295,17 @@ def _stoerprofil(args) -> int:
     return 0
 
 
+def _fremdwaerme_pruefung(args) -> int:
+    """Ventilkennlinie und Fremdwärme von innen gegen die aktiven Rezepte prüfen; nur Labor."""
+    from . import fremdwaermepruefung
+    from .konfig import nur_dev
+
+    nur_dev("Die Prüfung von Kennlinie und Fremdwärme")
+    fremdwaermepruefung.lauf(_engine(), args.schritte, args.varianten, kerne=args.kerne,
+                             ausgabe=_ausgabe)
+    return 0
+
+
 def _regler(args) -> int:
     """Direkte Steuerung mit dem Modell: der Dienst (PLAN.md). Ohne private Konfiguration der
     Helfer oder mit --probe wird nur geplant und protokolliert, nichts geschrieben."""
@@ -321,9 +332,15 @@ def _regler_probe(args) -> int:
     """Planer im geschlossenen Kreis auf den bisherigen Tagen (ohne Home Assistant)."""
     from .regler import probe
 
+    eigene = {n: w for n, w in (("folge_sperre_min", args.folge_sperre),
+                                ("abstand", args.abstand),
+                                ("abstand_frisch", args.abstand)) if w is not None}
+    if args.anteil_nach_durchfluss:
+        eigene["anteil_nach_durchfluss"] = True
     print("Bericht:", probe.rechne(_engine(), tage=args.tage, kerne=args.kerne, ausgabe=_ausgabe,
                                    ziel_unter_soll=args.ziel_unter_soll,
-                                   gewicht_oeffnung=args.gewicht_oeffnung))
+                                   gewicht_oeffnung=args.gewicht_oeffnung,
+                                   eigene=eigene or None))
     return 0
 
 
@@ -609,6 +626,14 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--schritte", nargs="+", default=["bericht"],
                    choices=("walkforward", "profil", "bericht"))
     p.add_argument("--kerne", type=int, default=4)
+    p = befehl("fremdwaerme-pruefung", _fremdwaerme_pruefung, "Ventilkennlinie (Sättigung, "
+               "gemeinsames γ) und Fremdwärme von innen (Tagesprofil, Störzustand) gegen die "
+               "aktiven Rezepte prüfen; nur Labor")
+    p.add_argument("--schritte", nargs="+", default=["bericht"],
+                   choices=("walkforward", "werte", "pulse", "bericht"))
+    p.add_argument("--varianten", nargs="*", default=[],
+                   help="z. B. Basis+K1 Basis+W2 (Standard: alle)")
+    p.add_argument("--kerne", type=int, default=4)
     p = befehl("kandidaten", _kandidaten, "Bausteine je Raum kombinieren, je Raum auswählen, "
                "laufend bewerten, im Labor aktiv schalten; nur Labor")
     p.add_argument("--schritte", nargs="+", default=["bericht"],
@@ -633,6 +658,14 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--gewicht-oeffnung", type=float, default=None,
                    help="Vergleichsprobe mit anderen Öffnungskosten (K²·min je Minute bei "
                         "100 %%; eigener Bericht)")
+    p.add_argument("--folge-sperre", type=float, default=None,
+                   help="Vergleichsprobe mit Folgepuls-Sperre: Minuten nach einem Puls ohne "
+                        "neuen, solange der Fühler mindestens das Soll meldet")
+    p.add_argument("--abstand", type=float, default=None,
+                   help="Vergleichsprobe mit anderem Abstand der kleinsten Öffnung zum "
+                        "Totbereich (Anteil, z. B. 0.2)")
+    p.add_argument("--anteil-nach-durchfluss", action="store_true",
+                   help="Vergleichsprobe: angebrochene Minute nach dem Durchfluss des Modells")
     p = befehl("vorpruefung", _vorpruefung, "Vorprüfungen ohne Modell (Verzug, Hub je Öffnung, "
                "Nachbarräume, Verlauf nach dem Heizen); nur Labor")
     p.add_argument("--nur-bericht", action="store_true", help="nichts rechnen, Bericht neu")

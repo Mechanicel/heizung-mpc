@@ -111,7 +111,8 @@ def _trainiere_map(d, r: Rezept, train: tuple[pd.Timestamp, pd.Timestamp]
         # gemeinsamen MAP-Schätzung aller Räume); fehlen sie, gelten die Priors aus Schritt 1
         st_raum = prior.strafe(r.struktur, [p for p in prior.priors_raum(
             r.struktur, geb, r.start.get("prior_skala_verlust"), zusatz,
-            skala_hk=r.start.get("prior_skala_hk"), tau_hk_gem=r.start.get("prior_tau_hk_gem"))
+            skala_hk=r.start.get("prior_skala_hk"), tau_hk_gem=r.start.get("prior_tau_hk_gem"),
+            gamma_gem=r.start.get("prior_gamma_gem"))
             if p.groesse not in fest])
         st = st_raum if st_tot is None else (lambda w: st_raum(w) + st_tot(w))
         still = lambda s: None

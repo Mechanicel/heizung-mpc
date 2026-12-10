@@ -246,6 +246,41 @@ def test_planer_wartet_mit_begruendung() -> None:
     assert "Nachtpause" not in kalt.grund
 
 
+def test_folgepuls_sperre_nur_solange_der_fuehler_am_soll_meldet() -> None:
+    m = _modell()
+    aus = planer.Vorgaben()
+    an = planer.Vorgaben(folge_sperre_min=30.0)
+    am_soll = _daten(20.0)
+    # Standard (aus): Die Zeit seit dem letzten Puls spielt keine Rolle
+    assert planer.plane(am_soll, m, C, 20.0, aus, seit_puls_min=5.0).grund == planer.plane(
+        am_soll, m, C, 20.0, aus).grund
+    gesperrt = planer.plane(am_soll, m, C, 20.0, an, seit_puls_min=10.0)
+    assert gesperrt.art == "warten" and gesperrt.grund.startswith("Folgepuls gesperrt")
+    # nach Ablauf der Sperre und ohne vorigen Puls wird wieder normal geplant
+    assert not planer.plane(am_soll, m, C, 20.0, an, seit_puls_min=31.0).grund.startswith(
+        "Folgepuls")
+    assert not planer.plane(am_soll, m, C, 20.0, an).grund.startswith("Folgepuls")
+    # meldet der Fühler unter dem Soll, gilt die Sperre nicht
+    darunter = planer.plane(_daten(19.6), m, C, 20.0, an, seit_puls_min=10.0)
+    assert darunter.art == "puls"
+    # ohne Angabe zählt das Minutenraster: Ventil war vor 10 min offen
+    import dataclasses
+
+    u = np.zeros(len(am_soll.u))
+    u[-12:-10] = 0.4
+    assert planer.plane(dataclasses.replace(am_soll, u=u), m, C, 20.0, an).grund.startswith(
+        "Folgepuls gesperrt")
+
+
+def test_planer_rechnet_die_angebrochene_minute_nach_dem_durchfluss() -> None:
+    d, m = _daten(19.0), _modell(gamma=0.4)
+    alt = planer.plane(d, m, C, 20.0)
+    neu = planer.plane(d, m, C, 20.0, planer.Vorgaben(anteil_nach_durchfluss=True))
+    assert alt.art == neu.art == "puls"
+    # gleiche Regeln, nur die Wärme des Bruchteils einer Minute wird anders gerechnet
+    assert neu.oben <= 20.3 + 1e-9 and abs(neu.spitze - alt.spitze) < 0.1
+
+
 # ---------------------------------------------------------------- Abbruch-Kriterien
 
 

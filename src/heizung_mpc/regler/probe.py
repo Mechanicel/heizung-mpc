@@ -76,7 +76,8 @@ def probe_raum(d: RaumDaten, m, c: dict, von: pd.Timestamp, bis: pd.Timestamp,
             grund = "Puls später geplant" if e.grund.startswith("Puls in") else e.grund
             gruende[grund] = gruende.get(grund, 0) + 1
             continue
-        profil = puls_profil(e.oeffnung / 100.0, e.dauer_s, untergrenze(bisher, m, v)[1])
+        profil = puls_profil(e.oeffnung / 100.0, e.dauer_s, untergrenze(bisher, m, v)[1],
+                             m.durchfluss if v.anteil_nach_durchfluss else None)
         ende = min(i + 1 + len(profil), len(u))
         u[i + 1:ende] = profil[:ende - i - 1]
         sim = _strecke(d, m_ohne, u)
@@ -138,20 +139,22 @@ def _kennzahlen(fuehler: np.ndarray, soll: np.ndarray, u: np.ndarray, offen: np.
             "abweichung": float(np.abs(abw[stabil]).mean()) if stabil.any() else float("nan")}
 
 
-def _vorgaben(ziel_unter_soll: float | None, gewicht_oeffnung: float | None) -> Vorgaben:
-    """Vorgaben einer Vergleichsprobe: nur die genannten Werte weichen vom Standard ab."""
-    eigene = {n: w for n, w in (("ziel_unter_soll", ziel_unter_soll),
-                                ("gewicht_oeffnung", gewicht_oeffnung)) if w is not None}
-    return Vorgaben(**eigene)
+def _vorgaben(ziel_unter_soll: float | None, gewicht_oeffnung: float | None,
+              eigene: dict | None = None) -> Vorgaben:
+    """Vorgaben einer Vergleichsprobe: nur die genannten Werte weichen vom Standard ab
+    (`eigene`: weitere Felder von `Vorgaben`, z. B. folge_sperre_min oder abstand)."""
+    werte = {n: w for n, w in (("ziel_unter_soll", ziel_unter_soll),
+                               ("gewicht_oeffnung", gewicht_oeffnung)) if w is not None}
+    return Vorgaben(**werte, **(eigene or {}))
 
 
 def _w_raum(k: str, von_iso: str, bis_iso: str, ziel_unter_soll: float | None = None,
-            gewicht_oeffnung: float | None = None) -> dict:
+            gewicht_oeffnung: float | None = None, eigene: dict | None = None) -> dict:
     from .. import db
 
     eng = db.engine()
     m, c, modell_id = aktives_modell(eng, k)
-    v = _vorgaben(ziel_unter_soll, gewicht_oeffnung)
+    v = _vorgaben(ziel_unter_soll, gewicht_oeffnung, eigene)
     erg = probe_raum(lade_raumdaten(k, eng=eng), m, c, pd.Timestamp(von_iso),
                      pd.Timestamp(bis_iso), v)
     for p in erg["pulse"]:
@@ -175,10 +178,12 @@ def _tab(kopf: list[str], zeilen: list[list[str]]) -> list[str]:
 
 
 def bericht(ergebnisse: list[dict], von: pd.Timestamp, bis: pd.Timestamp,
-            ziel_unter_soll: float | None = None, gewicht_oeffnung: float | None = None) -> Path:
-    v = _vorgaben(ziel_unter_soll, gewicht_oeffnung)
+            ziel_unter_soll: float | None = None, gewicht_oeffnung: float | None = None,
+            eigene: dict | None = None) -> Path:
+    v = _vorgaben(ziel_unter_soll, gewicht_oeffnung, eigene)
     datei = "probe" + ("" if ziel_unter_soll is None else f"_ziel_{ziel_unter_soll:.1f}") + (
-        "" if gewicht_oeffnung is None else f"_oeffnung_{gewicht_oeffnung:g}")
+        "" if gewicht_oeffnung is None else f"_oeffnung_{gewicht_oeffnung:g}") + "".join(
+        f"_{n}_{w:g}" for n, w in sorted((eigene or {}).items()))
     t = ["# Probe des Planers auf den bisherigen Tagen", "",
          (f"Zeitraum {von:%d.%m. %H:%M} bis {bis:%d.%m. %H:%M}. Strecke = aktives Modell ohne "
           "Rauschen, echte Eingänge und echtes Soll; der Planer sieht nur die Fühlermeldungen "
@@ -200,7 +205,12 @@ def bericht(ergebnisse: list[dict], von: pd.Timestamp, bis: pd.Timestamp,
           f"{v.abstand_frisch:.0%}), Dauer {v.dauer_min_s} bis {v.dauer_max_s} s in "
           f"{v.dauer_schritt_s}-s-Schritten, Beginn jetzt oder bis {v.start_max_min} min "
           f"später. Öffnungskosten: bis {v.oeffnung_frei:.0%} keine, darüber quadratisch bis "
-          f"100 %, dort {_z(v.gewicht_oeffnung, 2)} K²·min je Minute offen."), ""]
+          f"100 %, dort {_z(v.gewicht_oeffnung, 2)} K²·min je Minute offen. Folgepuls-Sperre: "
+          + (f"{_z(v.folge_sperre_min, 0)} min nach einem Puls kein neuer, solange der Fühler "
+             "mindestens das Soll meldet" if v.folge_sperre_min > 0 else "aus")
+          + "; angebrochene Minute " + ("nach dem Durchfluss des Modells"
+                                        if v.anteil_nach_durchfluss else "nach der Öffnung")
+          + "."), ""]
     kopf = ["Raum", "Modell", "", "Heizphasen je Tag", "Ventilbewegungen je Tag",
             "Heizminuten je Tag", "größte Öffnung", "Stufenwechsel des Fühlers je Tag",
             "Stufenwechsel je Stunde beim Halten", "Zeit genau auf Soll beim Halten",
@@ -269,10 +279,11 @@ def bericht(ergebnisse: list[dict], von: pd.Timestamp, bis: pd.Timestamp,
 
 
 def rechne(eng, tage: int = 3, kerne: int = 4, ausgabe=print,
-           ziel_unter_soll: float | None = None, gewicht_oeffnung: float | None = None) -> Path:
+           ziel_unter_soll: float | None = None, gewicht_oeffnung: float | None = None,
+           eigene: dict | None = None) -> Path:
     ende = lade_raumdaten("WZ", eng=eng).index[-1].floor("min")
     von = (ende - pd.Timedelta(days=tage)).floor("D")
     ausgabe(f"Probe des Planers: {von:%d.%m.} bis {ende:%d.%m. %H:%M}, {len(RAEUME)} Räume")
     erg = verteile(_w_raum, [(k, von.isoformat(), ende.isoformat(), ziel_unter_soll,
-                              gewicht_oeffnung) for k in RAEUME], kerne, ausgabe)
-    return bericht(erg, von, ende, ziel_unter_soll, gewicht_oeffnung)
+                              gewicht_oeffnung, eigene) for k in RAEUME], kerne, ausgabe)
+    return bericht(erg, von, ende, ziel_unter_soll, gewicht_oeffnung, eigene)
