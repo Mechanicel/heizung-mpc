@@ -194,6 +194,28 @@ def test_bericht_aus_abgelegten_dateien(tmp_path, monkeypatch, kw) -> None:
     assert fo.zeilen_pulse({"x": pd.DataFrame(pulse)}, "KU") == []
 
 
+def test_zeiten_nach_einer_kalibrierung_zaehlen_nicht(kw) -> None:
+    d = _daten(kw)  # eine Neukalibrierung nach 1,5 Tagen
+    ohne = fo.nach_kalibrierung(d, pd.Timedelta(hours=6))
+    k = int(d.kalibrier_minuten()[0])
+    assert ohne[k] and ohne[k + 359] and not ohne[k + 360] and not ohne[k - 1]
+    assert not ohne[:k].any()  # die Inbetriebnahme liegt weit vor diesen Daten
+    r = Rezept("aktiv", "LHW", ("k_fenster",), {}, (), 0, prior=True)
+    alle, teil = fo.mit_festen_messungen(d, r), fo.mit_festen_messungen(d, r, ohne)
+    assert alle.messung_fest and teil.messung_fest
+    # mit Lüften-Baustein zählen auch die Minuten bei offenem Fenster als Messung
+    assert np.isfinite(alle.y).sum() > np.isfinite(d.y).sum()
+    assert not np.isfinite(teil.y[ohne]).any() and not teil.fit_ok[ohne].any()
+    assert np.array_equal(np.isfinite(teil.y[~ohne]), np.isfinite(alle.y[~ohne]))
+    assert np.isfinite(d.y[ohne]).any()  # das Original bleibt
+    m = _modell(kw, k_fenster=0.02)
+    assert np.array_equal(m._messung(teil)[0], teil.y, equal_nan=True)
+    zeilen = fo.zeilen_kalibrierung([{
+        "k": "SZ", "fassung": fo.F_OHNE, "werte": {"tau_hk": 61.0}, "werte_ml": {"tau_hk": 58.0},
+        "anteil": 0.6, "heizminuten": 120, "messungen": 900, "kalibrierungen": ["03.12. 18:36"]}])
+    assert zeilen[0][:6] == ["SZ", fo.F_OHNE, "60 %", "120", "900", "58,00 → 61,00"]
+
+
 def test_tabelle_des_alten_rasters_wird_einmal_aufgehoben(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(fo.wf, "ordner", lambda: tmp_path)
     monkeypatch.setattr(fo.hp, "_basis_kennung", lambda: "neu")

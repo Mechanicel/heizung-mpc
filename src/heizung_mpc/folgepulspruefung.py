@@ -28,6 +28,9 @@ Schritte (Ergebnisse unter <daten>/modell/folgepulse/ und <daten>/modell/walkfor
                 Haltepuls und Folgepuls
   zustand       je Puls: Zustand des Filters bei der Entscheidung, erwartete und gemessene
                 Spitze des Vorpulses, nächste Meldung gegen die Vorhersage
+  kalibrierung  Abkühlzeit des Heizkörpers in allen Räumen, geschätzt auf allen Tagen und
+                nur auf den Zeiten ab 48 h nach einer Kalibrierung des Ventils (hängt die
+                lange Abkühlzeit in SZ und AZ an undichten Ventilen nach dem Kalibrieren?)
   bericht       alles zusammen
 
 Der Bericht enthält echte Verlaufsdaten (Liste der Pulse) und bleibt im Datenordner.
@@ -50,7 +53,7 @@ from .aktive_modelle import lade_rezepte, trainingsende
 from .bewertung import eigene_pulse as ep
 from .bewertung import walkforward as wf
 from .entitaeten import RAEUME
-from .konfig import modell_ordner
+from .konfig import TZ, modell_ordner
 from .modell import raummodell as rm
 from .modell.parallel import verteile
 from .modell.raumdaten import RaumDaten, lade_raumdaten, messungen, minuten
@@ -80,6 +83,11 @@ MESSWEGE = (("heute", "wie heute im Planer", {}),
 RUECKBLICK_MIN = 36 * 60  # so weit läuft der Filter vor der Entscheidung (wie im Planer)
 HORIZONT = fw.HORIZONT
 NACH_HEIZEN_MIN = 30
+# Kalibrierungen: so lange danach zählt eine Minute nicht (Auftrag des Nutzers: 48 h). Die
+# Inbetriebnahme der Thermostate gilt als erste Kalibrierung.
+NACH_KALIBRIERUNG = pd.Timedelta(hours=48)
+INBETRIEBNAHME = pd.Timestamp("2026-11-26 18:30", tz=TZ)
+F_ALLE, F_OHNE = "alle Tage", "ab 48 h nach einer Kalibrierung"
 GROESSEN = ("tau_hk", "r_h", "tau_lade", "gamma", "totzeit", "tau_lw", "r_w", *RAUSCHEN)
 
 
@@ -373,6 +381,68 @@ def zustand(raeume: list[str], kerne: int = 4, ausgabe=print) -> Path:
     return ziel
 
 
+# ---------------------------------------------------------------- Abkühlzeit und Kalibrierung
+
+
+def nach_kalibrierung(d: RaumDaten, dauer: pd.Timedelta = NACH_KALIBRIERUNG) -> np.ndarray:
+    """Minuten bis `dauer` nach einer Kalibrierung des Ventils (auch nach der
+    Inbetriebnahme)."""
+    m = np.asarray(d.index < INBETRIEBNAHME + dauer)
+    for i in d.kalibrier_minuten():
+        m |= np.asarray((d.index >= d.index[i]) & (d.index < d.index[i] + dauer))
+    return m
+
+
+def mit_festen_messungen(d: RaumDaten, r: Rezept, ohne: np.ndarray | None = None) -> RaumDaten:
+    """Die Messungen so, wie das Modell des Rezepts sie nutzt (mit Lüften-Baustein auch die
+    Minuten bei offenem Fenster), als feste Felder. In den Minuten `ohne` zählt keine
+    Messung, und sie gelten nicht als Trainingsminuten."""
+    namen = (*rm.STRUKTUREN[r.struktur].parameter, *r.zusatz)
+    y, sigma, richtung = d.messung("k_fenster" in namen, "kal_dauer" in namen, False)
+    y, sigma, ok = y.copy(), sigma.copy(), d.fit_ok.copy()
+    richtung = np.zeros(len(y)) if richtung is None else richtung.copy()
+    if ohne is not None:
+        y[ohne], sigma[ohne], richtung[ohne], ok[ohne] = np.nan, np.nan, 0.0, False
+    return dataclasses.replace(d, y=y, sigma=sigma, richtung=richtung, fit_ok=ok,
+                               messung_fest=True)
+
+
+def _w_kalibrierung(k: str, fassung: str) -> dict:
+    """Ein Raum, eine Fassung: das aktive Rezept auf allen Tagen bis heute schätzen."""
+    d = lade_raumdaten(k)
+    r = lade_rezepte()[k]
+    train = (BEGINN, trainingsende())
+    ohne = nach_kalibrierung(d) if fassung == F_OHNE else None
+    dd = mit_festen_messungen(d, r, ohne)
+    werte_, ml, _c = trainiere_rezept(dd, r, train)
+    im = d.maske(*train)
+    zaehlt = im & (~ohne if ohne is not None else True)
+    return {"k": k, "fassung": fassung, "werte": werte_, "werte_ml": ml,
+            "anteil": float(zaehlt.sum() / max(im.sum(), 1)),
+            "heizminuten": int((zaehlt & (d.u > 0)).sum()),
+            "messungen": int((im & np.isfinite(dd.y)).sum()),
+            "kalibrierungen": [f"{d.index[int(i)]:%d.%m. %H:%M}" for i in d.kalibrier_minuten()],
+            "protokoll": [(f"  {k} {fassung}: tau_hk {ml.get('tau_hk', float('nan')):.0f} → "
+                           f"{werte_.get('tau_hk', float('nan')):.0f} min")]}
+
+
+def kalibrierung(kerne: int = 4, ausgabe=print) -> Path:
+    erg = verteile(_w_kalibrierung, [(k, f) for k in RAEUME for f in (F_ALLE, F_OHNE)], kerne,
+                   ausgabe)
+    ziel = ordner() / "kalibrierung.json"
+    ziel.write_text(json.dumps({"stand": db.stand_zeile(), "fits": [
+        {x: e[x] for x in e if x != "protokoll"} for e in erg]}), encoding="utf-8")
+    return ziel
+
+
+def zeilen_kalibrierung(fits: list[dict]) -> list[list[str]]:
+    paar = lambda e, n: (f"{_z(e['werte_ml'].get(n, e['werte'].get(n)), 2)} → "
+                         f"{_z(e['werte'].get(n), 2)}")
+    return [[e["k"], e["fassung"], _z(100 * e["anteil"], 0, " %"), str(e["heizminuten"]),
+             str(e["messungen"]), *(paar(e, n) for n in ("tau_hk", "r_h", "tau_lade", "gamma")),
+             ", ".join(e["kalibrierungen"]) or "–"] for e in fits]
+
+
 def _lade(name: str) -> dict:
     datei = ordner() / f"{name}.json"
     return json.loads(datei.read_text(encoding="utf-8")) if datei.exists() else {}
@@ -660,6 +730,18 @@ def bericht() -> Path:
                              *(f"Spitze {n}" for n in reihe), "gemessen"], z)]
     else:
         t += ["Die Varianten Q1/Q2 sind noch nicht gerechnet.", ""]
+    # ---- e) Abkühlzeit und Kalibrierungen
+    kal = _lade("kalibrierung").get("fits") or []
+    if kal:
+        t += ["## e) Abkühlzeit des Heizkörpers und Kalibrierungen", "",
+              ("Das aktive Rezept je Raum, geschätzt auf allen Tagen und nur auf den Zeiten ab "
+               "48 h nach einer Kalibrierung des Ventils (die Inbetriebnahme am 26.11. zählt "
+               "als Kalibrierung). Wert der Maximum-Likelihood-Schätzung → Wert nach dem "
+               "Nachtraining. Hinge die lange Abkühlzeit an undichten Ventilen nach dem "
+               "Kalibrieren, müsste sie ohne diese Zeiten deutlich kürzer werden."), ""]
+        t += _tab(["Raum", "Fassung", "Anteil der Trainingsminuten", "Heizminuten",
+                   "Messungen", "tau_hk (min)", "r_h", "tau_lade (min)", "γ",
+                   "Kalibrierungen im Datenbestand"], zeilen_kalibrierung(kal))
     # ---- Liste
     if len(zt):
         t += ["## Zustand je Puls", "",
@@ -690,6 +772,8 @@ def lauf(eng, schritte: list[str], namen: list[str] | None = None,
             ausgabe(f"Pulse: {pulse(kerne, ausgabe)}")
         elif s == "zustand":
             ausgabe(f"Zustand: {zustand(list(RAEUME), kerne, ausgabe)}")
+        elif s == "kalibrierung":
+            ausgabe(f"Kalibrierung: {kalibrierung(kerne, ausgabe)}")
         elif s == "bericht":
             ausgabe(f"Bericht: {bericht()}")
         else:

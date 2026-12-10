@@ -660,9 +660,10 @@ def _parser() -> argparse.ArgumentParser:
                "Heizkörpers (frei, Prior 60–90 min), Zustand des Filters bei der Entscheidung, "
                "Fühlerstufen, Minutenraster; nur Labor")
     p.add_argument("--schritte", nargs="+", default=["bericht"],
-                   choices=("walkforward", "werte", "pulse", "zustand", "bericht"))
+                   choices=("walkforward", "werte", "pulse", "zustand", "kalibrierung",
+                            "bericht"))
     p.add_argument("--varianten", nargs="*", default=[],
-                   help="Basis+T1 Basis+T2 (Standard: beide)")
+                   help="Basis+T1 Basis+T2 Basis+Q1 Basis+Q2 (Standard: alle)")
     p.add_argument("--raeume", nargs="*", default=[],
                    help="Räume für die Varianten (Standard: WZ)")
     p.add_argument("--kerne", type=int, default=4)
