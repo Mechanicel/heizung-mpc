@@ -12,6 +12,12 @@ Geprüft werden drei Erklärungen:
      Meldungen.
   c) Das Training sah kurze Pulse falsch (Minutenraster): „Basis“ vor und nach der Umstellung
      auf den Öffnungsanteil je Minute.
+  d) (Befund aus dem Zustand je Puls) Beim Aufheizen bleibt der Raum hinter der Vorhersage;
+     der Filter erklärt das mit einer kälteren Wand und erwartet danach zu viel Verlust.
+     Varianten, die dem Filter diesen Ausweg nehmen:
+       Basis+Q1   Rauschen der Wand fest auf einem kleinen Wert
+       Basis+Q2   Prozessrauschen bleibt, wie die Maximum-Likelihood-Schätzung es findet
+                  (das Nachtraining ändert es nicht)
 
 Schritte (Ergebnisse unter <daten>/modell/folgepulse/ und <daten>/modell/walkforward/):
   walkforward   „Basis“ auf den aktuellen Stand bringen (die Tabelle des alten Rasters wird
@@ -57,8 +63,12 @@ V_ALT = "Basis (altes Raster)"
 TEXT = {
     "Basis+T1": "Abkühlzeit des Heizkörpers ohne Prior",
     "Basis+T2": "Abkühlzeit des Heizkörpers mit Prior 60–90 min",
+    "Basis+Q1": "Rauschen der Wand fest (0,01 K/√min)",
+    "Basis+Q2": "Prozessrauschen wie in der Maximum-Likelihood-Schätzung (ohne Nachtraining)",
 }
 VARIANTEN = tuple(TEXT)
+ZU_A, ZU_D = ("Basis+T1", "Basis+T2"), ("Basis+Q1", "Basis+Q2")
+RAUSCHEN = ("q_h", "q_a", "q_w")
 T2_BEREICH = (60.0, 90.0)  # min, ±2 Standardabweichungen
 RAEUME_T = ("WZ",)  # Räume, in denen die Varianten gerechnet werden
 # schon gerechnete Varianten der Fremdwärme-Prüfung: nur ihre Pulse nach Art des Pulses
@@ -70,7 +80,7 @@ MESSWEGE = (("heute", "wie heute im Planer", {}),
 RUECKBLICK_MIN = 36 * 60  # so weit läuft der Filter vor der Entscheidung (wie im Planer)
 HORIZONT = fw.HORIZONT
 NACH_HEIZEN_MIN = 30
-GROESSEN = ("tau_hk", "r_h", "tau_lade", "gamma", "totzeit", "tau_lw", "r_w")
+GROESSEN = ("tau_hk", "r_h", "tau_lade", "gamma", "totzeit", "tau_lw", "r_w", *RAUSCHEN)
 
 
 def ordner() -> Path:
@@ -88,6 +98,13 @@ def rezepte(name: str) -> dict[str, Rezept]:
         return {k: dataclasses.replace(r, name=V_ALT) for k, r in basis.items()}
     if name not in TEXT:
         raise ValueError(f"Unbekannte Variante: {name}")
+    if name == "Basis+Q1":
+        return {k: dataclasses.replace(r, name=name, start=r.start | {"q_w": fw.Q_W_FEST},
+                                       fest=(*r.fest, "q_w")) for k, r in basis.items()}
+    if name == "Basis+Q2":
+        return {k: dataclasses.replace(
+            r, name=name, nachtraining_fest=(*r.nachtraining_fest, *RAUSCHEN))
+            for k, r in basis.items()}
     zusatz = ({"prior_tau_hk_frei": 1.0} if name == "Basis+T1" else
               {"prior_tau_hk_von": T2_BEREICH[0], "prior_tau_hk_bis": T2_BEREICH[1]})
     return {k: dataclasses.replace(r, name=name, start=r.start | zusatz)
@@ -146,7 +163,7 @@ def _w_werte(k: str, name: str) -> dict:
 def werte(namen: list[str], raeume: list[str], kerne: int = 4, ausgabe=print) -> Path:
     erg = verteile(_w_werte, [(k, n) for n in (V_BASIS, *namen) for k in raeume], kerne,
                    ausgabe)
-    aus: dict[str, dict] = {}
+    aus: dict[str, dict] = _lade("werte").get("varianten") or {}
     for e in erg:
         aus.setdefault(e["name"], {})[e["k"]] = {x: e[x] for x in e if x not in (
             "k", "name", "protokoll")}
@@ -208,8 +225,8 @@ def _w_pulse(k: str, name: str) -> dict:
             "protokoll": [f"  {k} {name}: {len(erg)} Pulse"] if len(erg) else []}
 
 
-def pulse(namen: list[str], kerne: int = 4, ausgabe=print) -> Path:
-    alle = [n for n in (V_ALT, V_BASIS, *namen, *WEITERE) if hp._wf_vorhanden(n)]
+def pulse(kerne: int = 4, ausgabe=print) -> Path:
+    alle = [n for n in (V_ALT, V_BASIS, *VARIANTEN, *WEITERE) if hp._wf_vorhanden(n)]
     erg = verteile(_w_pulse, [(k, n) for n in alle for k in RAEUME], kerne, ausgabe)
     aus: dict[str, list] = {}
     for e in erg:
@@ -258,7 +275,7 @@ def zustand_zeilen(d: RaumDaten, m: Modell, alle: pd.DataFrame,
             "spitze_regler": float(z["spitze"]), "spitze_regler_min": int(z["spitze_min"]),
             "spitze_gem": float(z["spitze_gem"]) if z["gewertet"] else np.nan,
             "spitze_gem_min": float(z["spitze_gem_min"]) if z["gewertet"] else np.nan,
-            "gewertet": bool(z["gewertet"]),
+            "gewertet": bool(z["gewertet"]), "variante": V_BASIS,
         }
         if len(danach):  # nächste Meldung: Wert, Richtung, Minuten nach der Entscheidung
             k = s + 1 + int(danach[0])
@@ -339,16 +356,20 @@ def _w_zustand(k: str, name: str) -> dict:
         if m is not None:
             innov = innovationen(d, m, alle["beginn"].min().floor("min"))
     t = pd.DataFrame(zeilen)
+    if len(t):
+        t["variante"] = name
     return {"k": k, "name": name, "zeilen": _json(t), "innovationen": innov,
-            "protokoll": [f"  {k}: {len(t)} Pulse"] if len(t) else []}
+            "protokoll": [f"  {k} {name}: {len(t)} Pulse"] if len(t) else []}
 
 
 def zustand(raeume: list[str], kerne: int = 4, ausgabe=print) -> Path:
-    erg = verteile(_w_zustand, [(k, V_BASIS) for k in raeume], kerne, ausgabe)
+    namen = [n for n in (V_BASIS, *VARIANTEN) if hp._wf_vorhanden(n)]
+    erg = verteile(_w_zustand, [(k, n) for n in namen for k in raeume], kerne, ausgabe)
     ziel = ordner() / "zustand.json"
     ziel.write_text(json.dumps({
         "stand": db.stand_zeile(), "zeilen": [z for e in erg for z in e["zeilen"]],
-        "innovationen": {e["k"]: e["innovationen"] for e in erg}}), encoding="utf-8")
+        "innovationen": {e["k"]: e["innovationen"] for e in erg if e["name"] == V_BASIS}}),
+        encoding="utf-8")
     return ziel
 
 
@@ -369,7 +390,7 @@ def _endlich(v) -> bool:
 
 def _zahlen(t: pd.DataFrame) -> pd.DataFrame:
     """Aus der Ablage gelesene Tabelle: alle Zahlenspalten als Zahlen (fehlend = NaN)."""
-    fest = {"raum", "beginn", "art", "gewertet"}
+    fest = {"raum", "beginn", "art", "gewertet", "variante"}
     return t.assign(**{s: pd.to_numeric(t[s], errors="coerce") for s in t.columns
                        if s not in fest})
 
@@ -453,8 +474,65 @@ def _liste_zustand(t: pd.DataFrame) -> list[str]:
     return _tab(kopf, zeilen)
 
 
+KOPF_VERGLEICH = ["Variante", "Raum", "Abweichung Basis", "Variante", "Stufe 1 Basis",
+                  "Variante", "Starts", "Differenz ruhig (90 %)",
+                  "Differenz mit Änderung (90 %)", "Differenz ungestört (90 %)",
+                  "nicht schlechter", "besser in"]
+
+
+def zeilen_vergleich(namen: list[str]) -> list[list[str]]:
+    """Walk-Forward je Variante und Raum gegen „Basis“ nach der Aktivierungsregel."""
+    zeilen = []
+    for name in namen:
+        for z in fw.vergleich(name).itertuples():
+            if z.raum == "alle":
+                continue  # die Varianten gibt es nicht in allen Räumen
+            zeilen.append([
+                name, z.raum, _z(z.haupt_basis, 3, " K"), _z(z.haupt, 3, " K"),
+                _z(100 * z.stufe1_basis, 0, " %"), _z(100 * z.stufe1, 0, " %"), str(z.n),
+                *(f"{_z(getattr(z, f'{s}_diff'), 3, vz=True)} "
+                  f"({_z(getattr(z, f'{s}_von'), 3, vz=True)} bis "
+                  f"{_z(getattr(z, f'{s}_bis'), 3, vz=True)})"
+                  for s in ("ruhig", "aenderung", "ungestoert")),
+                "ja" if z.erfuellt else "nein", z.besser or "–"])
+    return zeilen
+
+
+def zeilen_wand(zt: pd.DataFrame, raum: str, namen: list[str]) -> list[list[str]]:
+    """Je Puls eines Raums: Luft und Wand im Zustand des Filters und die nachgerechnete
+    Spitze, je Variante nebeneinander."""
+    g = zt[(zt["raum"] == raum) & zt["variante"].isin(namen)]
+    if g.empty:
+        return []
+    je = lambda spalte: g.pivot_table(index="beginn", columns="variante", values=spalte,
+                                      aggfunc="first")
+    wand, spitze = je("wand"), je("heute_spitze")
+    basis = g[g["variante"] == namen[0]].set_index("beginn")
+    zeilen = []
+    for beginn in sorted(basis.index):
+        z = basis.loc[beginn]
+        hole = lambda t, n, b=beginn: t.loc[b, n] if n in t.columns and b in t.index else None
+        zeilen.append([f"{pd.Timestamp(beginn):%d.%m. %H:%M}", z["art"], _z(z["luft"], 2),
+                       *(_z(hole(wand, n), 2) for n in namen),
+                       *(_z(hole(spitze, n), 2) for n in namen), _z(z["spitze_gem"], 1)])
+    return zeilen
+
+
+def zeilen_luft_wand(zt: pd.DataFrame, namen: list[str]) -> list[list[str]]:
+    """Je Variante, Raum und Art: mittlerer Abstand Luft − Wand im Zustand des Filters."""
+    zeilen = []
+    for name in namen:
+        for (raum, a), g in zt[zt["variante"] == name].groupby(["raum", "art"], sort=False):
+            d = (g["luft"] - g["wand"]).dropna()
+            if len(d):
+                zeilen.append([name, raum, a, str(len(d)), _z(float(d.mean()), 2, " K", True),
+                               _z(float(d.max()), 2, " K", True)])
+    return zeilen
+
+
 def bericht() -> Path:
-    namen = [n for n in VARIANTEN if hp._wf_vorhanden(n)]
+    namen = [n for n in ZU_A if hp._wf_vorhanden(n)]
+    namen_d = [n for n in ZU_D if hp._wf_vorhanden(n)]
     tage = sorted(wf.lade(V_BASIS)["testtag"].unique()) if hp._wf_vorhanden(V_BASIS) else []
     t = ["# Folgepulse: warum wird der Raum wärmer als vorhergesagt?", "", db.stand_zeile(), "",
          ("Persönliche Daten: Die Liste der Pulse zeigt echte Verläufe. Dieser Bericht bleibt "
@@ -471,23 +549,7 @@ def bericht() -> Path:
                "nur mit den Tagen davor. Hauptkennzahl: mittlere Abweichung nach 60 min, Starts "
                "mit Änderung, ohne gestörte Starts. „Nicht schlechter“ nach der "
                "Aktivierungsregel (obere 90-%-Grenze höchstens +0,02 K)."), ""]
-        zeilen = []
-        for name in namen:
-            for z in fw.vergleich(name).itertuples():
-                if z.raum == "alle":
-                    continue
-                zeilen.append([
-                    name, z.raum, _z(z.haupt_basis, 3, " K"), _z(z.haupt, 3, " K"),
-                    _z(100 * z.stufe1_basis, 0, " %"), _z(100 * z.stufe1, 0, " %"), str(z.n),
-                    *(f"{_z(getattr(z, f'{s}_diff'), 3, vz=True)} "
-                      f"({_z(getattr(z, f'{s}_von'), 3, vz=True)} bis "
-                      f"{_z(getattr(z, f'{s}_bis'), 3, vz=True)})"
-                      for s in ("ruhig", "aenderung", "ungestoert")),
-                    "ja" if z.erfuellt else "nein", z.besser or "–"])
-        t += _tab(["Variante", "Raum", "Abweichung Basis", "Variante", "Stufe 1 Basis",
-                   "Variante", "Starts", "Differenz ruhig (90 %)",
-                   "Differenz mit Änderung (90 %)", "Differenz ungestört (90 %)",
-                   "nicht schlechter", "besser in"], zeilen)
+        t += _tab(KOPF_VERGLEICH, zeilen_vergleich(namen))
     else:
         t += ["Noch kein Walk-Forward der Varianten gerechnet.", ""]
     alle = _lade("werte").get("varianten") or {}
@@ -496,7 +558,8 @@ def bericht() -> Path:
               ("Wert der Maximum-Likelihood-Schätzung → Wert nach dem Nachtraining. tau_hk: "
                "Abkühlzeit des Heizkörpers; r_h: Heizkörper im Verhältnis zur Luft; tau_lade: "
                "Ladezeit; γ: Exponent der Ventilkennlinie; tau_lw, r_w: Kopplung und Größe der "
-               "Wand."), ""]
+               "Wand; q_h, q_a, q_w: Prozessrauschen von Heizkörper, Luft und Wand (Stellgrößen "
+               "des Filters)."), ""]
         t += _tab(["Variante", "Raum", *GROESSEN, "am Rand"],
                   [[name, k, *(f"{_z(e['werte_ml'].get(n, e['werte'].get(n)), 2)} → "
                                f"{_z(e['werte'].get(n), 2)}" for n in GROESSEN),
@@ -510,8 +573,8 @@ def bericht() -> Path:
         t += ["### Eigene Pulse nachgerechnet, nach Art des Pulses", "",
               ("Je Puls das Modell seines Tages (trainiert nur mit den Tagen davor), Vorhersage "
                "ab der Minute des Pulsbeginns, Fenster wie bei der Messung; die Nachrechnung "
-               "kennt auch spätere Pulse im Fenster. Die Varianten T1/T2 gibt es nur in den "
-               f"Räumen {', '.join(RAEUME_T)}; {', '.join(WEITERE)} stammen aus der "
+               "kennt auch spätere Pulse im Fenster. Die Varianten T und Q stehen nur für die "
+               f"Räume, in denen sie gerechnet wurden; {', '.join(WEITERE)} stammen aus der "
                "Fremdwärme-Prüfung (gerechnet auf dem alten Raster)."), ""]
         for raum in RAEUME:
             z = zeilen_pulse(tabellen, raum)
@@ -519,8 +582,10 @@ def bericht() -> Path:
                 t += [f"#### {raum}", "", *_tab(kopf, z)]
     # ---- b) Fühlerstufen
     zu = _lade("zustand")
-    zt = pd.DataFrame(zu.get("zeilen") or [])
-    zt = _zahlen(zt) if len(zt) else zt
+    alle_zt = pd.DataFrame(zu.get("zeilen") or [])
+    if len(alle_zt):
+        alle_zt = _zahlen(alle_zt.assign(variante=alle_zt.get("variante", V_BASIS)))
+    zt = alle_zt[alle_zt["variante"] == V_BASIS] if len(alle_zt) else alle_zt
     t += ["## b) Fühlerstufen: Zustand des Filters bei der Entscheidung", ""]
     if len(zt):
         t += [("Je Puls läuft der Filter wie im Planer bis zur Minute der Entscheidung (Modell "
@@ -574,6 +639,27 @@ def bericht() -> Path:
         t += [("Eigene Pulse aller Räume, Modell trainiert auf dem alten und dem neuen Raster "
                "(die Eingänge der Nachrechnung sind in beiden Fällen sekundengenau):"), "",
               *_tab(kopf, zeilen_pulse(beide, None))]
+    # ---- d) Wand nach dem Aufheizen
+    t += ["## d) Wand nach dem Aufheizen: Wohin bucht der Filter den Fehler?", "",
+          ("Bleibt der Raum beim Aufheizen hinter der Vorhersage, muss der Filter das erklären. "
+           "Senkt er dafür die Wand, erwartet das Modell danach einen großen Verlust an die "
+           "Wand: Der Planer hält mit zu großen Pulsen dagegen, und der Raum wird wärmer als "
+           "vorhergesagt. „Luft − Wand“: Abstand im Zustand des Filters bei der Entscheidung."),
+          ""]
+    if len(zt):
+        t += _tab(["Variante", "Raum", "Art", "Pulse", "Luft − Wand (Mittel)", "größter"],
+                  zeilen_luft_wand(alle_zt, [V_BASIS, *namen_d]))
+    if namen_d:
+        t += _tab(KOPF_VERGLEICH, zeilen_vergleich(namen_d))
+        reihe = [V_BASIS, *namen_d]
+        for raum in RAEUME:
+            z = zeilen_wand(alle_zt, raum, reihe) if len(alle_zt) else []
+            if z:
+                t += [f"### {raum}: Wand und nachgerechnete Spitze je Variante", "",
+                      *_tab(["Beginn", "Art", "Luft (Basis)", *(f"Wand {n}" for n in reihe),
+                             *(f"Spitze {n}" for n in reihe), "gemessen"], z)]
+    else:
+        t += ["Die Varianten Q1/Q2 sind noch nicht gerechnet.", ""]
     # ---- Liste
     if len(zt):
         t += ["## Zustand je Puls", "",
@@ -601,7 +687,7 @@ def lauf(eng, schritte: list[str], namen: list[str] | None = None,
         elif s == "werte":
             ausgabe(f"Werte: {werte(namen, raeume, kerne, ausgabe)}")
         elif s == "pulse":
-            ausgabe(f"Pulse: {pulse(namen, kerne, ausgabe)}")
+            ausgabe(f"Pulse: {pulse(kerne, ausgabe)}")
         elif s == "zustand":
             ausgabe(f"Zustand: {zustand(list(RAEUME), kerne, ausgabe)}")
         elif s == "bericht":

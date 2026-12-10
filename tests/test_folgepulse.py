@@ -65,6 +65,9 @@ def test_rezepte_der_varianten(monkeypatch) -> None:
     assert t1.name == "Basis+T1" and t1.start["prior_tau_hk_frei"] == 1.0
     assert (t2.start["prior_tau_hk_von"], t2.start["prior_tau_hk_bis"]) == fo.T2_BEREICH
     assert t1.struktur == t2.struktur == "LHWTs" and t2.start["tau_hk"] == 33.0
+    q1, q2 = fo.rezepte("Basis+Q1")["WZ"], fo.rezepte("Basis+Q2")["WZ"]
+    assert q1.start["q_w"] == fo.fw.Q_W_FEST and "q_w" in q1.fest
+    assert set(fo.RAUSCHEN) <= set(q2.nachtraining_fest) and "q_w" not in q2.fest
     assert fo.rezepte(fo.V_ALT)["WZ"].name == fo.V_ALT
     assert fo.rezepte(fo.V_BASIS)["WZ"].name == fo.V_BASIS
     assert "prior_tau_hk_frei" not in basis["WZ"].start  # die aktiven Rezepte bleiben
@@ -159,8 +162,9 @@ def test_bericht_aus_abgelegten_dateien(tmp_path, monkeypatch, kw) -> None:
     m = _modell(kw)
     s = 2600
     zeilen = fo.zustand_zeilen(d, m, _pulse(d, [s, s + 25]))
+    zweite = [z | {"variante": "Basis+Q1", "wand": z["wand"] + 1.0} for z in zeilen]
     (tmp_path / "zustand.json").write_text(json.dumps({
-        "zeilen": fo._json(pd.DataFrame(zeilen)),
+        "zeilen": fo._json(pd.DataFrame([*zeilen, *zweite])),
         "innovationen": {"WZ": [{"klasse": "fallend", "n": 3, "mittel": -0.05,
                                  "median": -0.04, "positiv": 0.0}]}}), encoding="utf-8")
     pulse = [{"raum": "WZ", "art": a, "fehler": f, "fehler_stufen": round(f / 0.2)}
@@ -178,6 +182,15 @@ def test_bericht_aus_abgelegten_dateien(tmp_path, monkeypatch, kw) -> None:
     assert "## b) Fühlerstufen" in text and "| WZ | fallend | 3 | -0,050 K |" in text
     assert "## Zustand je Puls" in text and "Folgepuls" in text
     assert "Kein Vergleich möglich" in text  # ohne Walk-Forward kein Raster-Vergleich
+    # d) Wand: Abstand Luft − Wand je Variante und die Tabelle je Puls
+    assert "## d) Wand nach dem Aufheizen" in text and "Q1/Q2 sind noch nicht gerechnet" in text
+    alle_zt = fo._zahlen(pd.DataFrame(fo._json(pd.DataFrame([*zeilen, *zweite]))))
+    abstand = fo.zeilen_luft_wand(alle_zt, [fo.V_BASIS, "Basis+Q1"])
+    assert {z[0] for z in abstand} == {fo.V_BASIS, "Basis+Q1"}
+    wand = fo.zeilen_wand(alle_zt, "WZ", [fo.V_BASIS, "Basis+Q1"])
+    assert len(wand) == 2 and len(wand[0]) == 8
+    assert float(wand[0][4].replace(",", ".")) == pytest.approx(
+        float(wand[0][3].replace(",", ".")) + 1.0, abs=0.011)
     assert fo.zeilen_pulse({"x": pd.DataFrame(pulse)}, "KU") == []
 
 
