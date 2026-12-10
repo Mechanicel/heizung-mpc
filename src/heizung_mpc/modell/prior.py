@@ -144,13 +144,17 @@ def strafe_tau_gemeinsam(tau_gem: float | None) -> float:
 
 def priors_raum(struktur: str, g: dict | None, skala_verlust: float | None,
                 zusatz: tuple[str, ...] = (), skala_hk: float | None = None,
-                tau_hk_gem: float | None = None, gamma_gem: float | None = None) -> list[Prior]:
+                tau_hk_gem: float | None = None, gamma_gem: float | None = None,
+                tau_hk_bereich: tuple[float, float] | None = None,
+                tau_hk_frei: bool = False) -> list[Prior]:
     """Priors eines Raums. `skala_verlust` = gemeinsamer Maßstab (1/min je Außenwand);
     ohne Gebäudedaten oder Maßstab entfällt der Verlust-Prior. Mit `skala_hk` (Maßstab c)
     und Größenangabe ersetzt der Prior nach Größe den schwachen Prior von `r_h`; mit
     `tau_hk_gem` gilt für die Abkühlzeit die schmale Abweichung vom gemeinsamen Wert, mit
     `gamma_gem` für den Exponenten der Ventilkennlinie ein Prior um den gemeinsamen Wert
-    (ohne Angabe bleibt γ wie bisher ohne Prior)."""
+    (ohne Angabe bleibt γ wie bisher ohne Prior). Versuche zur Abkühlzeit des Heizkörpers:
+    `tau_hk_bereich` = (von, bis) in Minuten als ±2 Standardabweichungen statt 20–60 min,
+    `tau_hk_frei` = ganz ohne Prior (es gelten nur die weiten Grenzen)."""
     s = rm.STRUKTUREN[struktur]
     namen = (*s.parameter, *zusatz)
     start = {p.name: p.start for p in rm.PARAMETER}
@@ -160,7 +164,13 @@ def priors_raum(struktur: str, g: dict | None, skala_verlust: float | None,
     if nach_groesse:
         pr.append(Prior("r_h", skala_hk * hk_gewicht(g), SD_HK_GROESSE,
                         "gemeinsamer Maßstab × Heizkörpergröße / Raumvolumen"))
-    if "tau_hk" in namen and tau_hk_gem:
+    if "tau_hk" in namen and tau_hk_frei:
+        pass
+    elif "tau_hk" in namen and tau_hk_bereich:
+        lo, hi = tau_hk_bereich
+        pr.append(Prior("tau_hk", math.sqrt(lo * hi), math.log(hi / lo) / 4.0,
+                        f"Abkühlzeit Heizkörper {lo:g}–{hi:g} min (Versuch)"))
+    elif "tau_hk" in namen and tau_hk_gem:
         pr.append(Prior("tau_hk", tau_hk_gem, SD_TAU_SCHMAL,
                         "gemeinsame Abkühlzeit, schmale Abweichung je Raum"))
     elif "tau_hk" in namen:

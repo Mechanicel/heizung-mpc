@@ -115,6 +115,10 @@ class RaumDaten:
     # Öffnungsanteil: Anteil der Minute, in dem das Ventil offen war (0 … 1); `u` ist dann die
     # Öffnung in dieser Zeit. None: `u` gilt für die ganze Minute (Zustand zum Minutenbeginn)
     anteil: np.ndarray | None = None
+    # `y`, `sigma` und `richtung` gelten, wie sie hier stehen: Auch ein Modell, das sonst
+    # zusätzliche Minuten als Messung nimmt (Lüften, Kalibrier-Stoß), bildet sie nicht neu aus
+    # dem Minutenraster. Für Messungen, die es im Raster nicht gibt (gehaltener Wert im Regler).
+    messung_fest: bool = False
     # nicht Teil des Konstruktors: jede Kopie (ausschnitt, dataclasses.replace) beginnt leer
     speicher: Arbeitsspeicher = field(default_factory=Arbeitsspeicher, init=False, repr=False,
                                       compare=False)
@@ -132,7 +136,7 @@ class RaumDaten:
                          None if self.t_nb is None else self.t_nb[m],
                          None if self.abschnitt is None else self.abschnitt[m],
                          None if self.leerweg is None else self.leerweg[m],
-                         None if self.anteil is None else self.anteil[m])
+                         None if self.anteil is None else self.anteil[m], self.messung_fest)
 
     @property
     def u_mittel(self) -> np.ndarray:
@@ -165,7 +169,8 @@ class RaumDaten:
             rand(self.nachbarn()) if n else None,
             None if self.abschnitt is None else rand(self.abschnitt),
             None if self.leerweg is None else rand(self.leerweg),
-            None if self.anteil is None else np.concatenate([self.anteil, np.zeros(minuten)]))
+            None if self.anteil is None else np.concatenate([self.anteil, np.zeros(minuten)]),
+            self.messung_fest)
 
     def nachbarn(self) -> np.ndarray:
         if self.t_nb is not None:
@@ -181,7 +186,7 @@ class RaumDaten:
         Mit `lueften` zählen alle Minuten mit Lüften (Fensterkontakt, „Lüften vermutet“) als
         Messung: für Modelle, die das Lüften nur aus dem eigenen Fühler erkennen (ohne
         Kontakt lässt sich im Betrieb keine Minute ausnehmen)."""
-        if not (fenster or kalibrierung or lueften):
+        if self.messung_fest or not (fenster or kalibrierung or lueften):
             return self.y, self.sigma, self.richtung
         return self.speicher.zuletzt(
             f"messung{int(fenster)}{int(kalibrierung)}{int(lueften)}", None,

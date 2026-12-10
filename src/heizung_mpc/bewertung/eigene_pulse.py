@@ -19,9 +19,10 @@ obere Grenze, Verlauf). Hier steht das neben den Meldungen des Fühlers.
   Grund in der Liste.
 - **Folgepuls:** Der vorige Puls des Raums endete höchstens `FOLGE_MIN` Minuten vor dem
   Beginn – seine Wärme kommt noch an und überlagert sich.
-- **Folgepuls-Sperre:** Seit `SPERRE_AB` kommt nach einem Puls 30 min lang kein neuer,
-  solange der Fühler mindestens das Soll meldet. Die Tabellen stehen deshalb getrennt für
-  die Pulse davor und seither.
+- **Verlauf je Tag:** Die Haltepulse stehen zusätzlich je Tag, einzeln gegen Folgepuls –
+  daran zeigt sich, ob ein Fehler bei Folgepulsen noch besteht, wenn das Modell weiter
+  gelernt hat. (Eine Folgepuls-Sperre galt nur am 10.12. von 20:06 bis 20:27 Uhr; sie ist
+  abgeschaltet, PLAN.md.)
 - **Im Minutenraster:** Mit dem Öffnungsanteil (`offen_anteil`) steht jeder Puls
   sekundengenau im Raster. Der Bericht weist für jeden Puls die offenen Sekunden nach – auch
   für die, die im Zustand zum Minutenbeginn fehlen.
@@ -50,9 +51,6 @@ FOLGE_MIN = 30  # voriger Puls endete höchstens so viele Minuten vorher: Folgep
 STUFE = 0.2  # Raster des Fühlers in K
 AUFHEIZEN_AB = 0.5  # so viel unter dem Soll (geschätzt): Aufheizen, sonst Halten
 AM_SOLL = 0.1  # höchstens so viel unter dem Soll: „am Soll“
-# seit diesem Neustart des Reglers gilt die Folgepuls-Sperre (Entscheidung des Nutzers)
-SPERRE_AB = pd.Timestamp("2026-12-10 20:05:53", tz=TZ)
-ZEITRAEUME = ("vor der Sperre", "seit der Sperre")
 ZIEHUNGEN = 2000
 MIN_FUER_INTERVALL = 3
 OEFFNUNG_KLASSEN = ((40, "bis 40 %"), (70, "über 40 bis 70 %"), (100, "über 70 %"))
@@ -195,7 +193,7 @@ def werte_alle(pulse: pd.DataFrame, raster: dict[str, pd.DataFrame]) -> pd.DataF
     unter = alle["soll"] - alle["temperatur"]
     alle["lage"] = np.where(unter >= AUFHEIZEN_AB, LAGEN[2],
                             np.where(unter <= AM_SOLL, LAGEN[0], LAGEN[1]))
-    alle["zeitraum"] = np.where(alle["beginn"] >= SPERRE_AB, ZEITRAEUME[1], ZEITRAEUME[0])
+    alle["tag"] = alle["beginn"].dt.strftime("%d.%m.")
     return alle.sort_values(["raum", "beginn"]).reset_index(drop=True)
 
 
@@ -254,7 +252,7 @@ def _reihenfolge(t: pd.DataFrame, nach: list[str]) -> pd.DataFrame:
     """Zeilen in fester Reihenfolge: Räume wie in der Konfiguration, Klassen aufsteigend."""
     ordnung = {"raum": list(RAEUME), "oeffnung_klasse": [n for _, n in OEFFNUNG_KLASSEN],
                "dauer_klasse": [n for _, n in DAUER_KLASSEN], "lage": list(LAGEN),
-               "folge": [False, True], "zeitraum": list(ZEITRAEUME)}
+               "folge": [False, True], "tag": sorted(t["tag"].unique()) if "tag" in t else []}
     rang = lambda spalte: t[spalte].map(
         lambda v: ordnung[spalte].index(v) if v in ordnung.get(spalte, []) else 99)
     return t.assign(**{f"_{s}": rang(s) for s in nach}).sort_values(
@@ -316,16 +314,13 @@ def bericht(alle: pd.DataFrame) -> Path:
                   if len(gross) else "keine")
                + ". Seit den Öffnungskosten (10.12.) wählt der Planer sie kaum noch; die "
                "Zeilen „über 70 %“ beschreiben deshalb nur diese Tage."), "",
-              "## Vor und seit der Folgepuls-Sperre", "",
-              (f"Seit {SPERRE_AB:%d.%m. %H:%M} kommt nach einem Puls {FOLGE_MIN} min lang kein "
-               "neuer, solange der Fühler mindestens das Soll meldet. Folgepulse gibt es "
-               "seither nur noch, wenn der Fühler unter dem Soll meldet."), "",
-              "### Je Raum und Öffnung", "",
-              *_zeilen(alle, ["zeitraum", "raum", "oeffnung_klasse"],
-                       ["Zeitraum", "Raum", "Öffnung"]),
-              "### Je Raum: einzelner Puls gegen Folgepuls (ohne Aufheizen)", "",
-              *_zeilen(alle[alle["lage"] != LAGEN[2]], ["zeitraum", "raum", "folge"],
-                       ["Zeitraum", "Raum", "Folgepuls"]),
+              "## Verlauf je Tag: einzelner Haltepuls gegen Folgepuls", "",
+              (f"Nur Pulse, die nicht „Aufheizen“ sind. Folgepuls: Der vorige Puls des Raums "
+               f"endete höchstens {FOLGE_MIN} min vorher – seine Wärme überlagert sich. Diese "
+               "Tabelle ist die Kennzahl dafür, ob das Modell die Überlagerung gelernt hat: "
+               "Der Fehler der Folgepulse soll sich dem der einzelnen Pulse nähern."), "",
+              *_zeilen(alle[alle["lage"] != LAGEN[2]], ["raum", "tag", "folge"],
+                       ["Raum", "Tag", "Folgepuls"]),
               "## Je Raum", "", *_zeilen(alle, ["raum"], ["Raum"]),
               "## Je Raum und Öffnung", "",
               *_zeilen(alle, ["raum", "oeffnung_klasse"], ["Raum", "Öffnung"]),

@@ -112,6 +112,12 @@ class Vorgaben:
     # 2,3 s kürzer als befohlen (5 bis 95 %: 1,2 bis 4,1 s).
     verzug_auf_s: float = 3.6
     verzug_zu_s: float = 1.3
+    # Befund vom 10.12.: Der gehaltene Fühlerwert (alle 5 min als schwache Messung) und der
+    # Rand des Fühlerbands kommen bei Modellen mit Lüften-Baustein (WZ, SZ) gar nicht im
+    # Filter an, weil diese Modelle ihre Messungen aus dem Minutenraster bilden. Mit True
+    # gelten sie in allen Räumen. Standard aus = Verhalten wie bisher; einschalten nur mit
+    # dem OK des Nutzers (ändert die Zustandsschätzung in WZ und SZ).
+    gehalten_immer: bool = False
     auskuehlschutz: float = 1.5  # K unter Soll: heizen auch in der Nachtpause
     pause_a: float = 0.1  # a(t) darunter: Nachtpause der Hausheizung laut Modell
     rueckblick_stunden: float = 36.0  # so weit zurück läuft der Filter vor dem Planen
@@ -224,6 +230,30 @@ def zyklus_kosten(mu: np.ndarray, oben: np.ndarray, beginn: np.ndarray, ziel: fl
     return kosten, ende + 1, k_spitze + 1, spitze, hoechste
 
 
+def mit_regel_messungen(d: RaumDaten, jetzt: int | None = None, gehalten: bool = True,
+                        fest: bool = False) -> RaumDaten:
+    """Die Messungen, mit denen der Regler den Zustand schätzt: alle Meldungen des Fühlers
+    (nicht nur die des Trainings). In der letzten Stunde vor `jetzt` (Index, Standard: letzte
+    Minute) zählt der gehaltene Wert alle 5 min als schwache Messung: Ohne neue Meldung liegt
+    der Raum weniger als eine Stufe neben der letzten – der Filter soll davon nicht
+    wegdriften. `gehalten=False` lässt diese Messungen weg (Gegenprobe im Labor).
+
+    ACHTUNG: Ein Modell mit Lüften-Baustein (`k_fenster`, heute WZ und SZ) bildet seine
+    Messungen selbst aus dem Minutenraster – der gehaltene Wert kommt dort nur an, wenn
+    `fest` gesetzt ist (`RaumDaten.messung_fest`). Im Regler steuert das die Vorgabe
+    `gehalten_immer` (Standard aus: Verhalten wie bisher)."""
+    alle = np.ones(len(d.u), dtype=bool)
+    y, sigma, richtung = messungen(pd.Series(d.fuehler), pd.Series(alle), mit_richtung=True)
+    n = len(y) if jetzt is None else jetzt + 1
+    if gehalten:
+        wert = pd.Series(d.fuehler).ffill().to_numpy()
+        for i in range(max(n - 60, 0), n, 5):
+            if np.isnan(y[i]) and np.isfinite(wert[i]):
+                y[i], sigma[i], richtung[i] = wert[i], SIGMA_STUFE, 0.0
+    return dataclasses.replace(d, y=y, sigma=sigma, richtung=richtung, fit_ok=alle,
+                               messung_fest=fest)
+
+
 def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
           v: Vorgaben | None = None, seit_puls_min: float | None = None,
           versatz_s: float = 60.0) -> Entscheidung:
@@ -241,17 +271,7 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
     u_min, u0 = untergrenze(d, m, v)  # auf allen Daten: Kalibrierungen der letzten Tage
     d = d.ausschnitt(ende - pd.Timedelta(hours=v.rueckblick_stunden),
                      ende + pd.Timedelta(minutes=1))
-    # zum Regeln alle Meldungen des Fühlers (nicht nur die des Trainings)
-    alle = np.ones(len(d.u), dtype=bool)
-    y, sigma, richtung = messungen(pd.Series(d.fuehler), pd.Series(alle), mit_richtung=True)
-    # In der letzten Stunde zählt der gehaltene Wert alle 5 min als schwache Messung: Ohne neue
-    # Meldung liegt der Raum weniger als eine Stufe neben der letzten – der Filter soll davon
-    # nicht wegdriften
-    gehalten = pd.Series(d.fuehler).ffill().to_numpy()
-    for i in range(max(len(y) - 60, 0), len(y), 5):
-        if np.isnan(y[i]) and np.isfinite(gehalten[i]):
-            y[i], sigma[i], richtung[i] = gehalten[i], SIGMA_STUFE, 0.0
-    d = dataclasses.replace(d, y=y, sigma=sigma, richtung=richtung, fit_ok=alle)
+    d = mit_regel_messungen(d, fest=v.gehalten_immer)
     s = len(d.u) - 1
     h = v.horizont_min
     ext = d.verlaengere(h + 2)
@@ -275,7 +295,8 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
         y2, sigma2 = ext.y.copy(), ext.sigma.copy()
         y2[s], sigma2[s] = float(np.clip(xs[s, ia], letzte - 0.2, letzte + 0.2)), 0.03
         ext = dataclasses.replace(ext, y=y2, sigma=sigma2,
-                                  fit_ok=np.ones(len(ext.u), dtype=bool))
+                                  fit_ok=np.ones(len(ext.u), dtype=bool),
+                                  messung_fest=v.gehalten_immer)
         (_ll, _n, xs, ps, _i, _sv), a_arr = m.lauf(ext, keine, True)
     temperatur = float(xs[s, ia])
 

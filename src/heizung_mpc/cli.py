@@ -313,6 +313,17 @@ def _fremdwaerme_pruefung(args) -> int:
     return 0
 
 
+def _folgepuls_pruefung(args) -> int:
+    """Folgepulse: Abkühlzeit des Heizkörpers, Fühlerstufen, Minutenraster; nur Labor."""
+    from . import folgepulspruefung
+    from .konfig import nur_dev
+
+    nur_dev("Die Prüfung der Folgepulse")
+    folgepulspruefung.lauf(_engine(), args.schritte, args.varianten, args.raeume,
+                           kerne=args.kerne, ausgabe=_ausgabe)
+    return 0
+
+
 def _regler(args) -> int:
     """Direkte Steuerung mit dem Modell: der Dienst (PLAN.md). Ohne private Konfiguration der
     Helfer oder mit --probe wird nur geplant und protokolliert, nichts geschrieben."""
@@ -644,6 +655,16 @@ def _parser() -> argparse.ArgumentParser:
                    choices=("walkforward", "werte", "pulse", "bericht"))
     p.add_argument("--varianten", nargs="*", default=[],
                    help="z. B. Basis+K1 Basis+W2 (Standard: alle)")
+    p.add_argument("--kerne", type=int, default=4)
+    p = befehl("folgepuls-pruefung", _folgepuls_pruefung, "Folgepulse: Abkühlzeit des "
+               "Heizkörpers (frei, Prior 60–90 min), Zustand des Filters bei der Entscheidung, "
+               "Fühlerstufen, Minutenraster; nur Labor")
+    p.add_argument("--schritte", nargs="+", default=["bericht"],
+                   choices=("walkforward", "werte", "pulse", "zustand", "bericht"))
+    p.add_argument("--varianten", nargs="*", default=[],
+                   help="Basis+T1 Basis+T2 (Standard: beide)")
+    p.add_argument("--raeume", nargs="*", default=[],
+                   help="Räume für die Varianten (Standard: WZ)")
     p.add_argument("--kerne", type=int, default=4)
     p = befehl("kandidaten", _kandidaten, "Bausteine je Raum kombinieren, je Raum auswählen, "
                "laufend bewerten, im Labor aktiv schalten; nur Labor")
