@@ -363,6 +363,61 @@ def test_abbruch_bei_ueberschwingen_nur_nach_eigenem_heizen() -> None:
     assert abbruch.pruefe(_lage(fuehler=genau, modell_puls=puls)) is None
 
 
+def test_abbruch_steigt_ohne_puls_ventil_pruefen() -> None:
+    """Ohne eigenen Puls über Soll + 0,6 K gestiegen: Ventil prüfen (z. B. undicht nach einer
+    Kalibrierung). Fremdwärme, Lüften, Kochen und ein gesenktes Soll lösen nicht aus."""
+    n = 300
+    zu = np.zeros(n, bool)
+    steigt = np.full(n, 20.0)
+    steigt[-60:], steigt[-30:] = 20.4, 20.8  # in 60 min um 0,8 K, ohne Heizen
+    grund = abbruch.pruefe(_lage(fuehler=steigt, heizt=zu))
+    assert grund.startswith(abbruch.STEIGT) and "20,8 °C bei Soll 20,0 °C" in grund
+    assert "+0,8 K in 90 min" in grund
+    assert abbruch.pruefe(_lage(fuehler=steigt)) is None  # ohne Angabe zum Heizen: nichts
+    # nur 0,6 K über dem Soll (Fremdwärme im Arbeitszimmer): noch nicht
+    wenig = np.full(n, 20.0)
+    wenig[-60:], wenig[-30:] = 20.4, 20.6
+    assert abbruch.pruefe(_lage(fuehler=wenig, heizt=zu)) is None
+    # warm, aber nicht gestiegen (z. B. Soll in der Nacht gesenkt, Raum kühlt langsam ab)
+    soll = np.full(n, 20.0)
+    soll[-200:] = 17.0
+    assert abbruch.pruefe(_lage(fuehler=np.full(n, 19.8), soll=soll, heizt=zu)) is None
+    # Soll erst vor 30 min gesenkt: Maßstab ist das höchste Soll der letzten 90 min
+    soll_spaet = np.full(n, 21.0)
+    soll_spaet[-30:] = 17.0
+    assert abbruch.pruefe(_lage(fuehler=steigt, soll=soll_spaet, heizt=zu)) is None
+    # gelüftet (Erholung danach) oder gekocht in den letzten zwei Stunden
+    marke = zu.copy()
+    marke[-110:-100] = True
+    assert abbruch.pruefe(_lage(fuehler=steigt, heizt=zu, lueften=marke)) is None
+    assert abbruch.pruefe(_lage(fuehler=steigt, heizt=zu, kochen=marke)) is None
+    # in den letzten 90 min war das Ventil offen oder lief ein eigener Puls
+    offen = zu.copy()
+    offen[-80:-78] = True
+    assert abbruch.pruefe(_lage(fuehler=steigt, heizt=offen)) is None
+    assert "Überschwingen" in abbruch.pruefe(_lage(fuehler=steigt, heizt=offen,
+                                                   modell_puls=offen))
+    # das Modell steuert erst seit einer Stunde: davor kann der Blueprint geheizt haben
+    seit = np.ones(n, bool)
+    seit[:-60] = False
+    assert abbruch.pruefe(_lage(fuehler=steigt, heizt=zu, gesteuert=seit)) is None
+
+
+def test_ventil_hinweis_nennt_motorspannung_und_letzte_kalibrierung() -> None:
+    import dataclasses
+
+    d = _daten()
+    abschnitt = np.zeros(len(d.u), dtype=np.int64)
+    abschnitt[700:] = 1  # eine Kalibrierung um 17:40
+    d = dataclasses.replace(d, abschnitt=abschnitt)
+    text_ = dienst.ventil_hinweis(
+        {"motor_mv": 1432.0, "motor_gemeldet": "2030-01-07T16:41:10+00:00"}, d)
+    assert text_ == ("Motorspannung zuletzt 1432 mV (gemeldet 07.01. 17:41), "
+                     "letzte Kalibrierung 07.01. 17:40")
+    ohne = dienst.ventil_hinweis({"motor_mv": float("nan"), "motor_gemeldet": None}, _daten())
+    assert ohne == "Motorspannung unbekannt, keine Kalibrierung im Datenbestand"
+
+
 def test_abbruch_bei_zwei_stunden_zu_kalt_mit_ausnahmen() -> None:
     kalt = np.full(300, 20.0)
     kalt[-125:] = 19.5

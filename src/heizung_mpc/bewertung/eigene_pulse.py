@@ -334,6 +334,9 @@ def bericht(alle: pd.DataFrame) -> Path:
               (f"Nur Pulse, die nicht „Aufheizen“ sind. Folgepuls: Der vorige Puls des Raums "
                f"endete höchstens {FOLGE_MIN} min vorher (Überlagerung)."), "",
               *_zeilen(alle[alle["lage"] != LAGEN[2]], ["raum", "folge"], ["Raum", "Folgepuls"]),
+              "### Je Raum, Öffnung und einzeln/Folgepuls", "",
+              *_zeilen(alle[alle["lage"] != LAGEN[2]], ["raum", "oeffnung_klasse", "folge"],
+                       ["Raum", "Öffnung", "Folgepuls"]),
               "## Alle Räume zusammen", "",
               *_zeilen(alle, ["oeffnung_klasse"], ["Öffnung"]),
               *_zeilen(alle, ["lage"], ["Lage"]),

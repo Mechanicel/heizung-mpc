@@ -30,7 +30,8 @@ uv run heizung-mpc aktualisieren   # export → aufbereiten → bewerten (tägli
 
 uv run heizung-mpc export          # nur Neues aus HA holen (inkrementell, ohne Doppelte)
 uv run heizung-mpc standort        # Standort für die Sonnenhöhe nach privat/config/standort.toml
-uv run heizung-mpc aufbereiten     # Minutenraster je Raum, nur der neue Zeitraum (--voll: alles)
+uv run heizung-mpc aufbereiten     # Minutenraster je Raum, nur der neue Zeitraum (--voll: alles,
+                                   # --ab 2026-12-09T21:32: alles ab diesem Zeitpunkt)
 uv run heizung-mpc fit             # Raummodell schätzen (dauert ~20 min), danach bewerten
 uv run heizung-mpc bewerten        # Vorhersagetest mit den aktiven Modellen; neue Tage kommen
                                    # automatisch als Testtage dazu (--kalibrieren: Intervalle neu)
@@ -67,6 +68,8 @@ src/heizung_mpc/
   mappruefung.py       Labor: MAP mit Gebäude-Priors, mehrere Startpunkte
   heizkoerperpruefung.py  Labor: Heizkörper-Priors nach Größe (Basis 2, B1, B2), Bewertung
   stoerprofilpruefung.py  Labor: Baustein „Störprofil“ (Zusatzwärme je Uhrzeit) prüfen
+  folgepulspruefung.py    Labor: Folgepulse – Abkühlzeit des Heizkörpers (frei, Prior 60–90 min),
+                          Zustand des Filters bei der Entscheidung, Fühlerstufen, Minutenraster
   fremdwaermepruefung.py  Labor: Ventilkennlinie (Sättigung, gemeinsames γ) und Fremdwärme
                        von innen (Tagesprofil, Störzustand) prüfen, eigene Pulse nachrechnen
   kandidaten.py        Labor: Bausteine je Raum kombinieren, Auswahl je Raum, laufende
@@ -81,7 +84,8 @@ src/heizung_mpc/
     export.py         Verlauf inkrementell nach `rohwerte`
     archiv.py         optionales Parquet-Archiv (schreiben, importieren, prüfen)
     aufbereitung.py   Minutenraster mit Markierungen (Lüften, Kochen, Ausschlüsse, fit_ok)
-    ventil.py         Ventilzustände: Kalibrierungen, Leck-Regel
+    ventil.py         Ventilzustände: Kalibrierungen, Leck-Regel; Öffnungsanteil je Minute aus
+                      Schaltzeitpunkten (dieselbe Rechnung für Raster und Planer)
     sonne.py          Sonnenhöhe
     bericht.py        Plausibilitätsbericht über die Rohdaten
   db/               PostgreSQL

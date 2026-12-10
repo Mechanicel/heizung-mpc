@@ -122,5 +122,10 @@ def test_bericht_schreibt_datei(tmp_path, monkeypatch) -> None:
     assert "3 Pulse" in text and "davon 2 gewertet" in text and "1× läuft noch" in text
     assert "| WZ | bis 40 % |" not in text and "| WZ | über 70 % | 1 |" in text
     assert "Pulse mit über 70 % Öffnung: 07.01. 1×" in text
+    # Verlauf je Tag (einzeln gegen Folgepuls) und je Raum, Öffnung, einzeln/Folgepuls
+    assert "## Verlauf je Tag: einzelner Haltepuls gegen Folgepuls" in text
+    assert "| WZ | 07.01. | nein | 2 |" in text
+    assert "### Je Raum, Öffnung und einzeln/Folgepuls" in text
+    assert "| WZ | über 70 % | nein | 1 |" in text
     leer = ep.bericht(ep.werte_alle(pd.DataFrame(columns=["raum", "beginn", *ep.FELDER]), {}))
     assert "kein ausgelöster Puls" in leer.read_text(encoding="utf-8")

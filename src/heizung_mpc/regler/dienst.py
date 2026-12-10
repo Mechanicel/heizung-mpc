@@ -223,6 +223,20 @@ def _motor(zustaende: dict, raum: str) -> dict:
             "motor_gemeldet": s.get("last_reported") or s.get("last_updated")}
 
 
+def ventil_hinweis(motor: dict, d) -> str:
+    """Für den Grund „steigt ohne Puls“: Spannung des Ventilmotors beim letzten Lauf (mit
+    Zeitpunkt der Meldung) und Zeitpunkt der letzten Kalibrierung des Ventils."""
+    mv, gemeldet = motor.get("motor_mv"), motor.get("motor_gemeldet")
+    teil = "Motorspannung unbekannt"
+    if mv is not None and np.isfinite(mv):
+        teil = f"Motorspannung zuletzt {mv:.0f} mV"
+        if gemeldet:
+            teil += f" (gemeldet {pd.Timestamp(gemeldet).tz_convert(TZ):%d.%m. %H:%M})"
+    kal = d.kalibrier_minuten()
+    return teil + (f", letzte Kalibrierung {d.index[int(kal[-1])].tz_convert(TZ):%d.%m. %H:%M}"
+                   if len(kal) else ", keine Kalibrierung im Datenbestand")
+
+
 def motor_bewegt(gemeldet: str | None, seit: pd.Timestamp) -> bool | None:
     """Hat das Gerät seit `seit` einen Motorlauf gemeldet? None, wenn es die Angabe nicht gibt."""
     if not gemeldet:
@@ -263,8 +277,10 @@ def lage(d, m, soll_jetzt: float, pulse: list[tuple[pd.Timestamp, int]],
     alter = df["lebenszeichen_alter_min"].iloc[-1] if "lebenszeichen_alter_min" in df else 0.0
     gesteuert = (np.asarray(zeit >= steuert_seit) if steuert_seit is not None
                  else np.ones(n, dtype=bool))
+    kochen = (df["kochen"].fillna(False).to_numpy(dtype=bool) if "kochen" in df
+              else np.zeros(n, dtype=bool))
     return abbruch.Lage(fuehler, soll, lueften, pause, puls, gesteuert,
-                        float(alter) if pd.notna(alter) else 0.0)
+                        float(alter) if pd.notna(alter) else 0.0, d.u[-n:] > 0, kochen)
 
 
 def runde(eng, ha, schreiber: Schreiber | None, namen: Namen | None,
@@ -428,6 +444,8 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
         if test is not None:  # Abbruch-Test: ein vorgegebener Wert statt des gemessenen
             lg = dataclasses.replace(lg, fuehler_alter_min=float(test["fuehler_alter_min"]))
         grund = abbruch.pruefe(lg)
+        if grund and grund.startswith(abbruch.STEIGT):
+            grund += "; " + ventil_hinweis(ist, d)
         if grund and test is not None:
             grund += " (Abbruch-Test mit Testwert)"
         if grund:

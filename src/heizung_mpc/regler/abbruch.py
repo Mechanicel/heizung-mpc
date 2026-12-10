@@ -4,6 +4,12 @@ Ein Raum geht an den Blueprint zurück, wenn
 - der Fühler nach eigenem Heizen (ein Modell-Puls in den letzten 90 min) mehr als 0,4 K
   über dem höchsten Soll liegt, das seit diesem Puls galt – wird das Soll nach dem Puls
   gesenkt, ist der Raum zu Recht wärmer als das neue Soll –, oder
+- der Raum ohne eigenes Heizen steigt (Auftrag des Nutzers vom 10.12., z. B. undichtes Ventil
+  nach einer Kalibrierung): In den letzten 90 min kein Puls und keine offene Ventilminute,
+  der Fühler liegt mehr als `STEIGT_UEBER` über dem höchsten Soll dieser Zeit und ist in
+  ihr um mindestens `STEIGT_ANSTIEG` gestiegen; in den letzten 2 h wurde weder gelüftet noch
+  gekocht. Grund „Steigt ohne Puls – Ventil prüfen“; der Dienst nennt dazu die Spannung des
+  Ventilmotors und die letzte Kalibrierung –, oder
 - der Fühler unter der Steuerung des Modells mehr als 2 h mehr als 0,4 K unter Soll liegt
   (die Zeit vor der Übernahme zählt nicht). Nicht mitgezählt werden Minuten
   mit Lüften (Fenster offen, Lüften erkannt, 30 min danach), in der Nachtpause der
@@ -25,6 +31,15 @@ UEBER = 0.4  # K über Soll
 UNTER = 0.4  # K unter Soll
 UNTER_MINUTEN = 120
 EIGENES_HEIZEN_MIN = 90  # so lange nach einem Modell-Puls zählt Überschwingen als eigenes
+# „Steigt ohne Puls“. Beauftragt war „über Soll + 0,4 K“. An der Historie (28.11. bis 10.12.,
+# alle Räume) hätte das 16-mal ausgelöst, davon etwa 9-mal ohne Ventilstörung (AZ 5 bis 6,
+# SZ 3 bis 4: Fremdwärme hebt den Raum um 0,4 bis 0,6 K über das Soll). Mit 0,6 K sind es 7,
+# davon 6 bis 12 h nach einer Kalibrierung oder in bekannten Ventilstörungen. Deshalb gilt
+# die engere Schwelle; sie löst nie aus, wo die beauftragte nicht auch auslösen würde.
+STEIGT = "Steigt ohne Puls – Ventil prüfen"
+STEIGT_UEBER = 0.6  # K über dem höchsten Soll der letzten 90 min
+STEIGT_ANSTIEG = 0.4  # K Anstieg in diesen 90 min
+STEIGT_RUHE_MIN = 120  # so lange nach Lüften oder Kochen zählt ein Anstieg nicht
 AUFHEIZEN_MAX_MIN = 90
 NACH_LUEFTEN_MIN = 30
 # Entscheidung des Nutzers vom 10.12.: 180 statt 60 min – bei 60 min ging ein Raum zurück, nur
@@ -43,6 +58,10 @@ class Lage:
     modell_puls: np.ndarray  # Minuten, in denen ein Modell-Puls lief
     gesteuert: np.ndarray  # Minuten, in denen das Modell den Raum gesteuert hat
     fuehler_alter_min: float  # Minuten seit dem letzten Lebenszeichen des Fühlers
+    # Minuten, in denen laut Minutenraster geheizt wurde (Ventil offen), und Minuten mit
+    # „Kochen“; ohne Angabe gibt es „steigt ohne Puls“ nicht
+    heizt: np.ndarray | None = None
+    kochen: np.ndarray | None = None
 
 
 def _aufheizen(soll: np.ndarray, fuehler: np.ndarray) -> np.ndarray:
@@ -65,6 +84,28 @@ def _nachlauf(marke: np.ndarray, minuten: int) -> np.ndarray:
     for i in np.flatnonzero(marke):
         erg[i:i + minuten + 1] = True
     return erg
+
+
+def _steigt_ohne_puls(lage: Lage) -> str | None:
+    """Grund „steigt ohne Puls“ oder None (siehe Moduldoku)."""
+    f, soll = lage.fuehler, lage.soll
+    n = len(f)
+    if lage.heizt is None or n < EIGENES_HEIZEN_MIN:
+        return None
+    a, r = n - EIGENES_HEIZEN_MIN, max(n - STEIGT_RUHE_MIN, 0)
+    # die ganze Zeit unter der Steuerung des Modells, ohne Puls und ohne offene Ventilminute
+    if not lage.gesteuert[a:].all() or lage.modell_puls[a:].any() or lage.heizt[a:].any():
+        return None
+    if lage.lueften[r:].any() or (lage.kochen is not None and lage.kochen[r:].any()):
+        return None
+    if not np.isfinite(soll[a:]).any() or not np.isfinite(f[a:]).any():
+        return None
+    hoechstes, tiefster = float(np.nanmax(soll[a:])), float(np.nanmin(f[a:]))
+    anstieg = float(f[-1]) - tiefster
+    if f[-1] > hoechstes + STEIGT_UEBER + 1e-9 and anstieg >= STEIGT_ANSTIEG - 1e-9:
+        return (f"{STEIGT}: {f[-1]:.1f} °C bei Soll {hoechstes:.1f} °C, +{anstieg:.1f} K in "
+                f"{EIGENES_HEIZEN_MIN} min ohne eigenes Heizen").replace(".", ",")
+    return None
 
 
 def pruefe(lage: Lage) -> str | None:
@@ -91,6 +132,10 @@ def pruefe(lage: Lage) -> str | None:
             if f[-1] > hoechstes + UEBER:
                 return (f"Überschwingen: {f[-1]:.1f} °C bei Soll {hoechstes:.1f} °C nach "
                         "eigenem Heizen")
+        else:
+            grund = _steigt_ohne_puls(lage)
+            if grund:
+                return grund
     ausgenommen = (_nachlauf(lage.lueften, NACH_LUEFTEN_MIN) | lage.pause.astype(bool)
                    | _aufheizen(soll, f))
     zu_kalt = 0

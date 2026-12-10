@@ -39,4 +39,12 @@ def aktualisieren(eng, ha, ausgabe=print, raeume: list[str] | None = None) -> di
         ausgabe(f"Regelgüte: {regelguete.lauf(eng, raeume, ausgabe=ausgabe)}")
     except Exception as e:  # noqa: BLE001 – der Bericht darf den Ablauf nicht aufhalten
         ausgabe(f"Regelgüte nicht gerechnet: {type(e).__name__}: {e}")
+    # Eigene Pulse (liest nur): Vorhersage des Reglers gegen die Messung, jeden Morgen
+    # fortgeschrieben – je Raum, Öffnung, einzeln gegen Folgepuls und je Tag
+    from .bewertung import eigene_pulse
+
+    try:
+        ausgabe(f"Eigene Pulse: {eigene_pulse.lauf(eng, raeume, ausgabe=ausgabe)}")
+    except Exception as e:  # noqa: BLE001 – der Bericht darf den Ablauf nicht aufhalten
+        ausgabe(f"Eigene Pulse nicht gerechnet: {type(e).__name__}: {e}")
     return {"export": exp, "minuten": minuten}
