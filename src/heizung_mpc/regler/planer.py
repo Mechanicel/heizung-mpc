@@ -99,12 +99,13 @@ class Vorgaben:
     horizont_min: int = 120
     start_max_min: int = 30  # so weit in der Zukunft darf ein geplanter Puls beginnen
     start_schritt_min: int = 5
-    # Folgepuls-Sperre (Entscheidung des Nutzers vom 10.12., alle Räume): So viele Minuten
-    # nach dem Ende eines Pulses kommt kein neuer, solange der Fühler mindestens das Soll
-    # meldet. Anlass: Im WZ lagen alle vier Folgepulse eine oder zwei Stufen über der
-    # Vorhersage (−0,21 K). Die Probe in der Modellwelt unterschätzt den Nutzen, weil dort
-    # die Strecke den Fehler bei Folgepulsen nicht hat.
-    folge_sperre_min: float = 30.0
+    # Folgepuls-Sperre, ABGESCHALTET (Entscheidung des Nutzers vom 10.12. abends): So viele
+    # Minuten nach dem Ende eines Pulses käme kein neuer, solange der Fühler mindestens das
+    # Soll meldet. Sie gliche einen Modellfehler aus (im WZ lagen alle vier Folgepulse über
+    # der Vorhersage) und verhinderte genau die Daten, aus denen das Modell die Überlagerung
+    # von Pulsen lernen kann. Der Fehler wird im Modell behoben. Einschalten nur mit dem OK
+    # des Nutzers, mit Ablaufkriterium und eigener Kennzahl (PLAN.md, Grundsatz zum Regler).
+    folge_sperre_min: float = 0.0
     # Wie das Minutenraster einen ausgelösten Puls zeigt (gemessen an 54 Pulsen vom 09. und
     # 10.12.): Das Thermostat meldet das Heizen im Median 3,6 s nach dem Auslösen, das Skript
     # schließt rund 1,3 s nach der befohlenen Dauer. Im Raster ist ein Puls deshalb im Median
