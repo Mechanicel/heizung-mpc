@@ -53,6 +53,10 @@ def test_prior_der_abkuehlzeit_ist_waehlbar() -> None:
     assert prior_tau_hk({"prior_tau_hk_von": 60.0, "prior_tau_hk_bis": 90.0})[
         "tau_hk_bereich"] == (60.0, 90.0)
     assert prior_tau_hk({"prior_tau_hk_frei": 1.0})["tau_hk_frei"]
+    # Totbereich je Kalibrier-Abschnitt: engerer Prior straft dieselbe Abweichung stärker
+    w = {"u0": 0.13, "u0_d0": 0.05, "u0_d1": -0.05}
+    assert rm.prior_totbereich(w) == pytest.approx(1.0)
+    assert rm.prior_totbereich(w, rm.PRIOR_SD_U0 / 2) == pytest.approx(4.0)
 
 
 def test_rezepte_der_varianten(monkeypatch) -> None:
@@ -69,6 +73,8 @@ def test_rezepte_der_varianten(monkeypatch) -> None:
     assert q1.start["q_w"] == fo.fw.Q_W_FEST and "q_w" in q1.fest
     assert set(fo.RAUSCHEN) <= set(q2.nachtraining_fest) and "q_w" not in q2.fest
     assert "gamma" in fo.rezepte("Basis+G1")["WZ"].nachtraining_fest
+    assert fo.rezepte("Basis+U1")["WZ"].start["prior_sd_u0_abschnitt"] == rm.PRIOR_SD_U0 / 2
+    assert fo.rezepte("Basis+U2")["WZ"].start["prior_sd_u0_abschnitt"] == rm.PRIOR_SD_U0 / 4
     assert fo.rezepte(fo.V_ALT)["WZ"].name == fo.V_ALT
     # eine Kombination der Kandidaten kommt aus deren gemeinsamer Schätzung
     monkeypatch.setattr(fo.hp, "_lade", lambda art, name: {"x": 1} if name == "E1+H1" else None)

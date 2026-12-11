@@ -76,6 +76,7 @@ class RaumZustand:
     soll_bei_puls: float | None = None  # Soll, für das der letzte Puls geplant war
     zaehler: dict = field(default_factory=dict)  # Entscheidungen des Tages nach Art und Grund
     zaehler_tag: str = ""  # lokales Datum, zu dem die Zähler gehören
+    hinweis_zeit: pd.Timestamp | None = None  # letzter Hinweis „steigt ohne Puls“
 
 
 def json_fest(wert):
@@ -183,6 +184,16 @@ def lade_sperren(eng, seit: pd.Timestamp) -> dict[str, tuple[pd.Timestamp, float
     return {z.raum: (pd.Timestamp(z.ts).tz_convert(TZ)
                      + pd.Timedelta(minutes=max(int(z.daten.get("spitze_min") or 0), 1)),
                      z.daten.get("soll")) for z in zeilen}
+
+
+def lade_hinweise(eng, seit: pd.Timestamp) -> dict[str, pd.Timestamp]:
+    """Je Raum der Zeitpunkt des letzten Hinweises seit `seit` (nach einem Neustart: damit
+    der Abstand zwischen zwei Hinweisen gewahrt bleibt)."""
+    with eng.connect() as c:
+        zeilen = c.execute(text(
+            "SELECT raum, max(ts) AS ts FROM regler_protokoll WHERE art = 'hinweis' "
+            "AND ts >= :t GROUP BY raum"), {"t": seit.tz_convert("UTC")}).all()
+    return {z.raum: pd.Timestamp(z.ts).tz_convert(TZ) for z in zeilen}
 
 
 TESTDATEI = "regler_test.json"
@@ -444,8 +455,6 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
         if test is not None:  # Abbruch-Test: ein vorgegebener Wert statt des gemessenen
             lg = dataclasses.replace(lg, fuehler_alter_min=float(test["fuehler_alter_min"]))
         grund = abbruch.pruefe(lg)
-        if grund and grund.startswith(abbruch.STEIGT):
-            grund += "; " + ventil_hinweis(ist, d)
         if grund and test is not None:
             grund += " (Abbruch-Test mit Testwert)"
         if grund:
@@ -455,6 +464,19 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
             ausgabe(f"{k}: zurück an den Blueprint – {grund}")
             z.takt |= {"art": "zurueck", "grund": grund}
             return None
+        # Hinweis ohne Rückschaltung: Der Raum steigt ohne eigenes Heizen (Ventil prüfen)
+        hinweis = abbruch.hinweis(lg)
+        if hinweis and (z.hinweis_zeit is None or _minuten(jetzt, z.hinweis_zeit)
+                        >= abbruch.HINWEIS_ABSTAND_MIN):
+            hinweis += "; " + ventil_hinweis(ist, d)
+            z.hinweis_zeit = jetzt
+            try:
+                schreiber.hinweis(k, f"{jetzt:%d.%m. %H:%M} Hinweis, Modell steuert weiter: "
+                                     f"{hinweis}")
+            except Exception as e:  # noqa: BLE001 – ein Hinweis darf die Regelung nicht aufhalten
+                ausgabe(f"{k}: Hinweis nicht geschrieben ({type(e).__name__})")
+            protokolliere(eng, k, "hinweis", True, {"grund": hinweis})
+            ausgabe(f"{k}: Hinweis – {hinweis}")
     if alter > MAX_ALTER_MIN:
         if steuert and schreiber is not None and alter > DATEN_FEHLEN_MIN:
             grund = f"seit {alter:.0f} min keine frischen Daten"
@@ -535,6 +557,10 @@ def lauf(eng, ha, schreiber: Schreiber | None, namen: Namen | None, ausgabe=prin
         if k in zustand and bis > jetzt:
             zustand[k].gesperrt_bis, zustand[k].soll_bei_puls = bis, soll_puls
             ausgabe(f"{k}: nach dem Puls vor dem Neustart gesperrt bis {bis:%H:%M}")
+    for k, zeit in lade_hinweise(eng, jetzt - pd.Timedelta(
+            minutes=abbruch.HINWEIS_ABSTAND_MIN)).items():
+        if k in zustand:
+            zustand[k].hinweis_zeit = zeit
     ausgabe("Regler gestartet: " + ("mit Schreibzugriff über die Erlaubnisliste"
                                     if schreiber is not None else "nur Probe, kein Schreiben"))
     n = 0

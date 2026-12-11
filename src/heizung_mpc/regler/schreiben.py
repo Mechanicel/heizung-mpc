@@ -3,7 +3,7 @@
 Erlaubt ist genau (PLAN.md „Direkte Steuerung mit dem Modell“):
 - das Puls-Skript starten (Raum, Öffnung, Dauer),
 - das Lebenszeichen drücken,
-- den Grund einer Rückschaltung in den Helfer des Raums schreiben,
+- den Grund einer Rückschaltung oder einen Hinweis in den Helfer des Raums schreiben,
 - den Schalter „Modell steuert“ eines Raums AUSschalten (eingeschaltet wird nur von Hand).
 
 Alles andere lehnt `Schreiber._rufe` ab, bevor eine Anfrage entsteht. Ventil, Thermostat und
@@ -59,6 +59,11 @@ class Schreiber:
 
     def lebenszeichen(self) -> None:
         self._rufe("input_button", "press", self.namen.lebenszeichen)
+
+    def hinweis(self, kuerzel: str, text: str) -> None:
+        """Einen Hinweis in den Helfer des Raums schreiben; der Schalter bleibt, wie er ist
+        (das Modell steuert weiter)."""
+        self._rufe("input_text", "set_value", self.namen.grund[kuerzel], {"value": text[:250]})
 
     def zurueck(self, kuerzel: str, grund: str) -> None:
         """Raum an den Blueprint zurückgeben: erst den Grund schreiben, dann ausschalten."""

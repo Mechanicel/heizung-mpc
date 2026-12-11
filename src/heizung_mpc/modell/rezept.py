@@ -115,7 +115,8 @@ def _trainiere_map(d, r: Rezept, train: tuple[pd.Timestamp, pd.Timestamp]
         fest |= prior.raum_fest_aus_gebaeude(geb)
         # Totbereich je Kalibrier-Abschnitt ("b") bzw. mit Prior um 0 ("0")
         start, zusatz, neu, st_tot = prior.totbereich_zusatz(
-            r.totbereich, d, train, dict(r.start), tuple(r.zusatz))
+            r.totbereich, d, train, dict(r.start), tuple(r.zusatz),
+            r.start.get("prior_sd_u0_abschnitt"))
         # Maßstäbe der Priors stehen wie der Verlust-Maßstab in den Startwerten (aus der
         # gemeinsamen MAP-Schätzung aller Räume); fehlen sie, gelten die Priors aus Schritt 1
         st_raum = prior.strafe(r.struktur, [p for p in prior.priors_raum(

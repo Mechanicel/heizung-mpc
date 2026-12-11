@@ -98,6 +98,27 @@ def test_vortag_vergleich_haelt_ein_schlechteres_modell_auf(kw) -> None:
 
 
 @pytest.mark.db
+def test_geaendertes_rezept_gilt_nicht_als_gleich() -> None:
+    """Die Sicherung vergleicht nur Modelle desselben Rezepts. Ändert der Nutzer, was im
+    Nachtraining fest bleibt, ist das ein neues Rezept: Sein Modell wird immer aktiv."""
+    r = Rezept("E1", "LHW", ("fuehler_versatz",), {}, ("fuehler_versatz", "k_nw"), 0)
+    alt = {"struktur": "LHW", "zusatz": {"variante": "E1"}}  # ohne Angabe: wie bisher trainiert
+    assert am.rezept_gleich(alt, r)
+    assert not am.rezept_gleich(None, r)
+    mit_gamma = Rezept("E1", "LHW", ("fuehler_versatz",), {},
+                       ("fuehler_versatz", "k_nw", "gamma"), 0)
+    assert not am.rezept_gleich(alt, mit_gamma)
+    neu = {"struktur": "LHW", "zusatz": {"variante": "E1", "nachtraining_fest": [
+        "fuehler_versatz", "k_nw", "gamma"]}}
+    assert am.rezept_gleich(neu, mit_gamma) and not am.rezept_gleich(neu, r)
+    assert not am.rezept_gleich({"struktur": "LHWT", "zusatz": {"variante": "E1"}}, r)
+    assert not am.rezept_gleich({"struktur": "LHW", "zusatz": {"variante": "E2"}}, r)
+    # das Wohnzimmer hält γ seit dem 11.12.2026 im Nachtraining fest, die anderen Räume nicht
+    rezepte = am.lade_rezepte()
+    assert "gamma" in rezepte["WZ"].nachtraining_fest
+    assert all("gamma" not in rezepte[k].nachtraining_fest for k in ("SZ", "KU", "AZ"))
+
+
 def test_nachtraining_aktiviert_nur_was_den_vortag_nicht_schlechter_vorhersagt(
         kw, test_engine, monkeypatch) -> None:
     from heizung_mpc import abfragen

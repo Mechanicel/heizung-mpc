@@ -26,6 +26,8 @@ Geprüft werden drei Erklärungen:
        Basis+K1   Kennlinie mit Sättigung (aus der Fremdwärme-Prüfung)
        ohne Abweichung des Totbereichs je Kalibrier-Abschnitt: „Basis“, nachträglich mit dem
                   Raumwert des Totbereichs in allen Abschnitten (ohne neues Training)
+       Basis+U1   Abweichung des Totbereichs je Abschnitt mit halb so breitem Prior
+       Basis+U2   … mit einem Viertel der Breite
 
 Mit `--weitere` kommen Kombinationen der Kandidaten dazu (z. B. „E1+E3+H1“: Heizkörper mit
 Wasserspeicher): Ihr Walk-Forward wird um fehlende Testtage ergänzt, ihre Pulse und der
@@ -82,10 +84,14 @@ TEXT = {
     "Basis+Q1": "Rauschen der Wand fest (0,01 K/√min)",
     "Basis+Q2": "Prozessrauschen wie in der Maximum-Likelihood-Schätzung (ohne Nachtraining)",
     "Basis+G1": "Exponent γ der Ventilkennlinie bleibt im Nachtraining wie geschätzt",
+    "Basis+U1": "Totbereich je Kalibrier-Abschnitt: Prior der Abweichung halb so breit",
+    "Basis+U2": "Totbereich je Kalibrier-Abschnitt: Prior der Abweichung ein Viertel so breit",
 }
 VARIANTEN = tuple(TEXT)
 ZU_A, ZU_D = ("Basis+T1", "Basis+T2"), ("Basis+Q1", "Basis+Q2")
-ZU_F = ("Basis+G1", "Basis+K1")
+ZU_F = ("Basis+G1", "Basis+K1", "Basis+U1", "Basis+U2")
+# Breite des Priors der Abweichung je Abschnitt in den Varianten U1 und U2
+SD_U0_ABSCHNITT = {"Basis+U1": rm.PRIOR_SD_U0 / 2, "Basis+U2": rm.PRIOR_SD_U0 / 4}
 V_U = "Basis, Totbereich ohne Abweichung je Abschnitt"
 RAUSCHEN = ("q_h", "q_a", "q_w")
 T2_BEREICH = (60.0, 90.0)  # min, ±2 Standardabweichungen
@@ -132,9 +138,11 @@ def rezepte(name: str) -> dict[str, Rezept]:
             r, name=name, nachtraining_fest=(*r.nachtraining_fest, *RAUSCHEN))
             for k, r in basis.items()}
     if name == "Basis+G1":
-        return {k: dataclasses.replace(
-            r, name=name, nachtraining_fest=(*r.nachtraining_fest, "gamma"))
-            for k, r in basis.items()}
+        return {k: dataclasses.replace(r, name=name, nachtraining_fest=tuple(dict.fromkeys(
+            (*r.nachtraining_fest, "gamma")))) for k, r in basis.items()}
+    if name in SD_U0_ABSCHNITT:
+        return {k: dataclasses.replace(r, name=name, start=r.start | {
+            "prior_sd_u0_abschnitt": SD_U0_ABSCHNITT[name]}) for k, r in basis.items()}
     zusatz = ({"prior_tau_hk_frei": 1.0} if name == "Basis+T1" else
               {"prior_tau_hk_von": T2_BEREICH[0], "prior_tau_hk_bis": T2_BEREICH[1]})
     return {k: dataclasses.replace(r, name=name, start=r.start | zusatz)

@@ -4,12 +4,6 @@ Ein Raum geht an den Blueprint zurück, wenn
 - der Fühler nach eigenem Heizen (ein Modell-Puls in den letzten 90 min) mehr als 0,4 K
   über dem höchsten Soll liegt, das seit diesem Puls galt – wird das Soll nach dem Puls
   gesenkt, ist der Raum zu Recht wärmer als das neue Soll –, oder
-- der Raum ohne eigenes Heizen steigt (Auftrag des Nutzers vom 10.12., z. B. undichtes Ventil
-  nach einer Kalibrierung): In den letzten 90 min kein Puls und keine offene Ventilminute,
-  der Fühler liegt mehr als `STEIGT_UEBER` über dem höchsten Soll dieser Zeit und ist in
-  ihr um mindestens `STEIGT_ANSTIEG` gestiegen; in den letzten 2 h wurde weder gelüftet noch
-  gekocht. Grund „Steigt ohne Puls – Ventil prüfen“; der Dienst nennt dazu die Spannung des
-  Ventilmotors und die letzte Kalibrierung –, oder
 - der Fühler unter der Steuerung des Modells mehr als 2 h mehr als 0,4 K unter Soll liegt
   (die Zeit vor der Übernahme zählt nicht). Nicht mitgezählt werden Minuten
   mit Lüften (Fenster offen, Lüften erkannt, 30 min danach), in der Nachtpause der
@@ -17,6 +11,14 @@ Ein Raum geht an den Blueprint zurück, wenn
   Erreichen von Soll − 0,4 K, höchstens 90 min), oder
 - der Raumfühler 180 min kein Lebenszeichen gibt (er meldet nur bei Änderung: Bei ruhiger
   Temperatur sind Lücken bis knapp drei Stunden normal).
+
+Kein Abbruch, nur ein Hinweis (`hinweis`, Entscheidung des Nutzers vom 11.12.): Der Raum steigt
+ohne eigenes Heizen, z. B. durch ein undichtes Ventil nach einer Kalibrierung. In den letzten
+90 min kein Puls und keine offene Ventilminute, der Fühler liegt mehr als `STEIGT_UEBER` über
+dem höchsten Soll dieser Zeit und ist in ihr um mindestens `STEIGT_ANSTIEG` gestiegen; in den
+letzten 2 h wurde weder gelüftet noch gekocht. Der Dienst schreibt „Steigt ohne Puls – Ventil
+prüfen“ mit der Spannung des Ventilmotors und der letzten Kalibrierung in den Helfer des
+Raums, höchstens einmal in `HINWEIS_ABSTAND_MIN` Minuten. Das Modell steuert weiter.
 
 Rein rechnerisch auf den letzten Minuten; der Dienst führt die Rückschaltung aus.
 """
@@ -31,15 +33,16 @@ UEBER = 0.4  # K über Soll
 UNTER = 0.4  # K unter Soll
 UNTER_MINUTEN = 120
 EIGENES_HEIZEN_MIN = 90  # so lange nach einem Modell-Puls zählt Überschwingen als eigenes
-# „Steigt ohne Puls“. Beauftragt war „über Soll + 0,4 K“. An der Historie (28.11. bis 10.12.,
-# alle Räume) hätte das 16-mal ausgelöst, davon etwa 9-mal ohne Ventilstörung (AZ 5 bis 6,
-# SZ 3 bis 4: Fremdwärme hebt den Raum um 0,4 bis 0,6 K über das Soll). Mit 0,6 K sind es 7,
-# davon 6 bis 12 h nach einer Kalibrierung oder in bekannten Ventilstörungen. Deshalb gilt
-# die engere Schwelle; sie löst nie aus, wo die beauftragte nicht auch auslösen würde.
+# „Steigt ohne Puls“, Schwelle 0,6 K (Entscheidung des Nutzers vom 11.12.). Mit 0,4 K hätte
+# der Hinweis an der Historie (28.11. bis 10.12., alle Räume) 16-mal ausgelöst, davon etwa
+# 9-mal ohne Ventilstörung (AZ 5 bis 6, SZ 3 bis 4: Fremdwärme hebt den Raum um 0,4 bis
+# 0,6 K über das Soll); mit 0,6 K 7-mal, davon 6 bis 12 h nach einer Kalibrierung oder in
+# bekannten Ventilstörungen.
 STEIGT = "Steigt ohne Puls – Ventil prüfen"
 STEIGT_UEBER = 0.6  # K über dem höchsten Soll der letzten 90 min
 STEIGT_ANSTIEG = 0.4  # K Anstieg in diesen 90 min
 STEIGT_RUHE_MIN = 120  # so lange nach Lüften oder Kochen zählt ein Anstieg nicht
+HINWEIS_ABSTAND_MIN = 360  # höchstens ein Hinweis je Raum in sechs Stunden
 AUFHEIZEN_MAX_MIN = 90
 NACH_LUEFTEN_MIN = 30
 # Entscheidung des Nutzers vom 10.12.: 180 statt 60 min – bei 60 min ging ein Raum zurück, nur
@@ -59,9 +62,9 @@ class Lage:
     gesteuert: np.ndarray  # Minuten, in denen das Modell den Raum gesteuert hat
     fuehler_alter_min: float  # Minuten seit dem letzten Lebenszeichen des Fühlers
     # Minuten, in denen laut Minutenraster geheizt wurde (Ventil offen), und Minuten mit
-    # „Kochen“; ohne Angabe gibt es „steigt ohne Puls“ nicht
+    # „Kochen“; ohne Angabe gibt es den Hinweis „steigt ohne Puls“ nicht
     heizt: np.ndarray | None = None
-    kochen: np.ndarray | None = None
+    kochen: np.ndarray | None = None  # (beide nur für den Hinweis „steigt ohne Puls“)
 
 
 def _aufheizen(soll: np.ndarray, fuehler: np.ndarray) -> np.ndarray:
@@ -108,6 +111,15 @@ def _steigt_ohne_puls(lage: Lage) -> str | None:
     return None
 
 
+def hinweis(lage: Lage) -> str | None:
+    """Hinweis „Steigt ohne Puls – Ventil prüfen“ oder None. Kein Grund für eine
+    Rückschaltung: Das Modell steuert weiter (siehe Moduldoku)."""
+    f, soll = lage.fuehler, lage.soll
+    if not len(f) or not np.isfinite(f[-1]) or not np.isfinite(soll[-1]):
+        return None
+    return _steigt_ohne_puls(lage)
+
+
 def pruefe(lage: Lage) -> str | None:
     """Grund für die Rückschaltung oder None."""
     f, soll = lage.fuehler, lage.soll
@@ -132,10 +144,6 @@ def pruefe(lage: Lage) -> str | None:
             if f[-1] > hoechstes + UEBER:
                 return (f"Überschwingen: {f[-1]:.1f} °C bei Soll {hoechstes:.1f} °C nach "
                         "eigenem Heizen")
-        else:
-            grund = _steigt_ohne_puls(lage)
-            if grund:
-                return grund
     ausgenommen = (_nachlauf(lage.lueften, NACH_LUEFTEN_MIN) | lage.pause.astype(bool)
                    | _aufheizen(soll, f))
     zu_kalt = 0

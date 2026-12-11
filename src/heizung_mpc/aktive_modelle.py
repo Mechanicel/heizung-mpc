@@ -173,6 +173,22 @@ def _sprung_text(sp: dict[str, tuple[float, float]]) -> str:
     return ", ".join(f"{n} {a:.3g} → {b:.3g}" for n, (a, b) in sp.items())
 
 
+# so wurden alle Modelle trainiert, bei denen die Angabe noch nicht im Modell steht
+ALT_NACHTRAINING_FEST = ("fuehler_versatz", "k_nw")
+
+
+def rezept_gleich(bisher: dict | None, r: Rezept) -> bool:
+    """Wurde das bisher aktive Modell mit demselben Rezept trainiert? Verglichen werden
+    Struktur, Variante und die im Nachtraining festen Größen. Ein geändertes Rezept ist eine
+    Entscheidung des Nutzers: Sein Modell wird ohne die Sicherung aktiv."""
+    if bisher is None:
+        return False
+    z = bisher["zusatz"] or {}
+    return (bisher["struktur"] == r.struktur and z.get("variante") == r.name
+            and tuple(z.get("nachtraining_fest", ALT_NACHTRAINING_FEST))
+            == tuple(r.nachtraining_fest))
+
+
 def nachtrainieren(eng, raeume: list[str] | None = None, ausgabe=print,
                    rezepte: dict[str, Rezept] | None = None,
                    ende: pd.Timestamp | None = None, sicherung: bool = True) -> dict[str, int]:
@@ -199,10 +215,10 @@ def nachtrainieren(eng, raeume: list[str] | None = None, ausgabe=print,
             gem = [n for n in GEMEINSAM if n in r.start]
             zusatz = {"zusatz": list(r.zusatz), "werte_ml": werte_ml, "variante": r.name,
                       "quelle": "nachtraining", "gemeinsam_fest": gem,
+                      "nachtraining_fest": list(r.nachtraining_fest),
                       "train": [str(t) for t in train]}
             aktivieren = True
-            gleich = (bisher is not None and bisher["struktur"] == r.struktur
-                      and (bisher["zusatz"] or {}).get("variante") == r.name)
+            gleich = rezept_gleich(bisher, r)
             if sicherung and gleich:
                 sp = spruenge(r.struktur, r.zusatz, bisher["werte"], werte)
                 urteil = pruefe_vortag(d, Modell(rm.STRUKTUREN[r.struktur], bisher["werte"]),

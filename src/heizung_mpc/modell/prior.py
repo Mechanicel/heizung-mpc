@@ -223,19 +223,24 @@ def totbereich_abschnitte(d, train) -> list[str]:
     return [f"u0_d{int(j)}" for j in np.unique(d.abschnitt[offen]) if j < rm.MAX_ABSCHNITTE]
 
 
-def totbereich_zusatz(art: str, d, train, start: dict[str, float], zusatz: tuple[str, ...]
+def totbereich_zusatz(art: str, d, train, start: dict[str, float], zusatz: tuple[str, ...],
+                      sd_abschnitt: float | None = None
                       ) -> tuple[dict[str, float], tuple[str, ...], list[str],
                                  Callable[[dict[str, float]], float] | None]:
     """Totbereich im MAP-Weg: (Startwerte, freie Zusatzgrößen, Namen der Abschnitts-
     Abweichungen, −log Prior).
     - "b": Raumwert + Abweichung je Kalibrier-Abschnitt mit Normal-Prior (Teil-Pooling),
     - "0": ein Raumwert mit Normal-Prior um 0 (Räume ohne erkennbaren Totbereich),
-    - "": unverändert."""
+    - "": unverändert.
+    `sd_abschnitt`: Breite des Priors der Abweichung je Abschnitt (Versuche im Labor; ohne
+    Angabe `rm.PRIOR_SD_U0`)."""
     if art == "b":
         neu = totbereich_abschnitte(d, train)
         start = start | {n: start.get(n, 0.0) for n in neu} | {
             "u0": max(start.get("u0", 0.0), 0.05)}
-        return start, tuple(dict.fromkeys((*zusatz, "u0", *neu))), neu, rm.prior_totbereich
+        st = (rm.prior_totbereich if not sd_abschnitt
+              else lambda w: rm.prior_totbereich(w, sd_abschnitt))
+        return start, tuple(dict.fromkeys((*zusatz, "u0", *neu))), neu, st
     if art == "0":
         return (start | {"u0": start.get("u0", 0.0)}, tuple(dict.fromkeys((*zusatz, "u0"))), [],
                 lambda w: 0.5 * (w.get("u0", 0.0) / rm.PRIOR_SD_U0) ** 2)

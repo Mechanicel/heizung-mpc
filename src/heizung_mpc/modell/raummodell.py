@@ -505,9 +505,10 @@ def totbereich_verlauf(w: dict[str, float], abschnitt: np.ndarray | None) -> flo
     return verlauf
 
 
-def prior_totbereich(w: dict[str, float]) -> float:
-    """−log-Prior der Abschnitts-Abweichungen: Σ δ² / (2·PRIOR_SD_U0²)."""
-    return sum(v * v for n, v in w.items() if n.startswith("u0_d")) / (2 * PRIOR_SD_U0**2)
+def prior_totbereich(w: dict[str, float], sd: float = PRIOR_SD_U0) -> float:
+    """−log-Prior der Abschnitts-Abweichungen: Σ δ² / (2·sd²); `sd` = Standardabweichung der
+    Abweichung eines Kalibrier-Abschnitts vom Raumwert (Standard: PRIOR_SD_U0)."""
+    return sum(v * v for n, v in w.items() if n.startswith("u0_d")) / (2 * sd**2)
 
 
 def kalibrier_stoss(u: np.ndarray, minuten: np.ndarray, dauer: float) -> np.ndarray:

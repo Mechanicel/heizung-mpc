@@ -61,6 +61,7 @@ def test_schreiber_ruft_nur_was_auf_der_erlaubnisliste_steht(tmp_path) -> None:
     s.lebenszeichen()
     s.puls("WZ", 35, 65)
     s.zurueck("KU", "Test: " + "x" * 400)
+    s.hinweis("KU", "Hinweis: " + "y" * 400)  # nur der Helfer, der Schalter bleibt
     assert aufrufe[0] == ("/api/services/input_button/press",
                           {"entity_id": "input_button.beispiel_lebenszeichen"})
     assert aufrufe[1] == ("/api/services/script/turn_on", {
@@ -84,7 +85,10 @@ def test_schreiber_ruft_nur_was_auf_der_erlaubnisliste_steht(tmp_path) -> None:
     for oeffnung, dauer in ((5, 60), (101, 60), (30, 2), (30, 1801)):
         with pytest.raises(NichtErlaubt):
             s.puls("WZ", oeffnung, dauer)
-    assert len(aufrufe) == 4
+    assert aufrufe[4][0] == "/api/services/input_text/set_value"
+    assert aufrufe[4][1]["entity_id"] == "input_text.beispiel_rueckschaltung_kuche"
+    assert aufrufe[4][1]["value"].startswith("Hinweis: ") and len(aufrufe[4][1]["value"]) == 250
+    assert len(aufrufe) == 5
     assert {d for d, _ in s.erlaubt} == {"script", "input_button", "input_text",
                                          "input_boolean"}
 
@@ -363,44 +367,76 @@ def test_abbruch_bei_ueberschwingen_nur_nach_eigenem_heizen() -> None:
     assert abbruch.pruefe(_lage(fuehler=genau, modell_puls=puls)) is None
 
 
-def test_abbruch_steigt_ohne_puls_ventil_pruefen() -> None:
-    """Ohne eigenen Puls über Soll + 0,6 K gestiegen: Ventil prüfen (z. B. undicht nach einer
-    Kalibrierung). Fremdwärme, Lüften, Kochen und ein gesenktes Soll lösen nicht aus."""
+def test_hinweis_steigt_ohne_puls_ventil_pruefen() -> None:
+    """Ohne eigenen Puls über Soll + 0,6 K gestiegen: Hinweis „Ventil prüfen“ (z. B. undicht
+    nach einer Kalibrierung) – kein Grund für eine Rückschaltung. Fremdwärme, Lüften, Kochen
+    und ein gesenktes Soll lösen nicht aus."""
     n = 300
     zu = np.zeros(n, bool)
     steigt = np.full(n, 20.0)
     steigt[-60:], steigt[-30:] = 20.4, 20.8  # in 60 min um 0,8 K, ohne Heizen
-    grund = abbruch.pruefe(_lage(fuehler=steigt, heizt=zu))
-    assert grund.startswith(abbruch.STEIGT) and "20,8 °C bei Soll 20,0 °C" in grund
-    assert "+0,8 K in 90 min" in grund
-    assert abbruch.pruefe(_lage(fuehler=steigt)) is None  # ohne Angabe zum Heizen: nichts
+    text_ = abbruch.hinweis(_lage(fuehler=steigt, heizt=zu))
+    assert text_.startswith(abbruch.STEIGT) and "20,8 °C bei Soll 20,0 °C" in text_
+    assert "+0,8 K in 90 min" in text_
+    assert abbruch.pruefe(_lage(fuehler=steigt, heizt=zu)) is None  # das Modell steuert weiter
+    assert abbruch.hinweis(_lage(fuehler=steigt)) is None  # ohne Angabe zum Heizen: nichts
     # nur 0,6 K über dem Soll (Fremdwärme im Arbeitszimmer): noch nicht
     wenig = np.full(n, 20.0)
     wenig[-60:], wenig[-30:] = 20.4, 20.6
-    assert abbruch.pruefe(_lage(fuehler=wenig, heizt=zu)) is None
+    assert abbruch.hinweis(_lage(fuehler=wenig, heizt=zu)) is None
     # warm, aber nicht gestiegen (z. B. Soll in der Nacht gesenkt, Raum kühlt langsam ab)
     soll = np.full(n, 20.0)
     soll[-200:] = 17.0
-    assert abbruch.pruefe(_lage(fuehler=np.full(n, 19.8), soll=soll, heizt=zu)) is None
+    assert abbruch.hinweis(_lage(fuehler=np.full(n, 19.8), soll=soll, heizt=zu)) is None
     # Soll erst vor 30 min gesenkt: Maßstab ist das höchste Soll der letzten 90 min
     soll_spaet = np.full(n, 21.0)
     soll_spaet[-30:] = 17.0
-    assert abbruch.pruefe(_lage(fuehler=steigt, soll=soll_spaet, heizt=zu)) is None
+    assert abbruch.hinweis(_lage(fuehler=steigt, soll=soll_spaet, heizt=zu)) is None
     # gelüftet (Erholung danach) oder gekocht in den letzten zwei Stunden
     marke = zu.copy()
     marke[-110:-100] = True
-    assert abbruch.pruefe(_lage(fuehler=steigt, heizt=zu, lueften=marke)) is None
-    assert abbruch.pruefe(_lage(fuehler=steigt, heizt=zu, kochen=marke)) is None
+    assert abbruch.hinweis(_lage(fuehler=steigt, heizt=zu, lueften=marke)) is None
+    assert abbruch.hinweis(_lage(fuehler=steigt, heizt=zu, kochen=marke)) is None
     # in den letzten 90 min war das Ventil offen oder lief ein eigener Puls
     offen = zu.copy()
     offen[-80:-78] = True
-    assert abbruch.pruefe(_lage(fuehler=steigt, heizt=offen)) is None
+    assert abbruch.hinweis(_lage(fuehler=steigt, heizt=offen)) is None
+    assert abbruch.hinweis(_lage(fuehler=steigt, heizt=zu, modell_puls=offen)) is None
     assert "Überschwingen" in abbruch.pruefe(_lage(fuehler=steigt, heizt=offen,
                                                    modell_puls=offen))
     # das Modell steuert erst seit einer Stunde: davor kann der Blueprint geheizt haben
     seit = np.ones(n, bool)
     seit[:-60] = False
-    assert abbruch.pruefe(_lage(fuehler=steigt, heizt=zu, gesteuert=seit)) is None
+    assert abbruch.hinweis(_lage(fuehler=steigt, heizt=zu, gesteuert=seit)) is None
+    assert abbruch.hinweis(_lage(n=0)) is None
+
+
+def test_dienst_schreibt_den_hinweis_ohne_rueckschaltung(monkeypatch, tmp_path) -> None:
+    """Steigt der Raum ohne eigenes Heizen, schreibt der Dienst den Hinweis in den Helfer,
+    lässt den Schalter an und meldet sich frühestens nach sechs Stunden wieder."""
+    import dataclasses
+
+    d = _daten(20.0)
+    f = d.fuehler.copy()
+    f[-60:], f[-30:] = 20.4, 20.8
+    d = dataclasses.replace(d, fuehler=f, df=d.df.assign(fuehler_korr=f))
+    n, ha, s, protokoll = _dienst(monkeypatch, tmp_path, d, "on")
+    jetzt = d.index[-1] + pd.Timedelta(seconds=10)
+    zustand = {"WZ": dienst.RaumZustand(steuert_seit=d.index[0])}
+    dienst.runde(None, ha, s, n, zustand, jetzt, lambda t: None, daten_holen=False)
+    hinweise = [a for a in s.aufrufe if a[0] == "hinweis"]
+    assert len(hinweise) == 1 and not [a for a in s.aufrufe if a[0] == "zurueck"]
+    assert "Hinweis, Modell steuert weiter: Steigt ohne Puls – Ventil prüfen" in hinweise[0][2]
+    assert "Motorspannung" in hinweise[0][2] and "Kalibrierung" in hinweise[0][2]
+    assert [p[1] for p in protokoll if p[1] in ("hinweis", "zurueck")] == ["hinweis"]
+    # in den nächsten sechs Stunden kein zweiter Hinweis, danach wieder einer
+    dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=1), lambda t: None,
+                 daten_holen=False)
+    assert len([a for a in s.aufrufe if a[0] == "hinweis"]) == 1
+    zustand["WZ"].hinweis_zeit = jetzt - pd.Timedelta(minutes=abbruch.HINWEIS_ABSTAND_MIN)
+    dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=2), lambda t: None,
+                 daten_holen=False)
+    assert len([a for a in s.aufrufe if a[0] == "hinweis"]) == 2
 
 
 def test_ventil_hinweis_nennt_motorspannung_und_letzte_kalibrierung() -> None:
@@ -477,6 +513,9 @@ class _Schreiber:
 
     def zurueck(self, k, grund) -> None:
         self.aufrufe.append(("zurueck", k, grund))
+
+    def hinweis(self, k, text_) -> None:
+        self.aufrufe.append(("hinweis", k, text_))
 
 
 def _dienst(monkeypatch, tmp_path, d: RaumDaten, schalter: str):

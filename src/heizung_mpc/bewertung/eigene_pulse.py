@@ -23,6 +23,10 @@ obere Grenze, Verlauf). Hier steht das neben den Meldungen des Fühlers.
   daran zeigt sich, ob ein Fehler bei Folgepulsen noch besteht, wenn das Modell weiter
   gelernt hat. (Eine Folgepuls-Sperre galt nur am 10.12. von 20:06 bis 20:27 Uhr; sie ist
   abgeschaltet, PLAN.md.)
+- **Vorher und nachher (Rezept):** Seit dem 11.12.2026 bleibt im Wohnzimmer der Exponent γ
+  der Ventilkennlinie im Nachtraining, wie die Schätzung ihn findet (Entscheidung des Nutzers,
+  PLAN.md „Folgepulse im Wohnzimmer“). Ob das Modell eines Pulses so trainiert wurde, steht
+  im Modell selbst; die Pulse stehen danach getrennt.
 - **Im Minutenraster:** Mit dem Öffnungsanteil (`offen_anteil`) steht jeder Puls
   sekundengenau im Raster. Der Bericht weist für jeden Puls die offenen Sekunden nach – auch
   für die, die im Zustand zum Minutenbeginn fehlen.
@@ -42,6 +46,7 @@ import pandas as pd
 from sqlalchemy import text
 
 from .. import db
+from ..db import modelle as dbm
 from ..entitaeten import RAEUME
 from ..konfig import TZ, modell_ordner
 from ..modell.raumdaten import minuten
@@ -56,6 +61,7 @@ MIN_FUER_INTERVALL = 3
 OEFFNUNG_KLASSEN = ((40, "bis 40 %"), (70, "über 40 bis 70 %"), (100, "über 70 %"))
 DAUER_KLASSEN = ((90, "bis 90 s"), (300, "über 90 bis 300 s"), (10**9, "über 300 s"))
 LAGEN = ("am Soll", "bis 0,5 K darunter", "Aufheizen")
+REZEPTE = ("bisher", "γ im Nachtraining fest")  # womit das Modell des Pulses trainiert wurde
 FELDER = ("oeffnung", "dauer_s", "soll", "temperatur", "spitze", "spitze_min", "oben",
           "ohne_puls", "modell_id", "grund", "verlauf")
 ERGEBNIS_SPALTEN = ("t_start", "fenster_min", "raster_min", "offen_s", "spitze_gem", "hub_gem",
@@ -168,9 +174,23 @@ def _klasse(wert: float, klassen: tuple) -> str:
     return next(name for grenze, name in klassen if wert <= grenze)
 
 
-def werte_alle(pulse: pd.DataFrame, raster: dict[str, pd.DataFrame]) -> pd.DataFrame:
+def modelle_gamma_fest(eng, ids) -> set[int]:
+    """Die Modelle aus `ids`, die mit festem γ im Nachtraining trainiert wurden (so steht es
+    im Modell; ältere Modelle kennen die Angabe nicht und zählen als „bisher“)."""
+    def fest(i: int) -> list:
+        try:
+            return (dbm.lade_modell(eng, i)["zusatz"] or {}).get("nachtraining_fest") or []
+        except Exception:  # noqa: BLE001 – Modell nicht (mehr) in dieser Datenbank
+            return []
+
+    return {i for i in {int(i) for i in ids if pd.notna(i)} if "gamma" in fest(i)}
+
+
+def werte_alle(pulse: pd.DataFrame, raster: dict[str, pd.DataFrame],
+               gamma_fest: set[int] | None = None) -> pd.DataFrame:
     """Alle Pulse bewerten; `raster`: Minutenraster je Raum. Dazu die Klassen (Öffnung, Dauer,
-    Lage zum Soll beim Start)."""
+    Lage zum Soll beim Start) und das Rezept des Modells (`gamma_fest`: Modelle, die mit
+    festem γ im Nachtraining trainiert wurden)."""
     zeilen = []
     for raum, g in pulse.groupby("raum", sort=False):
         m = raster.get(raum)
@@ -194,6 +214,8 @@ def werte_alle(pulse: pd.DataFrame, raster: dict[str, pd.DataFrame]) -> pd.DataF
     alle["lage"] = np.where(unter >= AUFHEIZEN_AB, LAGEN[2],
                             np.where(unter <= AM_SOLL, LAGEN[0], LAGEN[1]))
     alle["tag"] = alle["beginn"].dt.strftime("%d.%m.")
+    mit = pd.to_numeric(alle["modell_id"], errors="coerce").isin(gamma_fest or set())
+    alle["rezept"] = np.where(mit, REZEPTE[1], REZEPTE[0])
     return alle.sort_values(["raum", "beginn"]).reset_index(drop=True)
 
 
@@ -252,7 +274,8 @@ def _reihenfolge(t: pd.DataFrame, nach: list[str]) -> pd.DataFrame:
     """Zeilen in fester Reihenfolge: Räume wie in der Konfiguration, Klassen aufsteigend."""
     ordnung = {"raum": list(RAEUME), "oeffnung_klasse": [n for _, n in OEFFNUNG_KLASSEN],
                "dauer_klasse": [n for _, n in DAUER_KLASSEN], "lage": list(LAGEN),
-               "folge": [False, True], "tag": sorted(t["tag"].unique()) if "tag" in t else []}
+               "folge": [False, True], "tag": sorted(t["tag"].unique()) if "tag" in t else [],
+               "rezept": list(REZEPTE)}
     rang = lambda spalte: t[spalte].map(
         lambda v: ordnung[spalte].index(v) if v in ordnung.get(spalte, []) else 99)
     return t.assign(**{f"_{s}": rang(s) for s in nach}).sort_values(
@@ -283,6 +306,27 @@ def _zeilen(alle: pd.DataFrame, nach: list[str], namen: list[str]) -> list[str]:
             (_z(z.zeitfehler, 0, " min", True) + f" (n = {z.n_zeit})") if z.n_zeit else "–",
         ]) + " |")
     return [*aus, ""]
+
+
+def _rezept_abschnitt(alle: pd.DataFrame) -> list[str]:
+    """Vorher/nachher für die Räume, in denen schon ein Puls mit einem Modell lief, das mit
+    festem γ trainiert wurde."""
+    t = ["## Vorher und nachher: γ im Nachtraining fest", "",
+         ("Im Wohnzimmer bleibt seit dem 11.12. der Exponent γ der Ventilkennlinie im "
+          "Nachtraining, wie die Schätzung ihn findet. Erwartung: Kleine Öffnungen kommen "
+          "nicht mehr zu warm, große nicht mehr zu kalt heraus. „bisher“ sind die Pulse mit "
+          "den Modellen davor."), ""]
+    raeume = sorted(alle.loc[alle["rezept"] == REZEPTE[1], "raum"].unique())
+    if not raeume:
+        return [*t, "Noch kein Puls mit einem so trainierten Modell.", ""]
+    g = alle[alle["raum"].isin(raeume)]
+    return [*t, "### Nach Öffnung", "",
+            *_zeilen(g, ["raum", "rezept", "oeffnung_klasse"], ["Raum", "Rezept", "Öffnung"]),
+            "### Nach Lage zum Soll", "",
+            *_zeilen(g, ["raum", "rezept", "lage"], ["Raum", "Rezept", "Lage"]),
+            "### Haltepulse: einzeln gegen Folgepuls", "",
+            *_zeilen(g[g["lage"] != LAGEN[2]], ["raum", "rezept", "folge"],
+                     ["Raum", "Rezept", "Folgepuls"])]
 
 
 def ordner() -> Path:
@@ -321,6 +365,7 @@ def bericht(alle: pd.DataFrame) -> Path:
                "Der Fehler der Folgepulse soll sich dem der einzelnen Pulse nähern."), "",
               *_zeilen(alle[alle["lage"] != LAGEN[2]], ["raum", "tag", "folge"],
                        ["Raum", "Tag", "Folgepuls"]),
+              *_rezept_abschnitt(alle),
               "## Je Raum", "", *_zeilen(alle, ["raum"], ["Raum"]),
               "## Je Raum und Öffnung", "",
               *_zeilen(alle, ["raum", "oeffnung_klasse"], ["Raum", "Öffnung"]),
@@ -392,7 +437,8 @@ def lauf(eng, raeume: list[str] | None = None, ab: pd.Timestamp | None = None,
     pulse = lade_pulse(eng, ab)
     if raeume:
         pulse = pulse[pulse["raum"].isin(raeume)]
-    alle = werte_alle(pulse, {k: minuten(k, eng) for k in pulse["raum"].unique()})
+    alle = werte_alle(pulse, {k: minuten(k, eng) for k in pulse["raum"].unique()},
+                      modelle_gamma_fest(eng, pulse["modell_id"]) if len(pulse) else None)
     ordner().mkdir(parents=True, exist_ok=True)
     if len(alle):
         alle.to_parquet(ordner() / "eigene_pulse.parquet")

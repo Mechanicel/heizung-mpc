@@ -127,5 +127,14 @@ def test_bericht_schreibt_datei(tmp_path, monkeypatch) -> None:
     assert "| WZ | 07.01. | nein | 2 |" in text
     assert "### Je Raum, Öffnung und einzeln/Folgepuls" in text
     assert "| WZ | über 70 % | nein | 1 |" in text
+    # vorher/nachher: erst wenn ein Puls mit einem Modell lief, das mit festem γ trainiert ist
+    assert "Noch kein Puls mit einem so trainierten Modell." in text
+    neu = ep.werte_alle(pd.DataFrame([puls(30), puls(150, oeffnung=85, modell_id=9),
+                                      puls(280, modell_id=9)]), {"WZ": m}, {9})
+    assert neu["rezept"].tolist() == [ep.REZEPTE[0], ep.REZEPTE[1], ep.REZEPTE[1]]
+    text = ep.bericht(neu).read_text(encoding="utf-8")
+    assert "## Vorher und nachher: γ im Nachtraining fest" in text
+    assert f"| WZ | {ep.REZEPTE[0]} | über 40 bis 70 % | 1 |" in text
+    assert f"| WZ | {ep.REZEPTE[1]} | über 70 % | 1 |" in text
     leer = ep.bericht(ep.werte_alle(pd.DataFrame(columns=["raum", "beginn", *ep.FELDER]), {}))
     assert "kein ausgelöster Puls" in leer.read_text(encoding="utf-8")
