@@ -426,7 +426,10 @@ def test_dienst_schreibt_den_hinweis_ohne_rueckschaltung(monkeypatch, tmp_path) 
     dienst.runde(None, ha, s, n, zustand, jetzt, lambda t: None, daten_holen=False)
     hinweise = [a for a in s.aufrufe if a[0] == "hinweis"]
     assert len(hinweise) == 1 and not [a for a in s.aufrufe if a[0] == "zurueck"]
-    assert "Hinweis, Modell steuert weiter: Steigt ohne Puls – Ventil prüfen" in hinweise[0][2]
+    # Home Assistant erkennt den Hinweis am Anfang des Textes und schickt nur dann den Push
+    assert hinweise[0][2].startswith("Steigt ohne Puls – Ventil prüfen: 20,8 °C")
+    assert hinweise[0][2].endswith(f"– Modell steuert weiter ({jetzt:%d.%m. %H:%M})")
+    assert len(hinweise[0][2]) <= dienst.HINWEIS_LAENGE
     assert "Motorspannung" in hinweise[0][2] and "Kalibrierung" in hinweise[0][2]
     assert [p[1] for p in protokoll if p[1] in ("hinweis", "zurueck")] == ["hinweis"]
     # in den nächsten sechs Stunden kein zweiter Hinweis, danach wieder einer
@@ -437,6 +440,23 @@ def test_dienst_schreibt_den_hinweis_ohne_rueckschaltung(monkeypatch, tmp_path) 
     dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=2), lambda t: None,
                  daten_holen=False)
     assert len([a for a in s.aufrufe if a[0] == "hinweis"]) == 2
+
+
+def test_hinweis_text_beginnt_mit_steigt_ohne_puls() -> None:
+    """Vertrag mit Home Assistant: Der Text im Helfer beginnt mit „Steigt ohne Puls“ – nur
+    dann kommt der Push ohne Rückschaltung. Eine Rückschaltung beginnt nie so."""
+    assert abbruch.HINWEIS_ANFANG == "Steigt ohne Puls"
+    assert abbruch.STEIGT.startswith(abbruch.HINWEIS_ANFANG)
+    jetzt = pd.Timestamp("2030-01-07 18:40", tz="Europe/Berlin")
+    kurz = dienst.hinweis_text(abbruch.STEIGT + ": 17,8 °C bei Soll 17,0 °C", jetzt)
+    assert kurz == ("Steigt ohne Puls – Ventil prüfen: 17,8 °C bei Soll 17,0 °C – Modell "
+                    "steuert weiter (07.01. 18:40)")
+    lang = dienst.hinweis_text(abbruch.STEIGT + ": " + "x" * 400, jetzt)
+    assert len(lang) == dienst.HINWEIS_LAENGE and lang.startswith(abbruch.HINWEIS_ANFANG)
+    assert lang.endswith("(07.01. 18:40)")  # die Uhrzeit bleibt: Der Helfer ändert sich immer
+    spaeter = dienst.hinweis_text(abbruch.STEIGT + ": " + "x" * 400,
+                                  jetzt + pd.Timedelta(hours=6))
+    assert spaeter != lang
 
 
 def test_ventil_hinweis_nennt_motorspannung_und_letzte_kalibrierung() -> None:

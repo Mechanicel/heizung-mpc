@@ -38,7 +38,10 @@ EIGENES_HEIZEN_MIN = 90  # so lange nach einem Modell-Puls zählt Überschwingen
 # 9-mal ohne Ventilstörung (AZ 5 bis 6, SZ 3 bis 4: Fremdwärme hebt den Raum um 0,4 bis
 # 0,6 K über das Soll); mit 0,6 K 7-mal, davon 6 bis 12 h nach einer Kalibrierung oder in
 # bekannten Ventilstörungen.
-STEIGT = "Steigt ohne Puls – Ventil prüfen"
+# Der Hinweis im Helfer des Raums MUSS mit „Steigt ohne Puls“ beginnen: Daran erkennt die
+# Automation in Home Assistant ihn und schickt den Push, ohne dass der Raum zurückgeht.
+HINWEIS_ANFANG = "Steigt ohne Puls"
+STEIGT = f"{HINWEIS_ANFANG} – Ventil prüfen"
 STEIGT_UEBER = 0.6  # K über dem höchsten Soll der letzten 90 min
 STEIGT_ANSTIEG = 0.4  # K Anstieg in diesen 90 min
 STEIGT_RUHE_MIN = 120  # so lange nach Lüften oder Kochen zählt ein Anstieg nicht
