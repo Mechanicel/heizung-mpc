@@ -5,8 +5,11 @@ JSON mit Wanduhr, CPU-Zeit, RAM-Spitze und den Ergebnissen nach <daten>/messung/
 stellt zwei solche Dateien gegenüber (Parameter, log L, Walk-Forward-Kennzahlen).
 
 Läufe:
-  nachtraining  Nachtraining aller Räume mit dem Rezept aus config/aktive_modelle.toml,
-                Training bis 07.12. 00:00 (fest)
+  training      Training aller Räume mit dem Rezept aus config/aktive_modelle.toml bis
+                07.12. 00:00 (fest), in einem Prozess mit einem Rechenfaden wie der nächtliche
+                Lauf in Prod – aber ohne Datenbank: Es wird nichts gespeichert oder aktiv
+                gesetzt. Misst zusätzlich die Zeit in den übersetzten Kernen (`modell.kern`).
+  nachtraining  dasselbe über `nachtrainieren` (mit Sicherung und Speichern, siehe unten)
   walkforward   Walk-Forward des Rezepts „Basis“, Testtage 04.–06.12., Horizonte 60/120 min
   modellbau     voller Modellbau (Stufen A bis E, ohne anschließende Bewertung)
   profil        Profil-Likelihood des Pausenendes (gemeinsam für alle Räume), Startpunkt aus
@@ -16,7 +19,8 @@ Läufe:
 
 Achtung: `nachtraining` setzt im Labor die aktiven Modelle (wie der Befehl `nachtraining`),
 `modellbau` speichert einen Versuch „Messung“, `bewerten` schreibt Vorhersagen, Bewertungen,
-Bericht und Plots der aktiven Modelle neu. Prod wird nicht berührt.
+Bericht und Plots der aktiven Modelle neu. Prod wird nicht berührt. `training`, `walkforward`
+und `profil` brauchen keine Datenbank und ändern dort nichts.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ import os
 import shutil
 import time
 from pathlib import Path
+from typing import Self
 
 import numpy as np
 import pandas as pd
@@ -39,7 +44,8 @@ from .konfig import TZ, daten_ordner
 
 TRAIN_ENDE = pd.Timestamp("2026-12-07", tz=TZ)
 TESTTAGE = [pd.Timestamp(f"2026-12-0{t}", tz=TZ) for t in (4, 5, 6)]
-LAEUFE = ("nachtraining", "walkforward", "modellbau", "profil", "bewerten")
+LAEUFE = ("training", "nachtraining", "walkforward", "modellbau", "profil", "bewerten")
+OHNE_DATENBANK = ("training", "walkforward", "profil")  # rechnen nur auf dem Datenstand
 _T_PROZESS = time.perf_counter()
 
 
@@ -96,7 +102,83 @@ def _cgroup_spitze_mb() -> float | None:
         return None
 
 
+class Kernzeit:
+    """Zählt Aufrufe und Zeit der übersetzten Kerne (`modell.kern.kerne`), solange der Block
+    läuft – nur im eigenen Prozess und nur richtig mit einem Rechenfaden. Die Uhr kostet je
+    Aufruf weit unter einer Mikrosekunde; ein Kern-Aufruf dauert einige hundert."""
+
+    def __init__(self) -> None:
+        self.sekunden, self.aufrufe = 0.0, 0
+
+    def _mit_uhr(self, f):
+        def gemessen(*a):
+            t0 = time.perf_counter()
+            try:
+                return f(*a)
+            finally:
+                self.sekunden += time.perf_counter() - t0
+                self.aufrufe += 1
+
+        return gemessen
+
+    def __enter__(self) -> Self:
+        from .modell import kern
+
+        self._kern, self._original = kern, kern.kerne
+        verpackt: dict[int, tuple] = {}
+
+        def kerne(nz: int) -> tuple:
+            if nz not in verpackt:
+                verpackt[nz] = tuple(self._mit_uhr(f) for f in self._original(nz))
+            return verpackt[nz]
+
+        kern.kerne = kerne
+        return self
+
+    def __exit__(self, *args) -> None:
+        self._kern.kerne = self._original
+
+
 # ---------------------------------------------------------------- Läufe
+
+
+def _training(ausgabe) -> dict:
+    """Alle Räume mit ihrem aktiven Rezept trainieren (ein Prozess, ein Rechenfaden, keine
+    Datenbank). Vorab wird jeder Kern einmal aufgerufen, damit seine Übersetzung nicht in die
+    Zeit fällt."""
+    from .aktive_modelle import lade_rezepte
+    from .modell import raummodell as rm
+    from .modell.raumdaten import lade_raumdaten, zwischenspeicher
+    from .modell.rezept import BEGINN, trainiere_rezept
+    from .modell.schaetzung import HORIZONTE, HORIZONTE_TEST, Modell
+
+    rezepte = lade_rezepte()
+    modelle, je_raum = {}, {}
+    with zwischenspeicher():
+        daten = {k: lade_raumdaten(k) for k in rezepte}
+        for k, r in rezepte.items():  # Aufwärmen: Filter, Vorhersage ohne und mit Varianz
+            d = daten[k].ausschnitt(BEGINN, BEGINN + pd.Timedelta(days=1))
+            m = Modell(rm.STRUKTUREN[r.struktur], rm.startwerte() | r.start)
+            starts = np.arange(60, 600, 15, dtype=np.int64)
+            m.log_likelihood(d, np.ones(len(d.u), bool))
+            m.vorhersage(d, starts, False, HORIZONTE)
+            m.vorhersage(d, starts, True, HORIZONTE_TEST)
+        t_start = time.perf_counter()
+        with Kernzeit() as uhr:
+            for k, r in rezepte.items():
+                t0, s0, a0 = time.perf_counter(), uhr.sekunden, uhr.aufrufe
+                werte, werte_ml, c = trainiere_rezept(daten[k], r, (BEGINN, TRAIN_ENDE))
+                modelle[k] = {"struktur": r.struktur, "werte": werte, "c": c,
+                              "zusatz": {"werte_ml": werte_ml}}
+                je_raum[k] = {"wand_s": time.perf_counter() - t0, "kern_s": uhr.sekunden - s0,
+                              "kern_aufrufe": uhr.aufrufe - a0}
+                ausgabe(f"  {k} {r.struktur} ({r.name}): {je_raum[k]['wand_s']:.1f} s, davon im "
+                        f"Kern {je_raum[k]['kern_s']:.1f} s in {je_raum[k]['kern_aufrufe']} "
+                        "Aufrufen")
+        wand = time.perf_counter() - t_start
+    return {"modelle": modelle,
+            "kern": {"sekunden": uhr.sekunden, "aufrufe": uhr.aufrufe, "training_s": wand,
+                     "je_raum": je_raum}}
 
 
 def _nachtraining(eng, kerne: int | None, ausgabe) -> dict:
@@ -219,7 +301,9 @@ def lauf(eng, was: str, name: str, kerne: int | None = None, punkte: int = 20,
     os.environ[datenstand.UMGEBUNG] = str(o)  # gilt auch für die Rechenprozesse
     pruef = datenstand.pruefsumme(o)
     r0, t0 = _rusage(), time.perf_counter()
-    if was == "nachtraining":
+    if was == "training":
+        roh = _training(ausgabe)
+    elif was == "nachtraining":
         roh = _nachtraining(eng, kerne, ausgabe)
     elif was == "walkforward":
         roh = _walkforward(eng, kerne, ausgabe)
@@ -238,7 +322,7 @@ def lauf(eng, was: str, name: str, kerne: int | None = None, punkte: int = 20,
     cpu["summe_s"] = cpu["eigen_s"] + (0.0 if np.isnan(cpu["kinder_s"]) else cpu["kinder_s"])
     stempel = pd.Timestamp.now(tz=TZ)
     ziel = ordner() / f"{was}_{stempel:%m%d-%H%M%S}_{db.code_version() or 'ohne-git'}.json"
-    if was == "nachtraining":
+    if was in ("training", "nachtraining"):
         ergebnis = _nachtraining_auswerten(roh)
     elif was == "walkforward":
         ergebnis = _walkforward_auswerten(roh, ziel)
@@ -256,11 +340,17 @@ def lauf(eng, was: str, name: str, kerne: int | None = None, punkte: int = 20,
             "kerne": os.cpu_count(), "kerne_arg": kerne,
             "max_prozesse": os.environ.get("HEIZUNG_MAX_PROZESSE"),
             "threads": os.environ.get("HEIZUNG_THREADS")}
+    if "kern" in roh:  # Zeit in den übersetzten Kernen (nur `training`)
+        kopf["kern"] = roh["kern"]
     ziel.write_text(json.dumps(json_sicher({**kopf, "ergebnis": ergebnis}), indent=1),
                     encoding="utf-8")
     ausgabe(f"Messung {was}: Wanduhr {wand:.1f} s, CPU {cpu['summe_s']:.1f} s "
             f"(eigen {cpu['eigen_s']:.1f}, Kinder {cpu['kinder_s']:.1f}), RAM-Spitze Unit "
             f"{kopf['ram_mb']['unit_spitze'] or float('nan'):.0f} MB → {ziel}")
+    if "kern" in roh:
+        k = roh["kern"]
+        ausgabe(f"  Training {k['training_s']:.1f} s, davon im Kern {k['sekunden']:.1f} s "
+                f"({100 * k['sekunden'] / k['training_s']:.0f} %) in {k['aufrufe']} Aufrufen")
     return ziel
 
 
@@ -304,7 +394,7 @@ def _paare(was: str, ea: dict, eb: dict) -> tuple[dict, list, list]:
     paare: dict[str, tuple[dict, dict]] = {}
     ll: list[tuple[str, float | None, float | None]] = []
     kenn: list[dict] = []
-    if was == "nachtraining":
+    if was in ("training", "nachtraining"):
         for k in sorted(set(ea) | set(eb)):
             xa, xb = ea.get(k, {}), eb.get(k, {})
             paare[f"{k} Endwerte"] = (xa.get("werte", {}), xb.get("werte", {}))
@@ -416,10 +506,22 @@ def vergleich(datei_a: Path, datei_b: Path) -> str:
          (f"Datenstand: {a['datenstand']} ({a['pruefsumme'][:12]}) gegen {b['datenstand']} "
           f"({b['pruefsumme'][:12]})"), "",
          "| | A | B | B/A |", "|---|---|---|---|"]
-    for titel, wa, wb in (("Wanduhr (s)", a["wand_s"], b["wand_s"]),
-                          ("CPU (s)", a["cpu"]["summe_s"], b["cpu"]["summe_s"]),
-                          ("RAM-Spitze Unit (MB)", a["ram_mb"]["unit_spitze"],
-                           b["ram_mb"]["unit_spitze"])):
+    zeiten = [("Wanduhr (s)", a["wand_s"], b["wand_s"]),
+              ("CPU (s)", a["cpu"]["summe_s"], b["cpu"]["summe_s"]),
+              ("RAM-Spitze Unit (MB)", a["ram_mb"]["unit_spitze"], b["ram_mb"]["unit_spitze"])]
+    if "kern" in a and "kern" in b:  # Lauf `training`: Zeit in den übersetzten Kernen
+        ka, kb = a["kern"], b["kern"]
+        zeiten += [("Training (s)", ka["training_s"], kb["training_s"]),
+                   ("davon im Kern (s)", ka["sekunden"], kb["sekunden"]),
+                   ("außerhalb des Kerns (s)", ka["training_s"] - ka["sekunden"],
+                    kb["training_s"] - kb["sekunden"]),
+                   ("Aufrufe des Kerns", ka["aufrufe"], kb["aufrufe"])]
+        for raum in sorted(set(ka["je_raum"]) & set(kb["je_raum"])):
+            zeiten += [(f"{raum}: Training (s)", ka["je_raum"][raum]["wand_s"],
+                        kb["je_raum"][raum]["wand_s"]),
+                       (f"{raum}: im Kern (s)", ka["je_raum"][raum]["kern_s"],
+                        kb["je_raum"][raum]["kern_s"])]
+    for titel, wa, wb in zeiten:
         q = f"{wb / wa:.2f}" if wa and wb else "–"
         z.append(f"| {titel} | {wa if wa is None else round(wa, 1)} | "
                  f"{wb if wb is None else round(wb, 1)} | {q} |")

@@ -154,19 +154,24 @@ heizung-lab logs                     # Ausgabe des Laufs
 
 ### Messläufe (Laufzeit und gleiche Ergebnisse)
 
-Vor und nach einem Umbau am Rechnen lassen sich vier Referenzläufe auf denselben Daten
+Vor und nach einem Umbau am Rechnen lassen sich Referenzläufe auf denselben Daten
 vergleichen. Der Datenstand wird einmal eingefroren (Parquet neben den Berichten), weil die
 Labor-Datenbank täglich neu befüllt wird:
 
 ```bash
 heizung-lab run <commit> messen einfrieren --datenstand ref   # einmalig
-heizung-lab run <commit> messen nachtraining --datenstand ref # auch: walkforward, modellbau,
-                                                              # profil, bewerten
+heizung-lab run <commit> messen training --datenstand ref     # auch: walkforward, profil,
+                                                              # nachtraining, modellbau, bewerten
 heizung-lab run <commit> messen vergleich --dateien <a.json> <b.json>
 ```
 
 - Jeder Lauf schreibt Wanduhr, CPU-Zeit, RAM-Spitze der Unit und die Ergebnisse als JSON nach
   `<daten>/messung/`. Läufe immer auf einen Commit-Hash legen, nicht auf einen Branch-Namen.
+- `training`, `walkforward` und `profil` rechnen nur auf dem eingefrorenen Datenstand und
+  ändern nichts in der Labor-Datenbank. `training` trainiert alle Räume wie der nächtliche
+  Lauf in Prod (ein Prozess, ein Rechenfaden) und weist die Zeit in den übersetzten Kernen
+  aus. `nachtraining`, `modellbau` und `bewerten` schreiben in die Labor-Datenbank
+  (`nachtraining` setzt dort die aktiven Modelle) – nur starten, wenn das niemanden stört.
 - `messen vergleich` meldet jeden Parameter, der um mehr als 0,1 % abweicht, jede
   log-Likelihood über 0,001 und jede Walk-Forward-Kennzahl, die sich in der dritten
   Nachkommastelle unterscheidet. Erwartet wird bei reinem Umstellen: alles bitgleich.

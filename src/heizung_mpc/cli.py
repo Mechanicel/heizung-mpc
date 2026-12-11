@@ -404,7 +404,7 @@ def _messen(args) -> int:
         print(bericht)
         print(f"Bericht: {ziel}")
         return 0
-    eng = _engine()
+    eng = None if args.was in messung.OHNE_DATENBANK else _engine()
     if args.was == "einfrieren":
         messung.einfrieren(eng, args.datenstand, ausgabe=_ausgabe)
         return 0
@@ -705,8 +705,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--nur-bericht", action="store_true", help="nichts rechnen, Bericht neu")
     p = befehl("messen", _messen, "Referenzläufe (Laufzeit, Regressionstest) auf einem "
                "eingefrorenen Datenstand; nur Labor")
-    p.add_argument("was", choices=("einfrieren", "nachtraining", "walkforward", "modellbau",
-                                   "profil", "bewerten", "vergleich"))
+    p.add_argument("was", choices=("einfrieren", "training", "nachtraining", "walkforward",
+                                   "modellbau", "profil", "bewerten", "vergleich"))
     p.add_argument("--datenstand", default="ref", help="Name des eingefrorenen Datenstands")
     p.add_argument("--kerne", type=int, default=None)
     p.add_argument("--punkte", type=int, default=20, help="Rasterpunkte der Profil-Likelihood")

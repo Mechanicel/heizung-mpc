@@ -141,3 +141,24 @@ def test_tabellen_pruefsumme_haengt_an_jedem_wert() -> None:
     anders.loc[0, "wert"] = 19.2000000001
     assert ms._tabelle_pruefsumme(df) == ms._tabelle_pruefsumme(gleich)
     assert ms._tabelle_pruefsumme(df) != ms._tabelle_pruefsumme(anders)
+
+
+def test_training_wird_wie_nachtraining_verglichen() -> None:
+    a = _nachtraining() | {"lauf": "training"}
+    b = copy.deepcopy(a)
+    assert ms.vergleich_daten(a, b)["befund"] == []
+    b["ergebnis"]["WZ"]["werte_ml"]["tau_la"] *= 1.01
+    assert ms.vergleich_daten(a, b)["befund"] == ["1 Parameter über 0,1 %"]
+
+
+def test_kernzeit_zaehlt_aufrufe_und_stellt_den_kern_wieder_her() -> None:
+    from heizung_mpc.modell import kern
+
+    original = kern.kerne
+    with ms.Kernzeit() as uhr:
+        gemessen = kern.kerne(2)
+        assert gemessen is kern.kerne(2) and len(gemessen) == len(original(2))
+        with pytest.raises(TypeError):  # der Aufruf erreicht den Kern (und scheitert dort)
+            gemessen[1]()
+        assert uhr.aufrufe == 1 and uhr.sekunden >= 0.0
+    assert kern.kerne is original
