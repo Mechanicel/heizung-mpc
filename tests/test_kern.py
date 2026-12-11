@@ -482,3 +482,25 @@ def test_vorhersage_ohne_varianz_auch_bei_ungeordneten_starts() -> None:
     assert np.isfinite(mu[0]).all()
     _gleich((mu[::-1], var[::-1]), rueckwaerts)
     _gleich((np.repeat(mu, 2, axis=0), np.repeat(var, 2, axis=0)), doppelt)
+
+
+@pytest.mark.parametrize("zusatz", [
+    {}, {"u0": 0.12}, {"u0": 0.1, "u0_d0": 0.03, "u0_d1": -0.04},
+    {"u0": 0.1, "s_n": 1.6, "s_m": 1.2}, {"u0": 0.05, "u_s": 0.4},
+    {"u0": 0.1, "u0_d1": 0.05, "kal_dauer": 4.5}])
+@pytest.mark.parametrize("mit_anteil", [False, True])
+def test_wirksame_oeffnung_nur_fuer_offene_minuten(zusatz: dict, mit_anteil: bool) -> None:
+    """`u_wirksam` rechnet nur die Minuten mit offenem Ventil. Das Ergebnis ist dasselbe wie
+    über alle Minuten gerechnet – auch mit Öffnungsanteil, Totbereich je Abschnitt und eigener
+    Kennlinie; mit Kalibrier-Stoß wird ohnehin über alle Minuten gerechnet."""
+    import dataclasses
+
+    d = _raumdaten()
+    if mit_anteil:
+        anteil = np.where(d.u > 0, np.random.default_rng(3).choice([0.25, 0.5, 1.0], N), 0.0)
+        d = dataclasses.replace(d, anteil=anteil)
+    m = Modell(rm.STRUKTUREN["LHWT"], _werte(11, **zusatz))
+    ist, soll = m.u_wirksam(d), m._u_wirksam_alle(d)
+    assert (soll > 0).sum() > 50
+    np.testing.assert_array_equal(ist, soll)
+    np.testing.assert_array_equal(np.signbit(ist), np.signbit(soll))

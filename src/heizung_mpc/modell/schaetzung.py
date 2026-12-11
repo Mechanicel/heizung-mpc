@@ -167,8 +167,7 @@ class Modell:
         # mit Öffnungsanteil hängt die wirksame Öffnung auch von γ ab (`rm.anteilig`)
         g = w["gamma"] if d is not None and d.anteil is not None else None
         return (tz, w.get("u0", 0.0), w.get("kal_dauer", 0.0), w.get("s_n"), w.get("s_m"),
-                w.get("tz_fluss", 0.0), w.get("u_s"), g,
-                *sorted((n, v) for n, v in w.items() if n.startswith("u0_d")))
+                w.get("tz_fluss", 0.0), w.get("u_s"), g, *(w.get(n) for n in rm.U0_ABSCHNITT))
 
     def forme(self, wirksam: np.ndarray) -> np.ndarray:
         """Eigene Kennlinie des Modells auf der Öffnung nach dem Totbereich: S-Kurve (`s_n`)
@@ -192,7 +191,23 @@ class Modell:
     def u_wirksam(self, d: RaumDaten) -> np.ndarray:
         """Wirksame Öffnung ohne Verzögerung: Totbereich abgezogen, Kalibrier-Stoß ergänzt,
         durch die eigene Kennlinie des Modells geformt (`forme`); mit Öffnungsanteil im
-        Raster zählt eine angebrochene Minute anteilig (`wirksam`)."""
+        Raster zählt eine angebrochene Minute anteilig (`wirksam`).
+
+        Gerechnet wird nur für die Minuten mit offenem Ventil (`d.offene_minuten`): Bei
+        Öffnung 0 ist die wirksame Öffnung 0, was auch immer Totbereich und Kennlinie sind.
+        Nur der Kalibrier-Stoß öffnet auch dort; mit ihm wird über alle Minuten gerechnet."""
+        w = self.werte
+        if w.get("kal_dauer", 0.0) > 0 and len(d.kalibrier_minuten()):
+            return self._u_wirksam_alle(d)
+        wo, oeffnung, abschnitt, anteil = d.offene_minuten()
+        u0 = rm.totbereich_verlauf(w, abschnitt)
+        u = np.zeros(len(d.u))
+        u[wo] = (self.forme(rm.totbereich(oeffnung, u0)) if anteil is None
+                 else self.wirksam(oeffnung, u0, anteil))
+        return u
+
+    def _u_wirksam_alle(self, d: RaumDaten) -> np.ndarray:
+        """Wie `u_wirksam`, über alle Minuten gerechnet (mit Kalibrier-Stoß)."""
         w = self.werte
         u0 = rm.totbereich_verlauf(w, d.abschnitt)
         if d.anteil is not None:

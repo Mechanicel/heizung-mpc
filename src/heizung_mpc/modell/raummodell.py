@@ -145,6 +145,8 @@ PARAMETER: tuple[Param, ...] = (
     Param("tau_d", 10.0, 1e4, True, 240.0, "min", "Rückkehr der Störgröße zu 0"),
 )
 NAMEN = tuple(p.name for p in PARAMETER)
+_NR = {n: i for i, n in enumerate(NAMEN)}  # Stelle jedes Parameters in PARAMETER
+U0_ABSCHNITT = tuple(f"u0_d{j}" for j in range(MAX_ABSCHNITTE))  # Abweichung je Abschnitt
 HAUSHEIZUNG = ("p_start", "p_ende", "tau_ab", "tau_an")
 FREMD = ("f_c1", "f_s1", "f_c2", "f_s2")  # Tagesprofil der Fremdwärme (alle Tage / Werktag)
 FREMD_WE = tuple(n + "e" for n in FREMD)  # eigenes Profil für das Wochenende (wahlweise)
@@ -293,34 +295,55 @@ def weite_grenzen(eigene: dict | None = None) -> Iterator[None]:
         setze_weite_grenzen(vorher)
 
 
+def _param(name: str) -> Param:
+    nr = _NR.get(name)
+    if nr is None:
+        raise ValueError(f"Unbekannter Parameter: {name}")
+    return PARAMETER[nr]
+
+
 def grenzen(name: str) -> tuple[float, float]:
-    p = PARAMETER[NAMEN.index(name)]
+    p = _param(name)
     if _weit and name in GRENZEN_WEIT:
         return GRENZEN_WEIT[name]
     return p.lo, p.hi
 
 
+# (log lo, log hi − log lo) je Grenzpaar: Die Umrechnung läuft in jeder Auswertung eines Fits
+# für jeden freien Parameter; die Logarithmen der Grenzen sind dabei immer dieselben Zahlen.
+_LOG_GRENZEN: dict[tuple[float, float], tuple] = {}
+
+
+def _log_grenzen(lo: float, hi: float) -> tuple:
+    erg = _LOG_GRENZEN.get((lo, hi))
+    if erg is None:
+        erg = _LOG_GRENZEN[(lo, hi)] = (np.log(lo), np.log(hi) - np.log(lo))
+    return erg
+
+
 def z_aus_wert(name: str, wert: float) -> float:
     """Natürlicher Wert → normierter Optimierungswert in [0, 1]."""
-    p = PARAMETER[NAMEN.index(name)]
+    p = _param(name)
     lo, hi = grenzen(name)
     if p.log:
-        return (np.log(wert) - np.log(lo)) / (np.log(hi) - np.log(lo))
+        log_lo, spanne = _log_grenzen(lo, hi)
+        return (np.log(wert) - log_lo) / spanne
     return (wert - lo) / (hi - lo)
 
 
 def wert_aus_z(name: str, z: float) -> float:
-    p = PARAMETER[NAMEN.index(name)]
+    p = _param(name)
     lo, hi = grenzen(name)
     if p.log:
-        return float(np.exp(np.log(lo) + z * (np.log(hi) - np.log(lo))))
+        log_lo, spanne = _log_grenzen(lo, hi)
+        return float(np.exp(log_lo + z * spanne))
     return float(lo + z * (hi - lo))
 
 
 def ableitung_wert_nach_z(name: str, wert: float) -> float:
-    p = PARAMETER[NAMEN.index(name)]
+    p = _param(name)
     lo, hi = grenzen(name)
-    return wert * (np.log(hi) - np.log(lo)) if p.log else hi - lo
+    return wert * _log_grenzen(lo, hi)[1] if p.log else hi - lo
 
 
 # nur vorhanden, wenn ausdrücklich geschätzt
@@ -496,7 +519,7 @@ def totbereich_verlauf(w: dict[str, float], abschnitt: np.ndarray | None) -> flo
     Parameter der einfache Raumwert (Zahl). Eine Abhängigkeit vom Leerweg des Thermostats
     (Variante c) wurde im Walk-Forward geprüft und brachte nichts Belegbares – gestrichen."""
     u0 = w.get("u0", 0.0)
-    deltas = {int(n[4:]): v for n, v in w.items() if n.startswith("u0_d")}
+    deltas = {j: w[n] for j, n in enumerate(U0_ABSCHNITT) if n in w}
     if abschnitt is None or not deltas:
         return u0
     verlauf = np.full(len(abschnitt), u0)

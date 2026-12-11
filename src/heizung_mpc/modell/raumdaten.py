@@ -200,6 +200,17 @@ class RaumDaten:
             "kalibrier_minuten", None,
             lambda: (np.flatnonzero(np.diff(self.abschnitt) != 0) + 1).astype(np.int64))
 
+    def offene_minuten(self) -> tuple:
+        """Die Minuten mit offenem Ventil (u > 0): (Positionen, Öffnung, Kalibrier-Abschnitt,
+        Öffnungsanteil), die beiden letzten None, wenn der Datensatz sie nicht hat. Nur dort
+        ist die wirksame Öffnung nicht null (`schaetzung.Modell.u_wirksam`)."""
+        def auswahl() -> tuple:
+            wo = np.flatnonzero(self.u > 0)
+            return (wo, self.u[wo], None if self.abschnitt is None else self.abschnitt[wo],
+                    None if self.anteil is None else self.anteil[wo])
+
+        return self.speicher.zuletzt("offene_minuten", None, auswahl)
+
     def fenster_antrieb(self, erkannt: bool = False) -> np.ndarray:
         """Je Minute mit offenem Fenster: Raumtemperatur beim Öffnen (letzte Meldung davor)
         minus Außentemperatur, mindestens 0; sonst 0. Der zusätzliche Verlust beim Lüften ist
