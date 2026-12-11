@@ -1,6 +1,6 @@
 # Heizungs-MPC
 
-Raummodell und modellprädiktive Regelung (MPC) für Heizkörper mit SONOFF TRVZB und SNZB-02D in Home Assistant (Zigbee2MQTT). Die Daten kommen aus dem Verlauf von Home Assistant; ein bestehender HA-Blueprint regelt weiter und bleibt Rückfallebene.
+Raummodell und modellprädiktive Regelung (MPC) für Heizkörper mit SONOFF TRVZB und SNZB-02D in Home Assistant (Zigbee2MQTT). Die Daten kommen aus dem Verlauf von Home Assistant. Ein Dienst (`heizung-mpc regler`) steuert die Räume mit dem Modell direkt; ein bestehender HA-Blueprint ist die Rückfallebene und übernimmt, wenn der Schalter eines Raums aus ist, der Dienst ausfällt oder ein Abbruch-Kriterium greift.
 
 - Einweisung für Claude Code: `CLAUDE.md`
 - Vorgehen in Schritten: `PLAN.md`
@@ -22,8 +22,8 @@ uv run heizung-mpc check   # Verbindungstest: "API running."
 ```
 
 ## Daten holen, aufbereiten, bewerten
-Alle Daten liegen in der PostgreSQL-Datenbank (siehe unten); Home Assistant wird nur gelesen.
-Konfiguration und Berichte liegen unter `privat/` (nicht im Repo).
+Alle Daten liegen in der PostgreSQL-Datenbank (siehe unten); diese Befehle lesen Home Assistant
+nur. Konfiguration und Berichte liegen unter `privat/` (nicht im Repo).
 
 ```powershell
 uv run heizung-mpc aktualisieren   # export → aufbereiten → bewerten (täglicher Ablauf)
@@ -32,9 +32,11 @@ uv run heizung-mpc export          # nur Neues aus HA holen (inkrementell, ohne 
 uv run heizung-mpc standort        # Standort für die Sonnenhöhe nach privat/config/standort.toml
 uv run heizung-mpc aufbereiten     # Minutenraster je Raum, nur der neue Zeitraum (--voll: alles,
                                    # --ab 2026-12-09T21:32: alles ab diesem Zeitpunkt)
-uv run heizung-mpc fit             # Raummodell schätzen (dauert ~20 min), danach bewerten
+uv run heizung-mpc nachtraining    # aktive Rezepte (config/aktive_modelle.toml) neu schätzen
 uv run heizung-mpc bewerten        # Vorhersagetest mit den aktiven Modellen; neue Tage kommen
                                    # automatisch als Testtage dazu (--kalibrieren: Intervalle neu)
+uv run heizung-mpc fit             # nur Entwicklung und Labor: Modellbau in Stufen (wenige
+                                   # Minuten), Ergebnis als Versuch, danach bewerten
 ```
 
 Rohdaten werden zusätzlich tageweise als Parquet archiviert (`PARQUET_ARCHIV=true` in `.env`);
@@ -45,6 +47,23 @@ Harte Ausschlüsse (Zeiträume, die nicht in den Modell-Fit dürfen) stehen in
 Raumeigene Fensterkontakte, die später dazukommen, stehen in `privat/config/fenster.toml`
 (Format: `config/fenster.beispiel.toml`); sie werden dann mit abgerufen und ersetzen für den
 Raum ab ihrer ersten Meldung den bisherigen Fenster-Eingang.
+
+## Regler (direkte Steuerung mit dem Modell)
+Der Dienst plant jede Minute je Raum mit dem aktiven Modell einen Heizpuls (Ventilöffnung und
+Dauer) und löst ihn über ein Skript in Home Assistant aus – nur in Räumen, deren Schalter
+„Modell steuert“ an ist. Was er in Home Assistant aufrufen darf, steht abschließend in
+`regler/schreiben.py`; die Namen der Helfer kommen aus `privat/config/regler.toml` (Format:
+`config/regler.beispiel.toml`). Ohne diese Datei plant er nur zur Probe und schreibt nichts.
+Regeln, Abbruch-Kriterien und alle Entscheidungen dazu: `PLAN.md`, „Direkte Steuerung mit dem
+Modell“.
+
+```powershell
+uv run heizung-mpc regler --probe --runden 5   # nur planen und protokollieren, nichts auslösen
+uv run heizung-mpc regler                      # der Dienst (auf dem Server eine systemd-Unit)
+uv run heizung-mpc regler-probe --tage 3       # Planer im geschlossenen Kreis (Strecke = Modell)
+uv run heizung-mpc regelguete                  # Regelgüte: Modell-Regler neben dem Blueprint
+uv run heizung-mpc eigene-pulse                # Pulse des Reglers: Vorhersage gegen Messung
+```
 
 ## Aufbau des Codes
 Datenfluss: Home Assistant → `rohwerte` → `minuten` (1-Minuten-Raster je Raum) → Raummodell
@@ -134,10 +153,22 @@ src/heizung_mpc/
     eigene_pulse.py   Pulse des Modell-Reglers: Vorhersage aus seinem Protokoll gegen die
                       Messung, je Raum, Öffnung, Dauer und Lage zum Soll
     bericht.py        Markdown-Bericht zu Modellbau und Vorhersagetest
+  regler/           direkte Steuerung mit dem Modell
+    dienst.py         der Dienst: jede Minute Daten holen, je Raum planen, Puls auslösen,
+                      Abbruch-Kriterien prüfen, alles protokollieren
+    planer.py         Wahl des Heizpulses (Öffnung, Dauer) aus der Vorhersage des aktiven
+                      Modells; rein rechnerisch
+    abbruch.py        Abbruch-Kriterien (Raum zurück an den Blueprint) und der Hinweis
+                      „Steigt ohne Puls“
+    schreiben.py      die einzigen Aufrufe, die in Home Assistant etwas ändern (Erlaubnisliste)
+    namen.py          Namen der Helfer und des Puls-Skripts aus der privaten Konfiguration
+    probe.py          Probe des Planers im geschlossenen Kreis (Strecke = aktives Modell)
   ui/               Oberfläche (NiceGUI + Plotly, optionales Extra „ui“)
     app.py            Seiten, Anmeldung, „Daten aktualisieren“
     anmeldung.py      Passwort-Hash (scrypt), Sitzungs-Cookie, Sperre nach Fehlversuchen
     abbildungen.py    Plotly-Diagramme
+    regler_seite.py   Seite „Regler“: Stand der direkten Steuerung je Raum
+    kandidaten_seite.py   Seite „Kandidaten“ (nur Labor): laufende Bewertung der Kombinationen
     stoerfaktor_seite.py  Seite „Störfaktor“ (nur mit Passwort und vorhandenen Werten)
 ```
 
@@ -171,6 +202,11 @@ ein scrypt-Hash in der Datenbank. Nach 5 Fehlversuchen ist die Anmeldung 5 Minut
   kam, dazu Blueprint, „bleibt wie jetzt“, Ventil und Heizphasen im selben Zeitfenster.
 - **Modell:** Parameter je Raum in verständlichen Größen (Ladezeit, Totzeit, Verlust bei 17 °C,
   Wände, Sonne …) mit Markierung „am Rand“, Pause und Tagesgang der Hausheizung, Modellbau.
+- **Regler:** je Raum der Stand des letzten Takts (wer steuert, Schalter, Fühler, Soll,
+  Entscheidung, nächster möglicher Puls), der letzte Puls mit Vorhersage gegen Messung, die
+  letzte Rückschaltung und die Zähler von heute.
+- **Weitere Seiten:** Identifizierbarkeit (Residuen, Profil-Likelihood), Berichte, Deploy
+  (Protokoll des Pull-Deploys); nur im Labor Kandidaten; mit Passwort Störfaktor.
 
 ## Datenbank (PostgreSQL per Docker)
 Zugangsdaten in `.env` eintragen (`POSTGRES_*`, siehe `.env.example`). Die Daten liegen in

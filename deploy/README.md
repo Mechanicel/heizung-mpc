@@ -2,7 +2,9 @@
 
 Die Prod-Instanz läuft auf einem eigenen Linux-Server (z. B. ein LXC) mit eigener Datenbank.
 Sie holt den Verlauf selbst aus Home Assistant (nur lesend), bereinigt die Daten, bewertet die
-aktiven Modelle und trainiert sie nachts nach. Versuche laufen nur in der Entwicklung
+aktiven Modelle und trainiert sie nachts nach. Der Regler-Dienst steuert damit die Räume
+direkt: Er ist der einzige Teil, der in Home Assistant etwas auslöst, und nur über die
+Erlaubnisliste (`regler/schreiben.py`). Versuche laufen nur in der Entwicklung
 (`APP_MODE=dev`).
 
 Adressen, Domains und Zugangsdaten stehen nicht in diesem Repo.
@@ -12,8 +14,10 @@ Adressen, Domains und Zugangsdaten stehen nicht in diesem Repo.
 | Unit | Wann | Was |
 |---|---|---|
 | `heizung-ui.service` | dauerhaft | Oberfläche auf `UI_HOST:UI_PORT` (hinter HTTPS-Reverse-Proxy) |
-| `heizung-taeglich.timer` | täglich 04:30 | `aktualisieren` (Abruf aus HA, Bereinigung, Erkennung, Bewertung), danach `nachtraining` |
+| `heizung-regler.service` | dauerhaft | `regler`: jede Minute Daten holen, je Raum planen, Puls auslösen, Abbruch-Kriterien prüfen (PLAN.md „Direkte Steuerung mit dem Modell“) |
+| `heizung-taeglich.timer` | täglich 04:30 | `aktualisieren` (Abruf aus HA, Bereinigung, Erkennung, Bewertung, Berichte zu Regelgüte und eigenen Pulsen), danach `nachtraining` |
 | `heizung-deploy.timer` | alle 5 min | `deploy/pull_deploy.sh`: neuer Commit auf `main` mit grüner CI wird eingespielt |
+| `heizung-lab-ui.service`, `heizung-lab-daten.timer` (05:15), `heizung-lab-kandidaten.timer` (05:45) | Labor | siehe „Labor“ |
 
 Alle Rechenjobs laufen mit niedriger Priorität (`Nice`, `CPUWeight`, `IOWeight`).
 
@@ -27,8 +31,9 @@ Alle Rechenjobs laufen mit niedriger Priorität (`Nice`, `CPUWeight`, `IOWeight`
    git clone git@github.com:<besitzer>/heizung-mpc-privat.git   # Deploy Key, nur lesen
    ```
    Das private Repo enthält nur die privaten Einstellungen (`ausschluesse.toml`,
-   `standort.toml`, `blueprint.toml`, `gebaeude.toml`, wahlweise `fenster.toml` mit
-   raumeigenen Fensterkontakten, Format siehe `config/fenster.beispiel.toml`).
+   `standort.toml`, `blueprint.toml`, `gebaeude.toml`, `regler.toml` mit den Namen der Helfer
+   für den Regler, wahlweise `fenster.toml` mit raumeigenen Fensterkontakten; Formate siehe
+   `config/*.beispiel.toml`).
 3. **`.env` anlegen** aus `.env.example`:
    - `APP_MODE=prod`
    - `HA_URL` = interne Adresse von Home Assistant, `HA_TOKEN` = eigener Token für Prod
@@ -72,6 +77,10 @@ Alle Rechenjobs laufen mit niedriger Priorität (`Nice`, `CPUWeight`, `IOWeight`
    ```
    `install.sh` erlaubt dem Benutzer genau einen sudo-Befehl ohne Passwort: den Neustart
    der Oberfläche.
+   Den Regler (`heizung-regler.service`) erst aktivieren, wenn die Helfer, das Puls-Skript und
+   der Wächter in Home Assistant eingerichtet sind und ihre Namen in `regler.toml` im privaten
+   Repo stehen (Format: `config/regler.beispiel.toml`). Ohne diese Datei plant der Dienst nur
+   zur Probe und schreibt nichts.
 8. **Reverse-Proxy** auf `Server:8080` zeigen lassen (HTTPS, Websockets, Zugriff nur aus dem
    Heimnetz). Beim ersten Aufruf wird das Passwort der Oberfläche festgelegt.
 
@@ -94,6 +103,13 @@ Rauchtest (`/healthz` antwortet, Datenbank erreichbar). Schlägt etwas fehl, wir
 funktionierende Commit wieder eingespielt und der Fehler protokolliert. Ein abgelehnter
 Commit wird nicht erneut versucht; erst der nächste Commit zählt wieder. Während des
 täglichen Rechenlaufs wird nicht deployt.
+
+Der Regler wird beim Deploy nicht neu gestartet: Er läuft mit dem Code weiter, mit dem er
+gestartet wurde. Nach einer Änderung am Regler, am Modell oder am Rechenkern deshalb von Hand
+`sudo systemctl restart heizung-regler.service`. Ein laufender Puls ist davon nicht betroffen
+(das Skript in Home Assistant schließt selbst), die Sperre bis zur vorhergesagten Spitze liest
+der Dienst aus seinem Protokoll. Nach einer Änderung am Rechenkern übersetzt numba ihn in der
+ersten Runde neu (rund 12 s statt 2 s).
 
 Das Protokoll (`DEPLOY_PROTOKOLL`) zeigt die Oberfläche unter „Deploy“.
 
@@ -135,9 +151,10 @@ heizung-lab logs                     # Ausgabe des Laufs
 - Es läuft immer nur ein Lauf; der Checkout steht dabei auf genau dem genannten Commit.
   Jeder Bericht nennt den Commit.
 - Grenzen: höchstens `LAB_MAX_PROZESSE` parallele Prozesse (Standard 4), RAM gedrosselt ab
-  `LAB_RAM_HOCH` (2,0 GB) und begrenzt auf `LAB_RAM_MAX` (2,6 GB). Gemessen am 07.12.2026: Der
-  vollständige Modellbau mit 4 Prozessen braucht in der Spitze 1,1 GB und rund 2 min (4 GB
-  RAM, 6 Kerne mit niedriger Priorität; vor der Beschleunigung 1,2 GB und 11 min).
+  `LAB_RAM_HOCH` (2,0 GB) und begrenzt auf `LAB_RAM_MAX` (2,6 GB). Gemessen am 11.12.2026: Der
+  vollständige Modellbau mit 4 Prozessen braucht in der Spitze 1,3 GB und rund 1,5 min (4 GB
+  RAM, 6 Kerne mit niedriger Priorität; am 07.12. vor der ersten Beschleunigung 11 min, danach
+  2 min).
 - Code-Weg: Entwicklung lokal, Push auf einen Branch `lab/<thema>` (öffentlich, die CI läuft
   mit), Rechnen im Labor auf diesem Commit. Prod deployt nur von `main`.
 - Berichte liegen unter `~/heizung-lab/privat/data/` und sind in der Lab-Oberfläche unter
@@ -150,7 +167,19 @@ heizung-lab logs                     # Ausgabe des Laufs
   der Lab-Oberfläche) und Aktivschalten der je Raum gewählten Kombination – der einfachsten
   der Spitzengruppe (PLAN.md „Bausteine je Raum“, Regel 5) – nur im Labor, über eine eigene
   Rezeptdatei im Datenordner. `config/aktive_modelle.toml` und Prod bleiben unberührt. Die
-  Kombinationen müssen im Labor einmal geschätzt sein (`kandidaten --schritte map`).
+  Kombinationen müssen im Labor einmal geschätzt sein (`kandidaten --schritte map`). Im
+  selben Lauf folgt `stoerprofil --schritte walkforward profil bericht` (PLAN.md „Störprofil“).
+- „B2“, „Basis 2“ und „B1“ nicht neu schätzen: Ihre Schätzung liest Struktur und Zusatzgrößen
+  aus `config/aktive_modelle.toml`, und dort stehen inzwischen die gewählten Kombinationen. E1
+  und die Kombinationen bauen auf der gespeicherten Schätzung von „B2“ auf und lassen sich
+  jederzeit neu schätzen (`kandidaten --schritte map --varianten E1 …`).
+- Alte Läufe bleiben als beendete Units in systemd stehen (für `heizung-lab status`).
+  Aufräumen, ohne einen laufenden Lauf zu treffen:
+  ```bash
+  systemctl list-units --no-legend --state=exited 'heizung-lab-lauf-*' | awk '{print $1}' \
+    | xargs -r sudo systemctl stop
+  sudo systemctl reset-failed 'heizung-lab-lauf-*'
+  ```
 
 ### Messläufe (Laufzeit und gleiche Ergebnisse)
 
@@ -200,8 +229,17 @@ stehen beim Lauf (`heizung-mpc db-status`) und als Warnung auf der Übersicht.
 
 ```bash
 systemctl list-timers 'heizung-*'            # nächste Läufe
+journalctl -u heizung-regler.service -n 50   # Pulse, Rückschaltungen, Hinweise, Rechenzeit
 journalctl -u heizung-taeglich.service -n 100
 journalctl -u heizung-ui.service -f
 journalctl -u heizung-deploy.service -n 50
 uv run heizung-mpc db-status                 # Schema-Version, Zeilen, letzte Läufe
+```
+
+Von Hand, wenn nötig (beides stört den Regler nicht):
+
+```bash
+sudo systemctl start heizung-taeglich.service   # die nächtliche Kette jetzt (rund 1 min)
+uv run heizung-mpc aufbereiten --voll           # Minutenraster ganz neu aus den Rohwerten
+                                                # (hält die Datensperre einige Sekunden)
 ```

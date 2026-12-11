@@ -51,7 +51,7 @@ Einweisung für Claude Code. Bitte zu Beginn jeder Sitzung lesen, dazu `PLAN.md`
 
 ## Code-Aufbau
 - Übersicht je Datei: README, „Aufbau des Codes“.
-- Abhängigkeiten nur in eine Richtung: `konfig`/`entitaeten` ← `db` ← `daten`/`modell` ← `bewertung` ← `ablauf`/`cli`/`ui`. Die Oberfläche (`ui/`, optionales Extra) ruft nur Paketfunktionen auf; reine Abfragen für sie stehen in `abfragen.py`. Kern und Schätzung (`modell/raummodell`, `kalman`, `schaetzung`, `mehrschritt`) kennen die Datenbank nicht; nur `modell/raumdaten` (Laden) und `modell/modellbau` (Zwischenstände) greifen auf `db` zu.
+- Abhängigkeiten nur in eine Richtung: `konfig`/`entitaeten` ← `db` ← `daten`/`modell` ← `bewertung` ← `regler`/`ablauf` ← `cli`/`ui`. Die Oberfläche (`ui/`, optionales Extra) ruft nur Paketfunktionen auf; reine Abfragen für sie stehen in `abfragen.py`. Kern und Schätzung (`modell/raummodell`, `kalman`, `schaetzung`, `mehrschritt`) kennen die Datenbank nicht; nur `modell/raumdaten` (Laden) und `modell/modellbau` (Zwischenstände) greifen auf `db` zu.
 - Befehle und Tests immer mit `UV_PROJECT_ENVIRONMENT=%USERPROFILE%\.venvs\heizung-mpc` ausführen (sonst legt `uv run` eine `.venv` im Projektordner an, siehe Regel 7).
 - Refaktorierungen gegen die Vergleichsbasis prüfen: `heizung-mpc bewerten` muss dieselben Werte in `vorhersagen`/`bewertungen` liefern.
 

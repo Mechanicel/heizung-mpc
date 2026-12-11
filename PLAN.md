@@ -1,6 +1,6 @@
 # Plan
 
-Jeder Schritt endet mit einem Ergebnis, das der Nutzer ansehen kann. Nach jedem Schritt kurz berichten und auf sein OK warten, bevor der nächste beginnt. Schritte 6 und 7 nur nach ausdrücklicher Freigabe.
+Jeder Schritt endet mit einem Ergebnis, das der Nutzer ansehen kann. Nach jedem Schritt kurz berichten und auf sein OK warten, bevor der nächste beginnt. Die Schritte 6 und 7 (Schattenbetrieb, Übernahme Raum für Raum) sind seit dem 09.12. durch die direkte Steuerung mit dem Modell ersetzt (eigener Abschnitt vor Schritt 5).
 
 ## 0. Einrichten
 - Python-Projekt anlegen (Vorschlag: `uv`, Python 3.12, Paket `heizung_mpc` unter `src/`, Tests mit pytest). Virtuelle Umgebung außerhalb des Projektordners (siehe CLAUDE.md).
@@ -392,16 +392,12 @@ Nur Labor (`heizung-mpc folgepuls-pruefung`, Modul `folgepulspruefung.py`); der 
 - Ansichten: Daten je Raum und Tag, Modellparameter, Vorhersage-Test, Vergleich mit dem heutigen Modell; später Live-Zustand und geplante Pulse.
 - Kern (Daten, Modell, Schätzung, Test, später MPC) ohne Abhängigkeit von der Oberfläche. Die Oberfläche kommt als eigenes Unterpaket `ui/` dazu und ruft nur Paketfunktionen auf (Einstiegspunkte siehe README, „Aufbau des Codes“).
 - Oberfläche nur im Heimnetz bzw. lokal erreichbar, kein öffentliches Hosting.
-- Stand: NiceGUI + Plotly mit Anmeldung (scrypt-Hash in der DB, signiertes Sitzungs-Cookie, Sperre nach Fehlversuchen); Seiten Übersicht und Tag ansehen fertig, als Nächstes Vorhersage, Bewertung, Modell.
-- Später auf dem Heimserver im Heimnetz erreichbar oder als Panel in Home Assistant, dann nur mit HTTPS (Reverse-Proxy) und `UI_COOKIE_SECURE=true`.
+- Stand 11.12.: NiceGUI + Plotly mit Anmeldung (scrypt-Hash in der DB, signiertes Sitzungs-Cookie, Sperre nach Fehlversuchen). Seiten: Übersicht (auf Wunsch live aus Home Assistant), Tag ansehen, Bewertung, Vorhersage, Modell, Identifizierbarkeit, Regler, Berichte, Deploy; im Labor Kandidaten; mit Passwort Störfaktor.
+- Seit 07.12. läuft die Oberfläche auf dem eigenen Server, erreichbar nur im Heimnetz hinter einem HTTPS-Reverse-Proxy mit `UI_COOKIE_SECURE=true` (`deploy/README.md`).
 
-## 6. Schattenbetrieb (nur nach Freigabe des Nutzers)
-- Dienst liest alle 2–5 min den Zustand aus HA, schätzt den Raumzustand, plant Pulse über die nächsten Stunden (zunächst durch Simulieren von Kandidaten-Pulsfolgen, Ziel: Fühler bleibt auf Soll, nie darüber), schreibt nichts nach HA, protokolliert nur.
-- Vergleich mit dem, was der Blueprint tatsächlich tut.
-- Im Schattenbetrieb mitprotokollieren, ob ein geplanter Puls ohne Eingriff überhaupt heizen würde (Fühler ≤ Soll − 0,2 K), damit die Planung realistisch bleibt.
-- Betrieb später in einem LXC auf dem Heimserver des Nutzers.
-
-## 7. Übernahme Wohnzimmer (nur nach Freigabe des Nutzers)
-- Schreiben nur mit Schalter pro Raum; Wächter: bleibt das Lebenszeichen des Dienstes aus, regelt der Blueprint wieder.
-- **Geplante Pulse müssen zuverlässig heizen:** Der TRVZB heizt nur, wenn der externe Wert ≤ Soll − 0,2 K ist (Schaltschwelle). Ist der Raum am Soll, greift ein geplanter Puls sonst nicht. Der Dienst muss das Thermostat deshalb während des Pulses zum Heizen bringen – wie beim Haltepuls des Blueprints: externer Wert = Raum − 0,3 K für die Dauer des Pulses, danach wieder der echte Raumwert. Ventilöffnung und Pulsdauer setzt der Dienst; nach dem Puls prüfen, dass `hvac_action` wieder `idle` ist.
-- Danach Raum für Raum.
+## 6. und 7. Schattenbetrieb, Übernahme Raum für Raum – ersetzt
+Die beiden ursprünglich geplanten Schritte gibt es so nicht mehr. Seit dem 09.12. steuert das Modell alle vier Räume direkt, der Blueprint ist die Rückfallebene: siehe „Direkte Steuerung mit dem Modell“ oben. Was aus der alten Planung dort aufgegangen ist:
+- **Statt des Schattenbetriebs:** Versuche laufen im Labor oder als Probe im geschlossenen Kreis (`regler-probe`, Strecke = Modell); gegen Home Assistant lässt sich der Dienst mit `regler --probe` betreiben, dann plant und protokolliert er nur.
+- **Schalter je Raum und Wächter:** Geschrieben wird nur in Räumen mit eingeschaltetem Schalter „Modell steuert“; bleibt das Lebenszeichen des Dienstes 5 min aus, gibt der Wächter in Home Assistant alle Räume an den Blueprint zurück.
+- **Geplante Pulse müssen zuverlässig heizen:** Der TRVZB heizt nur, wenn der externe Wert ≤ Soll − 0,2 K ist. Das übernimmt das Puls-Skript in Home Assistant: Es stellt Ventil, Thermostat und externen Temperaturwert für die Dauer des Pulses und schließt selbst. Der Dienst prüft danach die Rückmeldung des Ventilmotors.
+- **Betrieb:** auf dem eigenen Server als systemd-Unit (`deploy/README.md`).
