@@ -686,7 +686,6 @@ def steigleitung(minute_tag: np.ndarray, w: dict[str, float], a_arr: np.ndarray)
                                *_tagesgang(w))
 
 
-@njit(cache=True, nogil=True)
 def hausheizung_verlauf(
     minute_tag: np.ndarray, p_start: float, p_ende: float, tau_ab: float, tau_an: float,
     c1: float = 0.0, s1: float = 0.0, c2: float = 0.0, s2: float = 0.0,
@@ -694,10 +693,32 @@ def hausheizung_verlauf(
     """a(t) je Minute. Anteil φ der Minute in der Pause (glatt in p_start/p_ende):
     a ← a·e^(−φ/τ_ab), danach a ← 1 − (1 − a)·e^(−(1−φ)/τ_an).
     Danach Tagesgang: a · max(0, 1 + c1·cos ω + s1·sin ω + c2·cos 2ω + s2·sin 2ω), ω = 2π·h/24."""
+    return _hausheizung_kern(minute_tag, float(p_start), float(p_ende), float(tau_ab),
+                             float(tau_an), float(c1), float(s1), float(c2), float(s2),
+                             _TAGESGANG_TABELLE, _TAGESGANG_BELEGT)
+
+
+# cos ω, sin ω, cos 2ω, sin 2ω je ganzer Minute des Tages. In Schätzungen der Hausheizung
+# wird a(t) bei jeder Auswertung neu gerechnet; die Winkelfunktionen sind dabei immer
+# dieselben. Die Einträge entstehen bei Bedarf in `_hausheizung_kern`, mit denselben Aufrufen
+# wie ohne Tabelle (gleiche Zahlen).
+_TAGESGANG_TABELLE = np.zeros((1440, 4))
+_TAGESGANG_BELEGT = np.zeros(1440, dtype=np.bool_)
+
+
+@njit(cache=True, nogil=True)
+def _hausheizung_kern(minute_tag, p_start, p_ende, tau_ab, tau_an, c1, s1, c2, s2, tabelle,
+                      belegt):
+    """Rechnung von `hausheizung_verlauf`. Zwei Abkürzungen, die keine Zahl ändern (τ > 0):
+    Für ganze Minuten kommen die Winkelfunktionen aus der Tabelle. Liegt die Minute ganz
+    außerhalb der Pause (φ = 0) oder ganz darin (φ = 1), ist einer der beiden Faktoren
+    e^0 = 1 und der andere für alle solchen Minuten derselbe."""
     n = minute_tag.shape[0]
     a_arr = np.empty(n)
     s = p_start * 60.0
     e = p_ende * 60.0 + 1440.0  # Pause geht über Mitternacht
+    e_ab = np.exp(-1.0 / tau_ab)  # e^(−φ/τ_ab) mit φ = 1
+    e_an = np.exp(-(1.0 - 0.0) / tau_an)  # e^(−(1−φ)/τ_an) mit φ = 0
     a = 1.0
     for i in range(n):
         m0 = minute_tag[i]
@@ -708,11 +729,30 @@ def hausheizung_verlauf(
             if hi > lo:
                 phi += hi - lo
         phi = min(phi, 1.0)
-        om = 2.0 * np.pi * m0 / 1440.0
-        fak = 1.0 + c1 * np.cos(om) + s1 * np.sin(om) + c2 * np.cos(2 * om) + s2 * np.sin(2 * om)
+        k = int(m0)
+        if 0 <= k < 1440 and k == m0:
+            if not belegt[k]:
+                om = 2.0 * np.pi * m0 / 1440.0
+                tabelle[k, 0] = np.cos(om)
+                tabelle[k, 1] = np.sin(om)
+                tabelle[k, 2] = np.cos(2 * om)
+                tabelle[k, 3] = np.sin(2 * om)
+                belegt[k] = True
+            fak = (1.0 + c1 * tabelle[k, 0] + s1 * tabelle[k, 1] + c2 * tabelle[k, 2]
+                   + s2 * tabelle[k, 3])
+        else:  # gebrochene Minute (verschobener Verlauf der Steigleitung)
+            om = 2.0 * np.pi * m0 / 1440.0
+            fak = (1.0 + c1 * np.cos(om) + s1 * np.sin(om) + c2 * np.cos(2 * om)
+                   + s2 * np.sin(2 * om))
         a_arr[i] = a * max(fak, 0.0)  # Wert zu Beginn der Minute
-        a = a * np.exp(-phi / tau_ab)
-        a = 1.0 - (1.0 - a) * np.exp(-(1.0 - phi) / tau_an)
+        if phi == 0.0:  # a·e^0 = a
+            a = 1.0 - (1.0 - a) * e_an
+        elif phi == 1.0:  # (1 − a)·e^0 = 1 − a
+            a = a * e_ab
+            a = 1.0 - (1.0 - a)
+        else:
+            a = a * np.exp(-phi / tau_ab)
+            a = 1.0 - (1.0 - a) * np.exp(-(1.0 - phi) / tau_an)
     return a_arr
 
 

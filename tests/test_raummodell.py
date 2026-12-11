@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+from numba import njit
 from scipy.linalg import expm as scipy_expm
 
 from heizung_mpc.modell import raummodell as rm
@@ -234,3 +235,50 @@ def test_heizkoerper_exponent_aendert_nur_die_nachwaerme() -> None:
     # Likelihood bleibt endlich und unterscheidet sich
     maske = np.ones(n, bool)
     assert np.isfinite(Modell(s, w | {"hk_exp": 1.3}).log_likelihood(d, maske))
+
+
+@njit
+def _a_ohne_abkuerzung(minute_tag, p_start, p_ende, tau_ab, tau_an, c1, s1, c2, s2):
+    """a(t) genau nach der Beschreibung von `hausheizung_verlauf`: jede Minute mit allen
+    Winkel- und Exponentialfunktionen."""
+    n = minute_tag.shape[0]
+    a_arr = np.empty(n)
+    s = p_start * 60.0
+    e = p_ende * 60.0 + 1440.0
+    a = 1.0
+    for i in range(n):
+        m0 = minute_tag[i]
+        phi = 0.0
+        for verschiebung in (-1440.0, 0.0, 1440.0):
+            lo = max(m0 + verschiebung, s)
+            hi = min(m0 + verschiebung + 1.0, e)
+            if hi > lo:
+                phi += hi - lo
+        phi = min(phi, 1.0)
+        om = 2.0 * np.pi * m0 / 1440.0
+        fak = 1.0 + c1 * np.cos(om) + s1 * np.sin(om) + c2 * np.cos(2 * om) + s2 * np.sin(2 * om)
+        a_arr[i] = a * max(fak, 0.0)
+        a = a * np.exp(-phi / tau_ab)
+        a = 1.0 - (1.0 - a) * np.exp(-(1.0 - phi) / tau_an)
+    return a_arr
+
+
+def test_hausheizung_abkuerzungen_aendern_keine_zahl() -> None:
+    """`hausheizung_verlauf` nimmt die Winkelfunktionen ganzer Minuten aus einer Tabelle und
+    spart die Exponentialfunktion für Minuten ganz in oder ganz außerhalb der Pause. Das
+    Ergebnis muss Bit für Bit die Rechnung ohne Abkürzungen sein – mit und ohne Tagesgang,
+    mit Pausengrenzen auf und zwischen Minutengrenzen, für ganze und gebrochene Minuten."""
+    rng = np.random.default_rng(5)
+    ganz = (np.arange(3 * 1440) + 437.0) % 1440
+    for versuch in range(40):
+        p = [float(rng.uniform(21.5, 24.5)), float(rng.uniform(2.0, 5.5)),
+             float(np.exp(rng.uniform(np.log(5), np.log(300)))),
+             float(np.exp(rng.uniform(np.log(3), np.log(300))))]
+        if versuch % 5 == 0:
+            p[:2] = [23.0, 4.0]
+        tg = [0.0] * 4 if versuch % 3 == 0 else [float(x) for x in rng.uniform(-0.6, 0.6, 4)]
+        for minute in (ganz, np.mod(ganz - float(rng.uniform(-90, 120)), 1440.0)):
+            soll = _a_ohne_abkuerzung(minute, *p, *tg)
+            ist = rm.hausheizung_verlauf(minute, *p, *tg)
+            np.testing.assert_array_equal(ist, soll)
+            assert 0.0 <= soll.min() and soll.max() < 3.5  # Tagesgang bis 1 + 4·0,6
