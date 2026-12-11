@@ -6,6 +6,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+from numba import njit
 
 from heizung_mpc.modell import kern
 from heizung_mpc.modell import raummodell as rm
@@ -61,19 +62,33 @@ def _allgemein(nz: int, w: dict, e: dict, k_nb: float = 0.0):
     return s, w, (a0, a1, b), a_arr, u, (x0, p0, q), erg
 
 
-def _fest(nz: int, s, w, mat, a_arr, u, start, e, cache=None):
+KEINE = np.empty(0, dtype=np.int64)  # keine Vorhersagen im Filterlauf
+LEER = np.empty((0, 0))
+
+
+def _fest(nz: int, s, w, mat, a_arr, u, start, e, cache=None, starts=KEINE, horizonte=KEINE,
+          offen=None):
+    """Filterlauf mit dem festen Kern. `starts`, `horizonte`: Vorhersagen im selben Durchgang.
+    `offen` = (Art je Minute, A₀, B, Außentemperatur, Stützstellen) des zweiten Satzes von
+    Matrizen. Rückgabe: (Ergebnis wie `rm.kalman_lauf`, fk, dk, mittel, varianz)."""
     a0, a1, b = mat
     x0, p0, q = start
-    cache = rm._neuer_cache(nz) if cache is None else cache
+    cache = kern.neuer_cache(nz, rm.STUETZ) if cache is None else cache
+    art, a0_o, b_o, ta_o, cache_o = ((np.zeros(N, bool), a0, b, e["t_aussen"], cache)
+                                     if offen is None else offen)
     xs, ps = np.full((N, nz), np.nan), np.full((N, nz, nz), np.nan)
     innov, svar = np.full(N, np.nan), np.full(N, np.nan)
-    fk, dk = np.empty((N, nz, nz)), np.empty((N, nz))
+    fk, dk = np.full((N, nz, nz), np.nan), np.full((N, nz), np.nan)
+    mittel = np.full((len(starts), len(horizonte)), np.nan)
+    varianz = np.full((len(starts), len(horizonte)), np.nan)
     filterlauf, _ = kern.kerne(nz)
-    ll, n_mess = filterlauf(a0, a1, b, s.luft, rm.stellgroesse(w["gamma"], u, a_arr), a_arr,
-                            e["t_aussen"], e["sonne"], e["t_nb"], e["y"], e["sigma"], e["maske"],
-                            x0, p0, q, cache[0], cache[1], cache[2], True, xs, ps, True, innov,
-                            svar, True, fk, dk)
-    return (ll, n_mess, xs, ps, innov, svar), fk, dk
+    ll, n_mess = filterlauf(a0, a1, b, a0_o, b_o, art, s.luft,
+                            rm.stellgroesse(w["gamma"], u, a_arr), a_arr, e["t_aussen"], ta_o,
+                            e["sonne"], e["t_nb"], e["y"], e["sigma"], e["maske"], x0, p0, q,
+                            cache[0], cache[1], cache[2], cache_o[0], cache_o[1], cache_o[2],
+                            True, xs, ps, True, innov, svar, True, fk, dk,
+                            starts, horizonte, mittel, varianz)
+    return (ll, n_mess, xs, ps, innov, svar), fk, dk, mittel, varianz
 
 
 def _gleich(a, b) -> None:
@@ -89,7 +104,7 @@ def _gleich(a, b) -> None:
 def test_filterlauf_bitgleich_zum_allgemeinen_kern(nz: int, seed: int) -> None:
     e = _eingaenge(seed)
     s, w, mat, a_arr, u, start, soll = _allgemein(nz, _werte(seed), e)
-    ist, _fk, _dk = _fest(nz, s, w, mat, a_arr, u, start, e)
+    ist, *_ = _fest(nz, s, w, mat, a_arr, u, start, e)
     assert soll[1] > 20 and np.isfinite(soll[0])
     _gleich(soll, ist)
 
@@ -98,7 +113,7 @@ def test_filterlauf_bitgleich_zum_allgemeinen_kern(nz: int, seed: int) -> None:
 def test_filterlauf_mit_nachbarkopplung_bitgleich(nz: int) -> None:
     e = _eingaenge(5)
     s, w, mat, a_arr, u, start, soll = _allgemein(nz, _werte(5), e, k_nb=0.004)
-    ist, _fk, _dk = _fest(nz, s, w, mat, a_arr, u, start, e)
+    ist, *_ = _fest(nz, s, w, mat, a_arr, u, start, e)
     _gleich(soll, ist)
 
 
@@ -108,12 +123,60 @@ def test_stuetzstellen_aus_frueherem_lauf_aendern_nichts(nz: int) -> None:
     für den eigentlichen Lauf weiterverwendet: gleiche Zahlen wie mit frischem Cache."""
     e = _eingaenge(3)
     s, w, mat, a_arr, u, start, soll = _allgemein(nz, _werte(3), e)
-    cache = rm._neuer_cache(nz)
+    cache = kern.neuer_cache(nz, rm.STUETZ)
     _fest(nz, s, w | {"gamma": 0.9 * w["gamma"]}, mat, a_arr, u, start, e, cache)
     gefuellt = int(cache[2].sum())
-    ist, _fk, _dk = _fest(nz, s, w, mat, a_arr, u, start, e, cache)
+    ist, *_ = _fest(nz, s, w, mat, a_arr, u, start, e, cache)
     assert gefuellt > 0 and int(cache[2].sum()) >= gefuellt
     _gleich(soll, ist)
+
+
+@pytest.mark.parametrize("nz", [1, 2, 3, 4, 5, 6])
+def test_stuetzstellen_wie_diskretisiere(nz: int) -> None:
+    """Jede gerechnete Stützstelle ist Bit für Bit das Ergebnis von `kalman.diskretisiere`
+    (dort Schleifen und Division, hier Zeilen in SIMD und Multiplikation mit Korrektur)."""
+    from heizung_mpc.modell.kalman import diskretisiere
+
+    e = _eingaenge(4)
+    s, w, mat, a_arr, u, start, _soll = _allgemein(nz, _werte(4), e)
+    cache = kern.neuer_cache(nz, rm.STUETZ)
+    _fest(nz, s, w, mat, a_arr, u, start, e, cache)
+    belegt = np.flatnonzero(cache[2])
+    assert len(belegt) > 10
+    for i in belegt:
+        f, g = diskretisiere(mat[0] + (i / rm.STUETZ) * mat[1])
+        np.testing.assert_array_equal(kern.stuetzstelle(nz, cache[0], i), f)
+        np.testing.assert_array_equal(kern.stuetzstelle(nz, cache[1], i), g)
+
+
+@njit
+def _teile(x: np.ndarray, teiler: float) -> np.ndarray:
+    """(0 + x·1) / teiler mit dem Baustein des Kerns, je vier Zahlen auf einmal."""
+    ziel = np.empty_like(x)
+    for i in range(0, x.shape[0], 4):
+        kern._skal(ziel, i, x, i, 1.0, teiler, 1.0 / teiler, 4)
+    return ziel
+
+
+def test_division_durch_kleine_ganze_zahlen_ist_korrekt_gerundet() -> None:
+    """Der Kern teilt die Reihenglieder ohne Divisionsbefehl (`_Bau.geteilt`). Das Ergebnis
+    muss für jeden Teiler 1 … 16 dieselben Bits haben wie die Division – auch dort, wo der
+    Quotient knapp neben einer Rundungsgrenze liegt, und für ±0."""
+    rng = np.random.default_rng(1)
+    n = 200_000
+    zufall = (np.ldexp(rng.uniform(1.0, 2.0, n), rng.integers(-250, 250, n))
+              * rng.choice([-1.0, 1.0], n))
+    fest = np.array([0.0, -0.0, 1.0, -1.0, 3.0, 1e-200, -1e200, 0.1])
+    for d in range(1, 17):
+        # Quotienten knapp neben der Mitte zwischen zwei Gleitkommazahlen: x ≈ d·(m + ½)
+        m = rng.integers(2**52, 2**53, 20_000, dtype=np.int64)
+        grenze = np.array([float(d * (2 * int(k) + 1)) / 2.0 for k in m])
+        x = np.concatenate([fest, zufall, grenze, np.nextafter(grenze, 0.0), -grenze])
+        x = x[: len(x) // 4 * 4]
+        soll = (0.0 + x * 1.0) / d
+        ist = _teile(x, float(d))
+        np.testing.assert_array_equal(soll, ist)
+        np.testing.assert_array_equal(np.signbit(soll), np.signbit(ist))
 
 
 @pytest.mark.parametrize("nz", [1, 2, 3, 4, 5, 6])
@@ -128,13 +191,75 @@ def test_vorhersagen_bitgleich_zum_allgemeinen_kern(nz: int, mit_varianz: bool) 
     mu, var = rm.vorhersagen_mehrere(a0, a1, b, s.luft, w["gamma"], u, a_arr, a_arr,
                                      e["t_aussen"], e["sonne"], e["t_nb"], starts, xs, ps,
                                      start[2], horizonte, mit_varianz, np.empty((0, 0)))
-    ist, fk, dk = _fest(nz, s, w, mat, a_arr, u, start, e)
+    ist, fk, dk, mittel, varianz = _fest(nz, s, w, mat, a_arr, u, start, e, starts=starts,
+                                         horizonte=horizonte)
     _, vorhersagen = kern.kerne(nz)
     mu2, var2 = vorhersagen(fk, dk, s.luft, starts, ist[2], ist[3], start[2], horizonte,
                             mit_varianz)
     assert np.isnan(mu[-1]).any() and np.isfinite(mu[0]).all()
     np.testing.assert_array_equal(mu, mu2)
     np.testing.assert_array_equal(var, var2)
+    if not mit_varianz:  # derselbe Mittelwert kommt auch direkt aus dem Filterlauf
+        np.testing.assert_array_equal(mu, mittel)
+        np.testing.assert_array_equal(var, varianz)
+
+
+@pytest.mark.parametrize("nz", [2, 3, 4, 5])
+@pytest.mark.parametrize("muster", ["mitte", "rand"])
+def test_abschnitte_in_einem_aufruf_wie_einzeln(nz: int, muster: str) -> None:
+    """Zwei Sätze von Matrizen (Fenster offen/zu) in einem Aufruf: dieselben Zahlen wie ein
+    Aufruf je Abschnitt, der mit Zustand und Kovarianz am Ende des vorigen beginnt (dessen
+    letzte Minute hat ihre Messung schon verarbeitet). Die log-Likelihood wird je Abschnitt
+    aufsummiert. Auch die mitlaufenden Vorhersagen wechseln die Matrizen."""
+    e = _eingaenge(9)
+    s, w, mat, a_arr, u, start, _soll = _allgemein(nz, _werte(9, k_fenster=0.02, f_lw=0.3), e)
+    a0, a1, b = mat
+    x0, p0, q = start
+    a0_o, b_o = rm.matrizen_offen(s, w, a0, b)
+    art = np.zeros(N, bool)
+    if muster == "mitte":
+        art[200:230] = art[231:260] = art[500:501] = art[640:700] = True
+    else:  # Wechsel gleich am Anfang und ganz am Ende
+        art[0:5] = art[N - 3:] = True
+    ta_o = e["t_aussen"] - 1.5
+    starts = np.arange(100, N, 45, dtype=np.int64)
+    horizonte = np.array([30, 60], dtype=np.int64)
+    cache, cache_o = kern.neuer_cache(nz, rm.STUETZ), kern.neuer_cache(nz, rm.STUETZ)
+    ist, fk, dk, mittel, _ = _fest(nz, s, w, mat, a_arr, u, start, e, cache, starts, horizonte,
+                                   offen=(art, a0_o, b_o, ta_o, cache_o))
+
+    v = rm.stellgroesse(w["gamma"], u, a_arr)
+    xs, ps = np.full((N, nz), np.nan), np.full((N, nz, nz), np.nan)
+    innov, svar = np.full(N, np.nan), np.full(N, np.nan)
+    fk2, dk2 = np.full((N, nz, nz), np.nan), np.full((N, nz), np.nan)
+    c_zu, c_offen = kern.neuer_cache(nz, rm.STUETZ), kern.neuer_cache(nz, rm.STUETZ)
+    filterlauf, vorhersagen = kern.kerne(nz)
+    ll, n_mess = 0.0, 0
+    abschnitte = rm.abschnitte_gleicher_art(art)
+    assert len(abschnitte) >= 3
+    for von, bis in abschnitte:
+        t = slice(von, bis + 1)
+        y_t = e["y"][t].copy()
+        if von > 0:  # die erste Minute gehört schon zum vorigen Abschnitt
+            y_t[0] = np.nan
+            x0, p0 = xs[von].copy(), ps[von].copy()
+        m_a0, m_b, c, ta = ((a0_o, b_o, c_offen, ta_o) if art[von]
+                            else (a0, b, c_zu, e["t_aussen"]))
+        teil_ll, teil_n = filterlauf(
+            m_a0, a1, m_b, m_a0, m_b, np.zeros(bis + 1 - von, bool), s.luft, v[t], a_arr[t],
+            ta[t], ta[t], e["sonne"][t], e["t_nb"][t], y_t, e["sigma"][t], e["maske"][t],
+            x0, p0, q, c[0], c[1], c[2], c[0], c[1], c[2], True, xs[t], ps[t], True, innov[t],
+            svar[t], True, fk2[t], dk2[t], KEINE, KEINE, LEER, LEER)
+        ll += teil_ll
+        n_mess += teil_n
+    _gleich(ist, (ll, n_mess, xs, ps, innov, svar))
+    np.testing.assert_array_equal(fk, fk2)
+    np.testing.assert_array_equal(dk, dk2)
+    mu, _ = vorhersagen(fk2, dk2, s.luft, starts, xs, ps, q, horizonte, False)
+    np.testing.assert_array_equal(mittel, mu)
+    for zusammen, einzeln in ((cache, c_zu), (cache_o, c_offen)):
+        assert einzeln[2].sum() > 0
+        _gleich(zusammen, einzeln)
 
 
 def test_kein_fester_kern_fuer_sieben_zustaende() -> None:
@@ -343,3 +468,17 @@ def test_kopie_der_daten_beginnt_mit_leerem_speicher() -> None:
     assert kopie.speicher is not d.speicher
     assert kopie.t0 == d.t0 + 1.0
     assert d.ausschnitt(d.index[10], d.index[100]).speicher is not d.speicher
+
+
+def test_vorhersage_ohne_varianz_auch_bei_ungeordneten_starts() -> None:
+    """Die Vorhersagen laufen nur bei streng aufsteigenden Starts im Filterlauf mit; sonst
+    rechnet `Modell.vorhersage` in zwei Durchgängen. Das Ergebnis ist dasselbe."""
+    d = _raumdaten()
+    m = Modell(rm.STRUKTUREN["LHWT"], _werte(11))
+    starts = np.arange(40, N - 10, 17, dtype=np.int64)
+    mu, var = m.vorhersage(d, starts, False, HORIZONTE_TEST)
+    rueckwaerts = m.vorhersage(d, starts[::-1], False, HORIZONTE_TEST)
+    doppelt = m.vorhersage(d, np.repeat(starts, 2), False, HORIZONTE_TEST)
+    assert np.isfinite(mu[0]).all()
+    _gleich((mu[::-1], var[::-1]), rueckwaerts)
+    _gleich((np.repeat(mu, 2, axis=0), np.repeat(var, 2, axis=0)), doppelt)

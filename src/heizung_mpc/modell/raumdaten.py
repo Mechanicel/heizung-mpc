@@ -67,7 +67,7 @@ class Arbeitsspeicher:
         self._sperre = threading.Lock()
         self._zuletzt: dict[str, tuple] = {}
         self.fg_schluessel: bytes | None = None  # A₀, A₁, zu denen `fg` gehört
-        self.fg: tuple | None = None  # Stützstellen für F, G (raummodell._neuer_cache)
+        self.fg: tuple | None = None  # Stützstellen für F, G (kern.neuer_cache)
         # dasselbe für die Matrizen bei offenem Fenster (Lüften, das dem Zustand folgt)
         self.fg_offen_schluessel: bytes | None = None
         self.fg_offen: tuple | None = None

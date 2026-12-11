@@ -216,13 +216,31 @@ class Modell:
         return d.speicher.zuletzt("u", self._u_schluessel(d), lambda: self._u(d))
 
     def _schnell(self) -> bool:
-        """Lineares Modell mit höchstens vier Zuständen: der feste Kern (`modell/kern.py`)."""
+        """Lineares Modell mit höchstens sechs Zuständen: der feste Kern (`modell/kern.py`)."""
         s = self.struktur
         return ((self.hk_exp == 1.0 or s.luft == 0)
                 and len(s.zustaende) <= kern.MAX_ZUSTAENDE)
 
+    def _stuetzstellen(self, sp: Arbeitsspeicher | None, offen: bool, nz: int, a0, a1):
+        """Stützstellen der Diskretisierung zu (A₀, A₁): die des geliehenen Arbeitsspeichers
+        (verworfen, wenn sie zu anderen Matrizen gehören) oder frische. `offen`: der zweite
+        Satz für die Minuten mit offenem Fenster."""
+        if sp is None:
+            return kern.neuer_cache(nz, rm.STUETZ)
+        schluessel = a0.tobytes() + a1.tobytes()
+        name = "fg_offen" if offen else "fg"
+        cache = getattr(sp, name)
+        if cache is None or cache[0].shape[0] != (rm.STUETZ + 1) * nz * kern.breite(nz):
+            cache = kern.neuer_cache(nz, rm.STUETZ)
+            setattr(sp, name, cache)
+        elif getattr(sp, name + "_schluessel") != schluessel:  # andere Matrizen: verwerfen
+            cache[2][:] = False
+        setattr(sp, name + "_schluessel", schluessel)
+        return cache
+
     def _filter(self, d: RaumDaten, maske: np.ndarray, a0, a1, b, a_arr: np.ndarray,
-                sp: Arbeitsspeicher | None, verlauf: bool, fuer_vorhersage: bool):
+                sp: Arbeitsspeicher | None, verlauf: bool, fuer_vorhersage: bool,
+                starts: np.ndarray | None = None, horizonte: np.ndarray | None = None):
         """Ein Filterlauf mit dem festen Kern. `sp`: der geliehene Arbeitsspeicher des
         Datensatzes oder None (dann frische Stützstellen und Felder).
 
@@ -230,7 +248,12 @@ class Modell:
           Aufrufer).
         - `fuer_vorhersage`: Zustände, Kovarianzen und die Übergänge je Minute (F, d) in den
           Arbeitsfeldern (nur gültig, solange der Speicher geliehen ist).
-        Rückgabe: (log L, Zahl der Messungen, xs, ps, innov, svar, fk, dk)."""
+        - `starts`, `horizonte` (beide streng aufsteigend): Vorhersage des Mittelwerts ab
+          diesen Startpunkten im selben Durchgang (`mittel`; ohne Angabe leer).
+        Folgt das Lüften dem Zustand (`lueften_zustand`), rechnen die Minuten mit offenem
+        Fenster mit `rm.matrizen_offen`, alle anderen wie sonst – der Kern wechselt je
+        Abschnitt die Matrizen.
+        Rückgabe: (log L, Zahl der Messungen, xs, ps, innov, svar, fk, dk, mittel, varianz)."""
         s = self.struktur
         n, nz = len(d.u), len(s.zustaende)
         zw = d.speicher
@@ -241,19 +264,12 @@ class Modell:
         p0 = zw.zuletzt("p0", s.zustaende, lambda: rm.anfangs_kovarianz(s))
         groesse = (n if fuer_vorhersage else 1, nz)  # ohne Vorhersage nur Platzhalter
         if sp is None:
-            cache = rm._neuer_cache(nz)
             felder = _Felder(*groesse)
         else:
-            schluessel = a0.tobytes() + a1.tobytes()
-            if sp.fg is None or sp.fg[0].shape[1] != nz:
-                sp.fg, sp.fg_schluessel = rm._neuer_cache(nz), schluessel
-            elif sp.fg_schluessel != schluessel:  # andere Matrizen: Stützstellen verwerfen
-                sp.fg[2][:] = False
-                sp.fg_schluessel = schluessel
-            cache = sp.fg
             felder = sp.felder.get(groesse)
             if felder is None:
                 felder = sp.felder[groesse] = _Felder(*groesse)
+        cache = self._stuetzstellen(sp, False, nz, a0, a1)
         if verlauf:
             xs, ps = np.full((n, nz), np.nan), np.full((n, nz, nz), np.nan)
             innov, svar = np.full(n, np.nan), np.full(n, np.nan)
@@ -262,66 +278,29 @@ class Modell:
         else:
             xs, ps, innov, svar = felder.leer_x, felder.leer_p, felder.leer1, felder.leer1
         fk, dk = (felder.fk, felder.dk) if fuer_vorhersage else (felder.leer_p, felder.leer_x)
-        filterlauf, _ = kern.kerne(nz)
+        ta = self.t_aussen(d)
         offen = d.fenster_offen() if self._zustandsabhaengig() else None
         if offen is not None and offen[:-1].any():
-            return self._filter_abschnitte(d, maske, a0, a1, b, a_arr, sp, verlauf,
-                                           fuer_vorhersage, v, x0, p0, cache, offen,
-                                           (xs, ps, innov, svar, fk, dk))
-        ll, n_mess = filterlauf(
-            a0, a1, b, s.mess, v, self.a_steig(d, a_arr), self.t_aussen(d), d.sonne,
-            d.nachbarn(), self.y(d), self.sigma(d), maske, x0, p0, rm.rauschen(s, self.werte),
-            cache[0], cache[1],
-            cache[2], verlauf or fuer_vorhersage, xs, ps, verlauf, innov, svar, fuer_vorhersage,
-            fk, dk)
-        return ll, n_mess, xs, ps, innov, svar, fk, dk
-
-    def _filter_abschnitte(self, d: RaumDaten, maske: np.ndarray, a0, a1, b, a_arr: np.ndarray,
-                           sp: Arbeitsspeicher | None, verlauf: bool, fuer_vorhersage: bool,
-                           v: np.ndarray, x0, p0, cache, offen: np.ndarray, felder: tuple):
-        """Filterlauf mit zwei Sätzen von Matrizen: Die Minuten mit offenem Fenster rechnen
-        mit `rm.matrizen_offen`, alle anderen wie sonst. Der Lauf wird dazu in Abschnitte
-        gleicher Art zerlegt; jeder Abschnitt ist ein Aufruf des festen Kerns und beginnt mit
-        Zustand und Kovarianz am Ende des vorigen (dessen letzte Minute hat ihre Messung
-        schon verarbeitet und zählt im neuen Abschnitt nicht noch einmal)."""
-        s = self.struktur
-        n, nz = len(d.u), len(s.zustaende)
-        xs, ps, innov, svar, fk, dk = felder
-        if not (verlauf or fuer_vorhersage):  # Zustände werden zum Verketten gebraucht
-            xs, ps = np.empty((n, nz)), np.empty((n, nz, nz))
-        a0_o, b_o = rm.matrizen_offen(s, self.werte, a0, b)
-        if sp is None:
-            cache_o = rm._neuer_cache(nz)
+            a0_o, b_o = rm.matrizen_offen(s, self.werte, a0, b)
+            cache_o = self._stuetzstellen(sp, True, nz, a0_o, a1)
+            art, ta_o = offen, self.t_aussen_offen(d, b_o)
+        else:  # ein Satz Matrizen für alle Minuten
+            a0_o, b_o, cache_o, ta_o = a0, b, cache, ta
+            art = zw.zuletzt("keine_abschnitte", n, lambda: np.zeros(n, dtype=bool))
+        if starts is None:
+            starts = horizonte = _KEINE_STARTS
+            mittel = varianz = _KEINE_VORHERSAGE
         else:
-            schluessel = a0_o.tobytes() + a1.tobytes()
-            if sp.fg_offen is None or sp.fg_offen[0].shape[1] != nz:
-                sp.fg_offen, sp.fg_offen_schluessel = rm._neuer_cache(nz), schluessel
-            elif sp.fg_offen_schluessel != schluessel:
-                sp.fg_offen[2][:] = False
-                sp.fg_offen_schluessel = schluessel
-            cache_o = sp.fg_offen
+            mittel = np.full((len(starts), len(horizonte)), np.nan)
+            varianz = np.full((len(starts), len(horizonte)), np.nan)
         filterlauf, _ = kern.kerne(nz)
-        a_st, nb = self.a_steig(d, a_arr), d.nachbarn()
-        ta_zu, ta_offen = self.t_aussen(d), self.t_aussen_offen(d, b_o)
-        y, sigma, q = self.y(d), self.sigma(d), rm.rauschen(s, self.werte)
-        ll, n_mess = 0.0, 0
-        for von, bis in rm.abschnitte_gleicher_art(offen):
-            t = slice(von, bis + 1)
-            y_t = y[t]
-            if von > 0:  # die erste Minute gehört schon zum vorigen Abschnitt
-                y_t = y_t.copy()
-                y_t[0] = np.nan
-                x0, p0 = xs[von].copy(), ps[von].copy()
-            m_a0, m_b, c = (a0_o, b_o, cache_o) if offen[von] else (a0, b, cache)
-            ta = ta_offen if offen[von] else ta_zu
-            teil_ll, teil_n = filterlauf(
-                m_a0, a1, m_b, s.mess, v[t], a_st[t], ta[t], d.sonne[t], nb[t], y_t, sigma[t],
-                maske[t], x0, p0, q, c[0], c[1], c[2], True, xs[t], ps[t], verlauf,
-                innov[t] if verlauf else innov, svar[t] if verlauf else svar, fuer_vorhersage,
-                fk[t] if fuer_vorhersage else fk, dk[t] if fuer_vorhersage else dk)
-            ll += teil_ll
-            n_mess += teil_n
-        return ll, n_mess, xs, ps, innov, svar, fk, dk
+        ll, n_mess = filterlauf(
+            a0, a1, b, a0_o, b_o, art, s.mess, v, self.a_steig(d, a_arr), ta, ta_o, d.sonne,
+            d.nachbarn(), self.y(d), self.sigma(d), maske, x0, p0, rm.rauschen(s, self.werte),
+            cache[0], cache[1], cache[2], cache_o[0], cache_o[1], cache_o[2],
+            verlauf or fuer_vorhersage, xs, ps, verlauf, innov, svar, fuer_vorhersage, fk, dk,
+            starts, horizonte, mittel, varianz)
+        return ll, n_mess, xs, ps, innov, svar, fk, dk, mittel, varianz
 
     def lauf(self, d: RaumDaten, maske: np.ndarray, speichern: bool):
         """Kalman-Filter über `d`. Rückgabe: (Ergebnis wie `rm.kalman_lauf`, a(t))."""
@@ -341,7 +320,7 @@ class Modell:
             return erg, a_arr
         sp = d.speicher if d.speicher.leihen() else None
         try:
-            ll, n_mess, xs, ps, innov, svar, _fk, _dk = self._filter(
+            ll, n_mess, xs, ps, innov, svar, *_ = self._filter(
                 d, maske, a0, a1, b, a_arr, sp, speichern, False)
         finally:
             if sp is not None:
@@ -360,7 +339,7 @@ class Modell:
         if not self._schnell():
             raise ValueError("Nur für lineare Modelle des festen Kerns.")
         a0, a1, b = self.kern()
-        _ll, _n, xs, ps, _innov, _svar, fk, dk = self._filter(
+        _ll, _n, xs, ps, _innov, _svar, fk, dk, *_ = self._filter(
             d, np.zeros(len(d.u), bool), a0, a1, b, self.a_verlauf(d), None, True, True)
         return xs, ps, fk, dk
 
@@ -433,22 +412,28 @@ class Modell:
                             horizonte: np.ndarray, a0, a1, b) -> tuple[np.ndarray, np.ndarray]:
         """Vorhersage mit den tatsächlichen Ventilbefehlen im linearen Modell ohne
         Nachbarkopplung. Jede Minute liegt im Vorhersageweg mehrerer Starts; ohne
-        Nachbarkopplung hängt ihr Übergang (F und Eingangsanteil d) nicht vom Start ab. Der
-        Filterlauf legt die Übergänge deshalb je Minute ab, und die Vorhersagen ab allen
+        Nachbarkopplung hängt ihr Übergang (F und Eingangsanteil d) nicht vom Start ab.
+        Ohne Varianz laufen die Vorhersagen deshalb im Filterlauf mit (ein Durchgang). Mit
+        Varianz legt der Filterlauf die Übergänge je Minute ab, und die Vorhersagen ab allen
         Starts nutzen sie. Gleiche Zahlen wie der allgemeine Weg (`rm.vorhersagen_mehrere`)."""
         s = self.struktur
         n = len(d.u)
-        q = rm.rauschen(s, self.werte)
         a_arr = self.a_verlauf(d)
         maske = d.speicher.zuletzt("keine_maske", n, lambda: np.zeros(n, bool))
-        _, vorhersagen = kern.kerne(len(s.zustaende))
+        starts = np.ascontiguousarray(starts, dtype=np.int64)
+        horizonte = np.ascontiguousarray(horizonte, dtype=np.int64)
         sp = d.speicher if d.speicher.leihen() else None
         try:
-            _ll, _n, xs, ps, _i, _s, fk, dk = self._filter(d, maske, a0, a1, b, a_arr, sp,
-                                                           False, True)
-
+            if not mit_varianz and _aufsteigend(starts, 0) and _aufsteigend(horizonte, 1):
+                *_, mittel, varianz = self._filter(d, maske, a0, a1, b, a_arr, sp, False, False,
+                                                   starts, horizonte)
+                return mittel, varianz
+            _ll, _n, xs, ps, _i, _s, fk, dk, *_ = self._filter(d, maske, a0, a1, b, a_arr, sp,
+                                                               False, True)
+            _, vorhersagen = kern.kerne(len(s.zustaende))
             # nicht auf Rechenfäden verteilt: Ein Start kostet hier weniger als das Verteilen
-            return vorhersagen(fk, dk, s.mess, starts, xs, ps, q, horizonte, mit_varianz)
+            return vorhersagen(fk, dk, s.mess, starts, xs, ps, rm.rauschen(s, self.werte),
+                               horizonte, mit_varianz)
         finally:
             if sp is not None:
                 sp.zurueck()
@@ -462,6 +447,17 @@ def _in_stuecken(teil: Callable, anzahl: int) -> tuple[np.ndarray, np.ndarray]:
         return teil(np.arange(anzahl))
     teile = abbilden(teil, np.array_split(np.arange(anzahl), n), threads=n)
     return (np.concatenate([t[0] for t in teile]), np.concatenate([t[1] for t in teile]))
+
+
+# Platzhalter für „keine Vorhersagen im Filterlauf“ (der Kern schreibt nicht hinein)
+_KEINE_STARTS = np.empty(0, dtype=np.int64)
+_KEINE_VORHERSAGE = np.empty((0, 0))
+
+
+def _aufsteigend(werte: np.ndarray, kleinster: int) -> bool:
+    """Eine Dimension, streng aufsteigend und nicht unter `kleinster` (leer gilt als ja)."""
+    return werte.ndim == 1 and (len(werte) == 0 or (
+        int(werte[0]) >= kleinster and bool((np.diff(werte) > 0).all())))
 
 
 class _Felder:
