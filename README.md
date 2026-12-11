@@ -97,8 +97,9 @@ src/heizung_mpc/
     kalman.py         Bausteine des Kalman-Filters (numba)
     raummodell.py     Strukturen (L, LH, LHW …), Parameter, Hausheizung, allgemeiner
                       numba-Kern (beliebig viele Zustände, nichtlinearer Heizkörper)
-    kern.py           dieselbe Rechnung mit fester Zustandszahl (1–3): der schnelle Kern
-                      für das lineare Modell, Bit für Bit gleich (tests/test_kern.py)
+    kern.py           dieselbe Rechnung mit fester Zustandszahl (1–6), zeilenweise in SIMD:
+                      der schnelle Kern für das lineare Modell, Bit für Bit gleich
+                      (tests/test_kern.py)
     parallel.py       Threads und Rechenprozesse; `verteile` rechnet Aufträge in
                       mehreren Prozessen, `rechenpool` behält die Prozesse über die
                       Stufen eines Laufs

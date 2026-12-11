@@ -175,8 +175,10 @@ heizung-lab run <commit> messen vergleich --dateien <a.json> <b.json>
 - `messen vergleich` meldet jeden Parameter, der um mehr als 0,1 % abweicht, jede
   log-Likelihood über 0,001 und jede Walk-Forward-Kennzahl, die sich in der dritten
   Nachkommastelle unterscheidet. Erwartet wird bei reinem Umstellen: alles bitgleich.
-- Nach einer Änderung an `modell/kern.py` übersetzt numba den Kern beim ersten Lauf neu
-  (einige Sekunden); für Zeitmessungen deshalb vorher einen Lauf zum Aufwärmen starten.
+- Nach einer Änderung an `modell/kern.py` oder `modell/raummodell.py` übersetzt numba beim
+  ersten Lauf neu (einige Sekunden) – in Läufen mit mehreren Prozessen jeder Prozess für sich.
+  Für Zeitmessungen deshalb denselben Lauf zweimal hintereinander starten (`kette … + …`) und
+  den zweiten nehmen.
 - Profil eines Laufs: `heizung-lab run <commit> py scripts/mit_pyspy.py <ziel.txt> <befehl …>`
   (braucht `uv tool install py-spy`), Auswertung mit `scripts/pyspy_auswerten.py`.
 
