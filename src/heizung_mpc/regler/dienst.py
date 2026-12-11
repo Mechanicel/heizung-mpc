@@ -248,6 +248,18 @@ def ventil_hinweis(motor: dict, d) -> str:
                    if len(kal) else ", keine Kalibrierung im Datenbestand")
 
 
+HINWEIS_LAENGE = 250  # so viel fasst der Helfer des Raums
+
+
+def hinweis_text(hinweis: str, jetzt: pd.Timestamp) -> str:
+    """Text des Hinweises für den Helfer des Raums. Er beginnt mit dem Hinweis selbst
+    („Steigt ohne Puls …“) – daran erkennt ihn die Automation in Home Assistant. Die Uhrzeit
+    am Ende bleibt auch bei einem langen Text erhalten: Mit ihr ändert sich der Helfer bei
+    jedem Hinweis, und nur eine Änderung löst die Benachrichtigung aus."""
+    ende = f" – Modell steuert weiter ({jetzt:%d.%m. %H:%M})"
+    return hinweis[:HINWEIS_LAENGE - len(ende)] + ende
+
+
 def motor_bewegt(gemeldet: str | None, seit: pd.Timestamp) -> bool | None:
     """Hat das Gerät seit `seit` einen Motorlauf gemeldet? None, wenn es die Angabe nicht gibt."""
     if not gemeldet:
@@ -471,8 +483,7 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
             hinweis += "; " + ventil_hinweis(ist, d)
             z.hinweis_zeit = jetzt
             try:
-                schreiber.hinweis(k, f"{jetzt:%d.%m. %H:%M} Hinweis, Modell steuert weiter: "
-                                     f"{hinweis}")
+                schreiber.hinweis(k, hinweis_text(hinweis, jetzt))
             except Exception as e:  # noqa: BLE001 – ein Hinweis darf die Regelung nicht aufhalten
                 ausgabe(f"{k}: Hinweis nicht geschrieben ({type(e).__name__})")
             protokolliere(eng, k, "hinweis", True, {"grund": hinweis})
