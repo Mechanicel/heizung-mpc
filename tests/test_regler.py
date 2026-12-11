@@ -367,6 +367,96 @@ def test_abbruch_bei_ueberschwingen_nur_nach_eigenem_heizen() -> None:
     assert abbruch.pruefe(_lage(fuehler=genau, modell_puls=puls)) is None
 
 
+def test_ueberschwingen_zaehlt_nicht_wenn_seit_dem_puls_gekocht_wurde() -> None:
+    """Küche: Nach einem kleinen Haltepuls wird gekocht, der Raum steigt über Soll + 0,4 K.
+    Das ist kein Überschwingen des Reglers – die Wärme kommt vom Herd."""
+    n = 300
+    soll = np.full(n, 17.0)
+    warm = np.full(n, 17.0)
+    warm[-12:], warm[-5:] = 17.4, 17.6
+    puls = np.zeros(n, bool)
+    puls[-16:-14] = True  # Haltepuls, zwei Minuten
+    kochen = np.zeros(n, bool)
+    kochen[-12:] = True  # erkannt kurz nach dem Puls
+    ohne = _lage(fuehler=warm, soll=soll, modell_puls=puls)
+    assert "Überschwingen" in abbruch.pruefe(ohne) and abbruch.ausnahme(ohne) is None
+    mit = _lage(fuehler=warm, soll=soll, modell_puls=puls, kochen=kochen)
+    assert abbruch.pruefe(mit) is None
+    assert abbruch.ausnahme(mit) == ("Überschwingen nicht gewertet, seit dem Puls wurde "
+                                     "gekocht: 17,6 °C bei Soll 17,0 °C")
+    # das Kochen beginnt, während der Puls noch läuft, oder lief schon bei seinem Beginn
+    im_puls = np.zeros(n, bool)
+    im_puls[-15:-8] = True
+    assert abbruch.pruefe(_lage(fuehler=warm, soll=soll, modell_puls=puls, kochen=im_puls)) is None
+    schon = np.zeros(n, bool)
+    schon[-60:-15] = True  # die Markierung reicht bis in die erste Minute des Pulses
+    assert abbruch.pruefe(_lage(fuehler=warm, soll=soll, modell_puls=puls, kochen=schon)) is None
+    # gekocht wurde nur vor dem Puls (Markierung beim Puls schon aus): Das zählt weiter
+    frueher = np.zeros(n, bool)
+    frueher[-120:-60] = True
+    davor = _lage(fuehler=warm, soll=soll, modell_puls=puls, kochen=frueher)
+    assert "Überschwingen" in abbruch.pruefe(davor) and abbruch.ausnahme(davor) is None
+    # zwei Pulse in den letzten 90 min: Maßgeblich ist der letzte. Zwischen den Pulsen gekocht
+    # und vor dem zweiten vorbei – was danach steigt, kommt vom Heizkörper.
+    zwei = puls.copy()
+    zwei[-80:-78] = True
+    zwischen = np.zeros(n, bool)
+    zwischen[-70:-40] = True
+    lage = _lage(fuehler=warm, soll=soll, modell_puls=zwei, kochen=zwischen)
+    assert "Überschwingen" in abbruch.pruefe(lage) and abbruch.ausnahme(lage) is None
+    # nicht über der Schwelle: weder Rückschaltung noch Ausnahme
+    knapp = _lage(fuehler=np.full(n, 17.4), soll=soll, modell_puls=puls, kochen=kochen)
+    assert abbruch.pruefe(knapp) is None and abbruch.ausnahme(knapp) is None
+    # die anderen Kriterien gelten auch beim Kochen
+    immer = np.ones(n, bool)
+    assert "unter Soll" in abbruch.pruefe(_lage(fuehler=np.full(n, 16.0), soll=soll, kochen=immer))
+    assert "Lebenszeichen" in abbruch.pruefe(_lage(fuehler=warm, soll=soll, modell_puls=puls,
+                                                   kochen=kochen, fuehler_alter_min=185.0))
+    assert abbruch.ausnahme(_lage(n=0)) is None
+
+
+def test_dienst_gibt_die_kueche_beim_kochen_nicht_zurueck(monkeypatch, tmp_path) -> None:
+    """Der Dienst lässt den Schalter an, wenn der Raum nach einem Puls nur durch das Kochen
+    über Soll + 0,4 K steigt, und hält das einmal im Protokoll fest."""
+    import dataclasses
+
+    d = _daten(20.0)
+    f = d.fuehler.copy()
+    f[-12:], f[-5:] = 20.4, 20.6
+    kochen = np.zeros(len(f), bool)
+    kochen[-12:] = True
+    puls = [(d.index[-16], 80)]
+    jetzt = d.index[-1] + pd.Timedelta(seconds=10)
+    # ohne die Markierung „Kochen“: Überschwingen nach eigenem Heizen, der Raum geht zurück
+    ohne = dataclasses.replace(d, fuehler=f, df=d.df.assign(fuehler_korr=f))
+    n, ha, s, protokoll = _dienst(monkeypatch, tmp_path, ohne, "on")
+    zustand = {"WZ": dienst.RaumZustand(steuert_seit=d.index[0], pulse=list(puls))}
+    dienst.runde(None, ha, s, n, zustand, jetzt, lambda t: None, daten_holen=False)
+    assert s.aufrufe[0][:2] == ("zurueck", "WZ") and "Überschwingen" in s.aufrufe[0][2]
+    # mit der Markierung: keine Rückschaltung, ein Eintrag „ausnahme“ – auch nach mehreren Runden
+    mit = dataclasses.replace(d, fuehler=f, df=d.df.assign(fuehler_korr=f, kochen=kochen))
+    n, ha, s, protokoll = _dienst(monkeypatch, tmp_path, mit, "on")
+    zustand = {"WZ": dienst.RaumZustand(steuert_seit=d.index[0], pulse=list(puls))}
+    for i in range(3):
+        dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=i), lambda t: None,
+                     daten_holen=False)
+    assert not [a for a in s.aufrufe if a[0] in ("zurueck", "hinweis", "puls")]
+    eintraege = [p for p in protokoll if p[1] == "ausnahme"]
+    assert len(eintraege) == 1 and eintraege[0][2] is True
+    assert eintraege[0][3]["grund"].startswith("Überschwingen nicht gewertet")
+    assert zustand["WZ"].ausnahme is True
+    # der Schalter geht aus und später wieder an: Ein neuer Vorfall wird wieder notiert
+    ha.zustaende[n.schalter["WZ"]]["state"] = "off"
+    dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=3), lambda t: None,
+                 daten_holen=False)
+    assert zustand["WZ"].ausnahme is False
+    ha.zustaende[n.schalter["WZ"]]["state"] = "on"
+    dienst.runde(None, ha, s, n, zustand, jetzt + pd.Timedelta(minutes=3, seconds=30),
+                 lambda t: None, daten_holen=False)
+    assert len([p for p in protokoll if p[1] == "ausnahme"]) == 2
+    assert not [a for a in s.aufrufe if a[0] == "zurueck"]
+
+
 def test_hinweis_steigt_ohne_puls_ventil_pruefen() -> None:
     """Ohne eigenen Puls über Soll + 0,6 K gestiegen: Hinweis „Ventil prüfen“ (z. B. undicht
     nach einer Kalibrierung) – kein Grund für eine Rückschaltung. Fremdwärme, Lüften, Kochen

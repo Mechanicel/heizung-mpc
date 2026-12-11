@@ -3,7 +3,11 @@
 Ein Raum geht an den Blueprint zurück, wenn
 - der Fühler nach eigenem Heizen (ein Modell-Puls in den letzten 90 min) mehr als 0,4 K
   über dem höchsten Soll liegt, das seit diesem Puls galt – wird das Soll nach dem Puls
-  gesenkt, ist der Raum zu Recht wärmer als das neue Soll –, oder
+  gesenkt, ist der Raum zu Recht wärmer als das neue Soll. Nicht gewertet wird das, wenn
+  seit dem Beginn des letzten Modell-Pulses gekocht wurde (Markierung „Kochen“ im
+  Minutenraster, nur Küche): Dann kommt die Wärme vom Herd. War das Kochen schon vor diesem
+  Puls vorbei, zählt das Überschwingen weiter. Der Dienst hält die Ausnahme einmal je Vorfall
+  im Protokoll fest (`ausnahme`); oder
 - der Fühler unter der Steuerung des Modells mehr als 2 h mehr als 0,4 K unter Soll liegt
   (die Zeit vor der Übernahme zählt nicht). Nicht mitgezählt werden Minuten
   mit Lüften (Fenster offen, Lüften erkannt, 30 min danach), in der Nachtpause der
@@ -64,10 +68,12 @@ class Lage:
     modell_puls: np.ndarray  # Minuten, in denen ein Modell-Puls lief
     gesteuert: np.ndarray  # Minuten, in denen das Modell den Raum gesteuert hat
     fuehler_alter_min: float  # Minuten seit dem letzten Lebenszeichen des Fühlers
-    # Minuten, in denen laut Minutenraster geheizt wurde (Ventil offen), und Minuten mit
-    # „Kochen“; ohne Angabe gibt es den Hinweis „steigt ohne Puls“ nicht
+    # Minuten, in denen laut Minutenraster geheizt wurde (Ventil offen): nur für den Hinweis
+    # „steigt ohne Puls“, ohne Angabe gibt es ihn nicht
     heizt: np.ndarray | None = None
-    kochen: np.ndarray | None = None  # (beide nur für den Hinweis „steigt ohne Puls“)
+    # Minuten mit „Kochen“: für den Hinweis und für „Überschwingen“ (seit dem Puls gekocht:
+    # nicht gewertet); ohne Angabe gilt „nicht gekocht“
+    kochen: np.ndarray | None = None
 
 
 def _aufheizen(soll: np.ndarray, fuehler: np.ndarray) -> np.ndarray:
@@ -123,6 +129,54 @@ def hinweis(lage: Lage) -> str | None:
     return _steigt_ohne_puls(lage)
 
 
+def _ueber_nach_puls(lage: Lage) -> tuple[float, bool] | None:
+    """Liegt der Fühler nach eigenem Heizen mehr als `UEBER` über dem höchsten Soll seit dem
+    Puls? Dann (dieses Soll, ob seit dem Beginn des letzten Pulses gekocht wurde), sonst
+    None."""
+    f, soll = lage.fuehler, lage.soll
+    if not f[-1] > soll[-1] + UEBER:
+        return None
+    pulse = np.flatnonzero(lage.modell_puls)
+    pulse = pulse[pulse >= len(f) - EIGENES_HEIZEN_MIN]
+    if not len(pulse):
+        return None
+    # Maßstab ist das höchste Soll seit dem Puls: Für dieses Soll wurde geheizt. Wird es
+    # danach gesenkt, liegt der Raum zu Recht über dem neuen Soll. (Nicht das Soll in der
+    # Startminute nehmen: Im Minutenraster kommt ein Soll-Sprung, der den Puls auslöst, oft
+    # erst eine Minute später an.)
+    # „Seit dem Puls“ heißt ab seinem Beginn – auch wenn der vor den letzten 90 min liegt und
+    # nur sein Ende noch ins Fenster reicht.
+    seit = int(pulse[0])
+    while seit > 0 and lage.modell_puls[seit - 1]:
+        seit -= 1
+    hoechstes = float(np.nanmax(soll[seit:]))
+    if not f[-1] > hoechstes + UEBER:
+        return None
+    # Gekocht seit dem Beginn des letzten Pulses: Die Wärme kommt vom Herd. Maßgeblich ist der
+    # letzte Puls, nicht der früheste – war das Kochen vor ihm vorbei (Markierung samt
+    # Nachlauf aus), lag der Raum bei diesem Puls nicht über dem Soll (sonst hätte der Planer
+    # nicht geheizt); was danach steigt, kommt vom Heizkörper.
+    letzter = int(pulse[-1])
+    while letzter > 0 and lage.modell_puls[letzter - 1]:
+        letzter -= 1
+    gekocht = lage.kochen is not None and bool(np.asarray(lage.kochen)[letzter:].any())
+    return hoechstes, gekocht
+
+
+def ausnahme(lage: Lage) -> str | None:
+    """Text fürs Protokoll, wenn „Überschwingen“ nur deshalb nicht greift, weil seit dem
+    letzten Puls gekocht wurde (siehe Moduldoku); sonst None. Kein Grund für eine
+    Rückschaltung."""
+    f, soll = lage.fuehler, lage.soll
+    if not len(f) or not np.isfinite(f[-1]) or not np.isfinite(soll[-1]):
+        return None
+    ueber = _ueber_nach_puls(lage)
+    if ueber is None or not ueber[1]:
+        return None
+    return (f"Überschwingen nicht gewertet, seit dem Puls wurde gekocht: {f[-1]:.1f} °C bei "
+            f"Soll {ueber[0]:.1f} °C").replace(".", ",")
+
+
 def pruefe(lage: Lage) -> str | None:
     """Grund für die Rückschaltung oder None."""
     f, soll = lage.fuehler, lage.soll
@@ -130,23 +184,11 @@ def pruefe(lage: Lage) -> str | None:
         return f"Raumfühler seit {lage.fuehler_alter_min:.0f} min ohne Lebenszeichen"
     if not len(f) or not np.isfinite(f[-1]) or not np.isfinite(soll[-1]):
         return None
-    if f[-1] > soll[-1] + UEBER:
-        pulse = np.flatnonzero(lage.modell_puls)
-        pulse = pulse[pulse >= len(f) - EIGENES_HEIZEN_MIN]
-        if len(pulse):
-            # Maßstab ist das höchste Soll seit dem Puls: Für dieses Soll wurde geheizt. Wird
-            # es danach gesenkt, liegt der Raum zu Recht über dem neuen Soll. (Nicht das Soll
-            # in der Startminute nehmen: Im Minutenraster kommt ein Soll-Sprung, der den Puls
-            # auslöst, oft erst eine Minute später an.)
-            # „Seit dem Puls“ heißt ab seinem Beginn – auch wenn der vor den letzten 90 min
-            # liegt und nur sein Ende noch ins Fenster reicht.
-            seit = int(pulse[0])
-            while seit > 0 and lage.modell_puls[seit - 1]:
-                seit -= 1
-            hoechstes = float(np.nanmax(soll[seit:]))
-            if f[-1] > hoechstes + UEBER:
-                return (f"Überschwingen: {f[-1]:.1f} °C bei Soll {hoechstes:.1f} °C nach "
-                        "eigenem Heizen")
+    ueber = _ueber_nach_puls(lage)
+    # seit dem letzten Puls gekocht: kein Überschwingen durch eigenes Heizen (Befund vom
+    # 11.12. in der Küche); der Dienst hält das über `ausnahme` fest
+    if ueber is not None and not ueber[1]:
+        return f"Überschwingen: {f[-1]:.1f} °C bei Soll {ueber[0]:.1f} °C nach eigenem Heizen"
     ausgenommen = (_nachlauf(lage.lueften, NACH_LUEFTEN_MIN) | lage.pause.astype(bool)
                    | _aufheizen(soll, f))
     zu_kalt = 0

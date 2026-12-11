@@ -77,6 +77,7 @@ class RaumZustand:
     zaehler: dict = field(default_factory=dict)  # Entscheidungen des Tages nach Art und Grund
     zaehler_tag: str = ""  # lokales Datum, zu dem die Zähler gehören
     hinweis_zeit: pd.Timestamp | None = None  # letzter Hinweis „steigt ohne Puls“
+    ausnahme: bool = False  # „Überschwingen“ wird gerade nicht gewertet (Kochen): schon notiert
 
 
 def json_fest(wert):
@@ -476,6 +477,13 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
             ausgabe(f"{k}: zurück an den Blueprint – {grund}")
             z.takt |= {"art": "zurueck", "grund": grund}
             return None
+        # Über dem Soll nach einem Puls, aber seit dem Puls wurde gekocht: Der Raum bleibt beim
+        # Modell. Einmal je Vorfall festhalten, damit man später sieht, wie oft das greift.
+        ausnahme = abbruch.ausnahme(lg)
+        if ausnahme and not z.ausnahme:
+            protokolliere(eng, k, "ausnahme", True, {"grund": ausnahme})
+            ausgabe(f"{k}: {ausnahme}")
+        z.ausnahme = bool(ausnahme)
         # Hinweis ohne Rückschaltung: Der Raum steigt ohne eigenes Heizen (Ventil prüfen)
         hinweis = abbruch.hinweis(lg)
         if hinweis and (z.hinweis_zeit is None or _minuten(jetzt, z.hinweis_zeit)
@@ -488,6 +496,8 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
                 ausgabe(f"{k}: Hinweis nicht geschrieben ({type(e).__name__})")
             protokolliere(eng, k, "hinweis", True, {"grund": hinweis})
             ausgabe(f"{k}: Hinweis – {hinweis}")
+    elif not steuert:
+        z.ausnahme = False  # der Blueprint steuert: ein späterer Vorfall wird wieder notiert
     if alter > MAX_ALTER_MIN:
         if steuert and schreiber is not None and alter > DATEN_FEHLEN_MIN:
             grund = f"seit {alter:.0f} min keine frischen Daten"
