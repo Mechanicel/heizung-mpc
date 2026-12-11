@@ -19,6 +19,14 @@ Geprüft werden drei Erklärungen:
        Basis+Q2   Prozessrauschen bleibt, wie die Maximum-Likelihood-Schätzung es findet
                   (das Nachtraining ändert es nicht)
 
+  f) (Befund vom 11.12.) Kleine Öffnungen bringen mehr Wärme als vorhergesagt, große weniger:
+     die Ventilkennlinie des Modells ist zu steil.
+       Basis+G1   der Exponent γ bleibt im Nachtraining auf dem Wert der
+                  Maximum-Likelihood-Schätzung
+       Basis+K1   Kennlinie mit Sättigung (aus der Fremdwärme-Prüfung)
+       ohne Abweichung des Totbereichs je Kalibrier-Abschnitt: „Basis“, nachträglich mit dem
+                  Raumwert des Totbereichs in allen Abschnitten (ohne neues Training)
+
 Mit `--weitere` kommen Kombinationen der Kandidaten dazu (z. B. „E1+E3+H1“: Heizkörper mit
 Wasserspeicher): Ihr Walk-Forward wird um fehlende Testtage ergänzt, ihre Pulse und der
 Zustand des Filters stehen neben „Basis“.
@@ -73,9 +81,12 @@ TEXT = {
     "Basis+T2": "Abkühlzeit des Heizkörpers mit Prior 60–90 min",
     "Basis+Q1": "Rauschen der Wand fest (0,01 K/√min)",
     "Basis+Q2": "Prozessrauschen wie in der Maximum-Likelihood-Schätzung (ohne Nachtraining)",
+    "Basis+G1": "Exponent γ der Ventilkennlinie bleibt im Nachtraining wie geschätzt",
 }
 VARIANTEN = tuple(TEXT)
 ZU_A, ZU_D = ("Basis+T1", "Basis+T2"), ("Basis+Q1", "Basis+Q2")
+ZU_F = ("Basis+G1", "Basis+K1")
+V_U = "Basis, Totbereich ohne Abweichung je Abschnitt"
 RAUSCHEN = ("q_h", "q_a", "q_w")
 T2_BEREICH = (60.0, 90.0)  # min, ±2 Standardabweichungen
 RAEUME_T = ("WZ",)  # Räume, in denen die Varianten gerechnet werden
@@ -119,6 +130,10 @@ def rezepte(name: str) -> dict[str, Rezept]:
     if name == "Basis+Q2":
         return {k: dataclasses.replace(
             r, name=name, nachtraining_fest=(*r.nachtraining_fest, *RAUSCHEN))
+            for k, r in basis.items()}
+    if name == "Basis+G1":
+        return {k: dataclasses.replace(
+            r, name=name, nachtraining_fest=(*r.nachtraining_fest, "gamma"))
             for k, r in basis.items()}
     zusatz = ({"prior_tau_hk_frei": 1.0} if name == "Basis+T1" else
               {"prior_tau_hk_von": T2_BEREICH[0], "prior_tau_hk_bis": T2_BEREICH[1]})
@@ -164,6 +179,8 @@ def walkforward(eng, namen: list[str], raeume: list[str], kerne: int = 4,
         wf.walkforward(eng, [k for k in RAEUME if k in raeume], rz, kerne=kerne,
                        ausgabe=ausgabe)
     for name in weitere:  # Kandidaten: nur die fehlenden Testtage
+        if hp._lade("map", name) is None:
+            continue  # keine Kombination der Kandidaten (z. B. Basis+K1: als Variante rechnen)
         n = kd.walkforward_fortschreiben(eng, name, kerne, ausgabe)
         ausgabe(f"„{name}“: {n} Testtage neu gerechnet")
 
@@ -196,6 +213,10 @@ def werte(namen: list[str], raeume: list[str], kerne: int = 4, ausgabe=print) ->
 def modell_des_tages(name: str, k: str, tag: str) -> Modell | None:
     """Modell einer Variante für einen Testtag aus dem Walk-Forward (trainiert nur mit den
     Tagen davor) oder None, wenn es dort nicht gerechnet ist."""
+    if name == V_U:  # „Basis“ mit dem Raumwert des Totbereichs in allen Kalibrier-Abschnitten
+        m = modell_des_tages(V_BASIS, k, tag)
+        return None if m is None else Modell(m.struktur, {
+            n: (0.0 if n.startswith("u0_d") else v) for n, v in m.werte.items()})
     datei = wf.ordner() / f"{wf._dateiname(name)}_werte.parquet"
     if not datei.exists():
         return None
@@ -206,6 +227,10 @@ def modell_des_tages(name: str, k: str, tag: str) -> Modell | None:
     w = {n: float(v) for n, v in zeile.iloc[0].items()
          if n not in ("raum", "testtag") and pd.notna(v)}
     return Modell(rm.STRUKTUREN[rezepte(name)[k].struktur], w)
+
+
+def _gerechnet(name: str) -> bool:
+    return hp._wf_vorhanden(V_BASIS if name == V_U else name)
 
 
 def pulse_des_raums(eng, k: str) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -244,8 +269,8 @@ def _w_pulse(k: str, name: str) -> dict:
 
 
 def pulse(kerne: int = 4, ausgabe=print, weitere: tuple[str, ...] = ()) -> Path:
-    alle = [n for n in dict.fromkeys((V_ALT, V_BASIS, *VARIANTEN, *WEITERE, *weitere))
-            if hp._wf_vorhanden(n)]
+    alle = [n for n in dict.fromkeys((V_ALT, V_BASIS, V_U, *VARIANTEN, *WEITERE, *weitere))
+            if _gerechnet(n)]
     erg = verteile(_w_pulse, [(k, n) for n in alle for k in RAEUME], kerne, ausgabe)
     aus: dict[str, list] = {}
     for e in erg:
@@ -586,6 +611,27 @@ def zeilen_vergleich(namen: list[str]) -> list[list[str]]:
     return zeilen
 
 
+def zeilen_oeffnung(tabellen: dict[str, pd.DataFrame], raum: str | None) -> list[list[str]]:
+    """Fehler der Spitze je Variante und Öffnungsbereich des Pulses."""
+    zeilen = []
+    for name, t in tabellen.items():
+        t = t if raum is None else t[t["raum"] == raum]
+        if "oeffnung_klasse" not in t:
+            continue
+        for _grenze, klasse in ep.OEFFNUNG_KLASSEN:
+            g = t[t["oeffnung_klasse"] == klasse]
+            if g.empty:
+                continue
+            mittel, unten, oben = ep.mittel_mit_intervall(g["fehler"].to_numpy())
+            stufen = g["fehler_stufen"].to_numpy(dtype=float)
+            zeilen.append([name, raum or "alle", klasse, str(len(g)), _z(mittel, 2, " K", True),
+                           (f"{_z(unten, 2, '', True)} bis {_z(oben, 2, '', True)}"
+                            if np.isfinite(unten) else "–"),
+                           _z(100 * float((stufen <= -1).mean()), 0, " %"),
+                           _z(100 * float((stufen >= 1).mean()), 0, " %")])
+    return zeilen
+
+
 def zeilen_wand(zt: pd.DataFrame, raum: str, namen: list[str]) -> list[list[str]]:
     """Je Puls eines Raums: Luft und Wand im Zustand des Filters und die nachgerechnete
     Spitze, je Variante nebeneinander."""
@@ -753,6 +799,21 @@ def bericht() -> Path:
                              *(f"Spitze {n}" for n in reihe), "gemessen"], z)]
     else:
         t += ["Die Varianten Q1/Q2 sind noch nicht gerechnet.", ""]
+    # ---- f) Ventilkennlinie
+    t += ["## f) Ventilkennlinie: kleine Öffnungen bringen mehr als vorhergesagt", "",
+          ("Fehler der Spitze nach dem Öffnungsbereich des Pulses. Negativ: wärmer als "
+           "vorhergesagt. Ist die Kennlinie des Modells zu steil (Totbereich zu hoch, Exponent "
+           "zu groß), kommen kleine Öffnungen zu warm und große zu kalt heraus."), ""]
+    namen_f = [n for n in ZU_F if hp._wf_vorhanden(n)]
+    if namen_f:
+        t += _tab(KOPF_VERGLEICH, zeilen_vergleich(namen_f))
+    if tabellen:
+        kopf_o = ["Variante", "Raum", "Öffnung", "Pulse", "Fehler der Spitze (Mittel)",
+                  "90-%-Intervall", "wärmer (≥ 1 Stufe)", "kälter (≥ 1 Stufe)"]
+        for raum in RAEUME:
+            z = zeilen_oeffnung(tabellen, raum)
+            if z:
+                t += [f"### {raum}", "", *_tab(kopf_o, z)]
     # ---- e) Abkühlzeit und Kalibrierungen
     kal = _lade("kalibrierung").get("fits") or []
     if kal:

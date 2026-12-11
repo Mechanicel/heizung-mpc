@@ -68,6 +68,7 @@ def test_rezepte_der_varianten(monkeypatch) -> None:
     q1, q2 = fo.rezepte("Basis+Q1")["WZ"], fo.rezepte("Basis+Q2")["WZ"]
     assert q1.start["q_w"] == fo.fw.Q_W_FEST and "q_w" in q1.fest
     assert set(fo.RAUSCHEN) <= set(q2.nachtraining_fest) and "q_w" not in q2.fest
+    assert "gamma" in fo.rezepte("Basis+G1")["WZ"].nachtraining_fest
     assert fo.rezepte(fo.V_ALT)["WZ"].name == fo.V_ALT
     # eine Kombination der Kandidaten kommt aus deren gemeinsamer Schätzung
     monkeypatch.setattr(fo.hp, "_lade", lambda art, name: {"x": 1} if name == "E1+H1" else None)
@@ -197,6 +198,12 @@ def test_bericht_aus_abgelegten_dateien(tmp_path, monkeypatch, kw) -> None:
     assert float(wand[0][4].replace(",", ".")) == pytest.approx(
         float(wand[0][3].replace(",", ".")) + 1.0, abs=0.011)
     assert fo.zeilen_pulse({"x": pd.DataFrame(pulse)}, "KU") == []
+    # nach Öffnungsbereich
+    mit_klasse = pd.DataFrame(pulse).assign(
+        oeffnung_klasse=["bis 40 %", "bis 40 %", "bis 40 %", "über 70 %"])
+    nach = fo.zeilen_oeffnung({"x": mit_klasse}, "WZ")
+    assert [z[2] for z in nach] == ["bis 40 %", "über 70 %"] and nach[0][3] == "3"
+    assert "## f) Ventilkennlinie" in text
     # Zeit bis zur Spitze: Vorhersage minus Messung, wo beides vorliegt
     mit_zeit = pd.DataFrame(pulse).assign(spitze_nach_min=[30.0, 40.0, 20.0, np.nan],
                                          spitze_gem_min=[10.0, 20.0, np.nan, 5.0])
@@ -224,6 +231,22 @@ def test_zeiten_nach_einer_kalibrierung_zaehlen_nicht(kw) -> None:
         "k": "SZ", "fassung": fo.F_OHNE, "werte": {"tau_hk": 61.0}, "werte_ml": {"tau_hk": 58.0},
         "anteil": 0.6, "heizminuten": 120, "messungen": 900, "kalibrierungen": ["03.12. 18:36"]}])
     assert zeilen[0][:6] == ["SZ", fo.F_OHNE, "60 %", "120", "900", "58,00 → 61,00"]
+
+
+def test_basis_ohne_abweichung_des_totbereichs(tmp_path, monkeypatch) -> None:
+    """Die nachträgliche Variante nimmt das Modell von „Basis“ und setzt die Abweichungen des
+    Totbereichs je Kalibrier-Abschnitt auf null."""
+    monkeypatch.setattr(fo.wf, "ordner", lambda: tmp_path)
+    monkeypatch.setattr(fo, "rezepte", lambda name: {"WZ": Rezept(name, "LHW", (), {}, (), 0)})
+    pd.DataFrame([{"raum": "WZ", "testtag": "2030-01-08", "u0": 0.13, "u0_d0": -0.05,
+                   "u0_d1": 0.08, "gamma": 0.8}]).to_parquet(
+        tmp_path / f"{fo.wf._dateiname(fo.V_BASIS)}_werte.parquet")
+    basis = fo.modell_des_tages(fo.V_BASIS, "WZ", "2030-01-08")
+    ohne = fo.modell_des_tages(fo.V_U, "WZ", "2030-01-08")
+    assert basis.werte["u0_d1"] == 0.08 and ohne.werte["u0_d1"] == 0.0 == ohne.werte["u0_d0"]
+    assert ohne.werte["u0"] == 0.13 and ohne.werte["gamma"] == 0.8
+    assert fo.modell_des_tages(fo.V_U, "WZ", "2030-01-09") is None
+    assert fo.modell_des_tages(fo.V_BASIS, "SZ", "2030-01-08") is None
 
 
 def test_tabelle_des_alten_rasters_wird_einmal_aufgehoben(tmp_path, monkeypatch) -> None:
