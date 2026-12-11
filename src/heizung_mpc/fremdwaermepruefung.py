@@ -234,6 +234,8 @@ def rechne_nach(d: RaumDaten, m: Modell, pulse: pd.DataFrame, alle: pd.DataFrame
         n = int(min(max(z.fenster_min, 1), HORIZONT))
         spitze = float(np.nanmax(mit[j, :n]))
         zeilen.append({"raum": z.raum, "beginn": z.beginn, "spitze": spitze,
+                       # Minuten bis zur vorhergesagten Spitze im Fenster
+                       "spitze_nach_min": float(np.nanargmax(mit[j, :n]) + 1),
                        "temperatur": float(mit[j, 0]),
                        "wirkung": spitze - float(np.nanmax(ohne[0, :n]))})
     return pd.DataFrame(zeilen)

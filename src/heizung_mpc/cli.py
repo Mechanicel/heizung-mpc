@@ -320,7 +320,7 @@ def _folgepuls_pruefung(args) -> int:
 
     nur_dev("Die Prüfung der Folgepulse")
     folgepulspruefung.lauf(_engine(), args.schritte, args.varianten, args.raeume,
-                           kerne=args.kerne, ausgabe=_ausgabe)
+                           kerne=args.kerne, ausgabe=_ausgabe, weitere=args.weitere)
     return 0
 
 
@@ -666,6 +666,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="Basis+T1 Basis+T2 Basis+Q1 Basis+Q2 (Standard: alle)")
     p.add_argument("--raeume", nargs="*", default=[],
                    help="Räume für die Varianten (Standard: WZ)")
+    p.add_argument("--weitere", nargs="*", default=[],
+                   help="Kombinationen der Kandidaten, z. B. E1+E3+H1 (Heizkörper mit "
+                        "Wasserspeicher)")
     p.add_argument("--kerne", type=int, default=4)
     p = befehl("kandidaten", _kandidaten, "Bausteine je Raum kombinieren, je Raum auswählen, "
                "laufend bewerten, im Labor aktiv schalten; nur Labor")

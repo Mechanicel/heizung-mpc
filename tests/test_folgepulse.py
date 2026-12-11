@@ -69,6 +69,11 @@ def test_rezepte_der_varianten(monkeypatch) -> None:
     assert q1.start["q_w"] == fo.fw.Q_W_FEST and "q_w" in q1.fest
     assert set(fo.RAUSCHEN) <= set(q2.nachtraining_fest) and "q_w" not in q2.fest
     assert fo.rezepte(fo.V_ALT)["WZ"].name == fo.V_ALT
+    # eine Kombination der Kandidaten kommt aus deren gemeinsamer Schätzung
+    monkeypatch.setattr(fo.hp, "_lade", lambda art, name: {"x": 1} if name == "E1+H1" else None)
+    monkeypatch.setattr(fo.hp, "rezepte", lambda name: {"WZ": dataclasses.replace(
+        basis["WZ"], name=name, struktur="LHW")})
+    assert fo.rezepte("E1+H1")["WZ"].name == "E1+H1"
     assert fo.rezepte(fo.V_BASIS)["WZ"].name == fo.V_BASIS
     assert "prior_tau_hk_frei" not in basis["WZ"].start  # die aktiven Rezepte bleiben
     with pytest.raises(ValueError):
@@ -192,6 +197,11 @@ def test_bericht_aus_abgelegten_dateien(tmp_path, monkeypatch, kw) -> None:
     assert float(wand[0][4].replace(",", ".")) == pytest.approx(
         float(wand[0][3].replace(",", ".")) + 1.0, abs=0.011)
     assert fo.zeilen_pulse({"x": pd.DataFrame(pulse)}, "KU") == []
+    # Zeit bis zur Spitze: Vorhersage minus Messung, wo beides vorliegt
+    mit_zeit = pd.DataFrame(pulse).assign(spitze_nach_min=[30.0, 40.0, 20.0, np.nan],
+                                         spitze_gem_min=[10.0, 20.0, np.nan, 5.0])
+    zeilen_ = fo.zeilen_pulse({"x": mit_zeit}, "WZ")
+    assert zeilen_[0][-1] == "+20 min (n = 1)" and zeilen_[1][-1] == "+20 min (n = 1)"
 
 
 def test_zeiten_nach_einer_kalibrierung_zaehlen_nicht(kw) -> None:

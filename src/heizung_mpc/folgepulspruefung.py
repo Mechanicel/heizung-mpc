@@ -19,6 +19,10 @@ Geprüft werden drei Erklärungen:
        Basis+Q2   Prozessrauschen bleibt, wie die Maximum-Likelihood-Schätzung es findet
                   (das Nachtraining ändert es nicht)
 
+Mit `--weitere` kommen Kombinationen der Kandidaten dazu (z. B. „E1+E3+H1“: Heizkörper mit
+Wasserspeicher): Ihr Walk-Forward wird um fehlende Testtage ergänzt, ihre Pulse und der
+Zustand des Filters stehen neben „Basis“.
+
 Schritte (Ergebnisse unter <daten>/modell/folgepulse/ und <daten>/modell/walkforward/):
   walkforward   „Basis“ auf den aktuellen Stand bringen (die Tabelle des alten Rasters wird
                 vorher einmal aufgehoben), dann die Varianten für die gewählten Räume
@@ -49,6 +53,7 @@ import pandas as pd
 from . import db
 from . import fremdwaermepruefung as fw
 from . import heizkoerperpruefung as hp
+from . import kandidaten as kd
 from .aktive_modelle import lade_rezepte, trainingsende
 from .bewertung import eigene_pulse as ep
 from .bewertung import walkforward as wf
@@ -105,6 +110,8 @@ def rezepte(name: str) -> dict[str, Rezept]:
     if name == V_ALT:
         return {k: dataclasses.replace(r, name=V_ALT) for k, r in basis.items()}
     if name not in TEXT:
+        if hp._lade("map", name) is not None:
+            return hp.rezepte(name)  # eine Kombination der Kandidaten
         raise ValueError(f"Unbekannte Variante: {name}")
     if name == "Basis+Q1":
         return {k: dataclasses.replace(r, name=name, start=r.start | {"q_w": fw.Q_W_FEST},
@@ -148,7 +155,7 @@ def sichere_altes_raster() -> bool:
 
 
 def walkforward(eng, namen: list[str], raeume: list[str], kerne: int = 4,
-                ausgabe=print) -> None:
+                ausgabe=print, weitere: tuple[str, ...] = ()) -> None:
     if sichere_altes_raster():
         ausgabe(f"„{V_ALT}“ aufgehoben")
     hp.walkforward(eng, [], kerne, ausgabe)  # „Basis“ (bei neuen Testtagen, Rezepten, Daten)
@@ -156,6 +163,9 @@ def walkforward(eng, namen: list[str], raeume: list[str], kerne: int = 4,
         rz = rezepte(name)
         wf.walkforward(eng, [k for k in RAEUME if k in raeume], rz, kerne=kerne,
                        ausgabe=ausgabe)
+    for name in weitere:  # Kandidaten: nur die fehlenden Testtage
+        n = kd.walkforward_fortschreiben(eng, name, kerne, ausgabe)
+        ausgabe(f"„{name}“: {n} Testtage neu gerechnet")
 
 
 def _w_werte(k: str, name: str) -> dict:
@@ -233,8 +243,9 @@ def _w_pulse(k: str, name: str) -> dict:
             "protokoll": [f"  {k} {name}: {len(erg)} Pulse"] if len(erg) else []}
 
 
-def pulse(kerne: int = 4, ausgabe=print) -> Path:
-    alle = [n for n in (V_ALT, V_BASIS, *VARIANTEN, *WEITERE) if hp._wf_vorhanden(n)]
+def pulse(kerne: int = 4, ausgabe=print, weitere: tuple[str, ...] = ()) -> Path:
+    alle = [n for n in dict.fromkeys((V_ALT, V_BASIS, *VARIANTEN, *WEITERE, *weitere))
+            if hp._wf_vorhanden(n)]
     erg = verteile(_w_pulse, [(k, n) for n in alle for k in RAEUME], kerne, ausgabe)
     aus: dict[str, list] = {}
     for e in erg:
@@ -370,8 +381,9 @@ def _w_zustand(k: str, name: str) -> dict:
             "protokoll": [f"  {k} {name}: {len(t)} Pulse"] if len(t) else []}
 
 
-def zustand(raeume: list[str], kerne: int = 4, ausgabe=print) -> Path:
-    namen = [n for n in (V_BASIS, *VARIANTEN) if hp._wf_vorhanden(n)]
+def zustand(raeume: list[str], kerne: int = 4, ausgabe=print,
+            weitere: tuple[str, ...] = ()) -> Path:
+    namen = [n for n in dict.fromkeys((V_BASIS, *VARIANTEN, *weitere)) if hp._wf_vorhanden(n)]
     erg = verteile(_w_zustand, [(k, n) for n in namen for k in raeume], kerne, ausgabe)
     ziel = ordner() / "zustand.json"
     ziel.write_text(json.dumps({
@@ -487,12 +499,18 @@ def zeilen_pulse(tabellen: dict[str, pd.DataFrame], raum: str | None) -> list[li
                 continue
             mittel, unten, oben = ep.mittel_mit_intervall(g["fehler"].to_numpy())
             stufen = g["fehler_stufen"].to_numpy(dtype=float)
+            # Zeit bis zur Spitze: Vorhersage minus Messung (nur Pulse mit gemessenem Anstieg)
+            zeit = (pd.to_numeric(g["spitze_nach_min"], errors="coerce")
+                    - pd.to_numeric(g["spitze_gem_min"], errors="coerce")).dropna() if {
+                "spitze_nach_min", "spitze_gem_min"} <= set(g.columns) else pd.Series(dtype=float)
             zeilen.append([name, raum or "alle", a, str(len(g)), _z(mittel, 2, " K", True),
                            (f"{_z(unten, 2, '', True)} bis {_z(oben, 2, '', True)}"
                             if np.isfinite(unten) else "–"),
                            _z(float(g["fehler"].abs().mean()), 2, " K"),
                            _z(100 * float((stufen <= -1).mean()), 0, " %"),
-                           _z(100 * float((stufen >= 1).mean()), 0, " %")])
+                           _z(100 * float((stufen >= 1).mean()), 0, " %"),
+                           (f"{_z(float(zeit.mean()), 0, ' min', True)} (n = {len(zeit)})"
+                            if len(zeit) else "–")])
     return zeilen
 
 
@@ -638,7 +656,8 @@ def bericht() -> Path:
     roh = _lade("pulse").get("varianten") or {}
     tabellen = {n: pd.DataFrame(z) for n, z in roh.items() if z}
     kopf = ["Variante", "Raum", "Art", "Pulse", "Fehler der Spitze (Mittel)", "90-%-Intervall",
-            "mittlerer Betrag", "wärmer (≥ 1 Stufe)", "kälter (≥ 1 Stufe)"]
+            "mittlerer Betrag", "wärmer (≥ 1 Stufe)", "kälter (≥ 1 Stufe)",
+            "Zeit bis zur Spitze: Vorhersage − Messung"]
     if tabellen:
         t += ["### Eigene Pulse nachgerechnet, nach Art des Pulses", "",
               ("Je Puls das Modell seines Tages (trainiert nur mit den Tagen davor), Vorhersage "
@@ -717,6 +736,10 @@ def bericht() -> Path:
            "vorhergesagt. „Luft − Wand“: Abstand im Zustand des Filters bei der Entscheidung."),
           ""]
     if len(zt):
+        # weitere gerechnete Kombinationen (Kandidaten), in der Reihenfolge der Ablage
+        namen_w = [n for n in dict.fromkeys(alle_zt["variante"])
+                   if n not in (V_BASIS, *VARIANTEN) and hp._wf_vorhanden(n)]
+        namen_d = [*namen_d, *namen_w]
         t += _tab(["Variante", "Raum", "Art", "Pulse", "Luft − Wand (Mittel)", "größter"],
                   zeilen_luft_wand(alle_zt, [V_BASIS, *namen_d]))
     if namen_d:
@@ -759,19 +782,21 @@ def bericht() -> Path:
 
 
 def lauf(eng, schritte: list[str], namen: list[str] | None = None,
-         raeume: list[str] | None = None, kerne: int = 4, ausgabe=print) -> None:
+         raeume: list[str] | None = None, kerne: int = 4, ausgabe=print,
+         weitere: list[str] | None = None) -> None:
     namen = list(namen or VARIANTEN)
     raeume = list(raeume or RAEUME_T)
+    weitere = tuple(weitere or ())
     for s in schritte:
         ausgabe(f"== Schritt {s}")
         if s == "walkforward":
-            walkforward(eng, namen, raeume, kerne, ausgabe)
+            walkforward(eng, namen, raeume, kerne, ausgabe, weitere)
         elif s == "werte":
             ausgabe(f"Werte: {werte(namen, raeume, kerne, ausgabe)}")
         elif s == "pulse":
-            ausgabe(f"Pulse: {pulse(kerne, ausgabe)}")
+            ausgabe(f"Pulse: {pulse(kerne, ausgabe, weitere)}")
         elif s == "zustand":
-            ausgabe(f"Zustand: {zustand(list(RAEUME), kerne, ausgabe)}")
+            ausgabe(f"Zustand: {zustand(list(RAEUME), kerne, ausgabe, weitere)}")
         elif s == "kalibrierung":
             ausgabe(f"Kalibrierung: {kalibrierung(kerne, ausgabe)}")
         elif s == "bericht":
