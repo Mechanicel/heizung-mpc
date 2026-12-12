@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from ..entitaeten import RAEUME
+from ..entitaeten import LUEFTEN_BEZUG, RAEUME, raeume_mit_kontakt
 from ..konfig import TZ
 
 FILTER_START = pd.Timestamp("2026-11-27 12:00", tz=TZ)
@@ -211,13 +211,18 @@ class RaumDaten:
 
         return self.speicher.zuletzt("offene_minuten", None, auswahl)
 
-    def fenster_antrieb(self, erkannt: bool = False) -> np.ndarray:
+    def fenster_antrieb(self, erkannt: bool = False, lang: bool = False) -> np.ndarray:
         """Je Minute mit offenem Fenster: Raumtemperatur beim Öffnen (letzte Meldung davor)
         minus Außentemperatur, mindestens 0; sonst 0. Der zusätzliche Verlust beim Lüften ist
         im Modell proportional dazu – ohne Blick auf spätere Meldungen. Mit `erkannt` statt
-        des Fensterkontakts nur „Lüften erkannt“ aus dem eigenen Fühler (`lueften_erkannt`)."""
+        des Fensterkontakts nur „Lüften erkannt“ aus dem eigenen Fühler (`lueften_erkannt`);
+        mit `lang` der verlängerte gemeinsame Eingang (`fenster_lang`)."""
         if erkannt:
             return self.lueften_erkannt()[1]
+        if lang:
+            return self.speicher.zuletzt(
+                "fenster_antrieb_lang", None,
+                lambda: _fenster_antrieb(self, self.fenster_lang()))
         return self.speicher.zuletzt("fenster_antrieb", None, lambda: _fenster_antrieb(self))
 
     def fenster_offen(self) -> np.ndarray:
@@ -226,6 +231,13 @@ class RaumDaten:
             "fenster_offen", None,
             lambda: (_spalte(self.df, "fenster_offen", False) if len(self.df) == len(self.u)
                      else np.zeros(len(self.u), dtype=bool)))
+
+    def fenster_lang(self) -> np.ndarray:
+        """Fenster offen in der verlängerten Form für Räume ohne eigenen Kontakt: ab „alle
+        Fenster offen“, bis der Kontakt des Bezugsraums wieder zu ist (Spalte `fenster_lang`,
+        beim Laden gebildet). Ohne diese Spalte (Räume mit eigenem Kontakt, Daten ohne
+        Bezugsraum) der Fensterkontakt selbst."""
+        return self.speicher.zuletzt("fenster_lang", None, lambda: _fenster_lang(self))
 
     def lueften_erkannt(self) -> tuple[np.ndarray, np.ndarray]:
         """(Lüften erkannt je Minute, Antrieb je Minute) nur aus dem Fühler des Raums und nur
@@ -278,8 +290,33 @@ def _messung_erweitert(d: RaumDaten, fenster: bool, kalibrierung: bool, lueften:
     return messungen(df["fuehler_korr"], pd.Series(ok, index=df.index), mit_richtung=True)
 
 
-def _fenster_antrieb(d: RaumDaten) -> np.ndarray:
-    offen = _spalte(d.df, "fenster_offen", False) if len(d.df) == len(d.u) else None
+def fenster_bis_bezug(gemeinsam: np.ndarray, bezug: np.ndarray) -> np.ndarray:
+    """Gemeinsamer Eingang („alle Fenster offen“), verlängert bis der Kontakt des Bezugsraums
+    wieder zu ist: offen ab der ersten Minute mit dem gemeinsamen Eingang innerhalb einer
+    Phase, in der der Bezugskontakt offen ist, bis zum Ende dieser Phase. Der gemeinsame
+    Eingang selbst bleibt immer erhalten. Jede Minute nutzt nur Werte bis zu dieser Minute."""
+    gemeinsam = np.asarray(gemeinsam, dtype=bool)
+    bezug = np.asarray(bezug, dtype=bool)
+    if not len(gemeinsam):
+        return gemeinsam.copy()
+    treffer = gemeinsam & bezug
+    zahl = np.cumsum(treffer)
+    beginn = bezug & ~np.r_[False, bezug[:-1]]
+    # Zahl der Treffer vor dem Beginn der laufenden Phase des Bezugskontakts
+    davor = np.maximum.accumulate(np.where(beginn, zahl - treffer, 0))
+    return gemeinsam | (bezug & (zahl > davor))
+
+
+def _fenster_lang(d: RaumDaten) -> np.ndarray:
+    if len(d.df) != len(d.u):
+        return np.zeros(len(d.u), dtype=bool)
+    spalte = "fenster_lang" if "fenster_lang" in d.df.columns else "fenster_offen"
+    return _spalte(d.df, spalte, False)
+
+
+def _fenster_antrieb(d: RaumDaten, offen: np.ndarray | None = None) -> np.ndarray:
+    if offen is None:
+        offen = _spalte(d.df, "fenster_offen", False) if len(d.df) == len(d.u) else None
     erg = np.zeros(len(d.u))
     if offen is None or not offen.any():
         return erg
@@ -437,6 +474,9 @@ def _lade_raumdaten(kuerzel: str, eng) -> RaumDaten:
     if df is None:
         raise RuntimeError(f"Keine aufbereiteten Daten für {kuerzel} – erst `aufbereiten`.")
     df = df[df.index >= FILTER_START]
+    lang = _lang_aus_bezug(kuerzel, df, eng)
+    if lang is not None:
+        df = df.assign(fenster_lang=pd.array(lang, dtype="boolean"))
     u, anteil = ventil_eingang(df)
     y, sig, richtung = messungen(df["fuehler_korr"], df["fit_ok"], mit_richtung=True)
     idx = df.index
@@ -457,6 +497,22 @@ def _lade_raumdaten(kuerzel: str, eng) -> RaumDaten:
         t_nb=nachbar_temperatur(kuerzel, idx, df["fuehler_korr"], eng),
         **_kalibrier_abschnitte(kuerzel, idx, eng),
     )
+
+
+def _lang_aus_bezug(kuerzel: str, df: pd.DataFrame, eng) -> np.ndarray | None:
+    """Verlängerter gemeinsamer Eingang eines Raums ohne eigenen Fensterkontakt
+    (`fenster_bis_bezug` mit dem Kontakt des Bezugsraums); None für Räume mit eigenem Kontakt
+    und wenn der Bezugsraum keine Daten hat. Ändert nichts an `fenster_offen`: Nur Modelle
+    mit `lueften_lang` rechnen damit."""
+    if kuerzel == LUEFTEN_BEZUG or kuerzel in raeume_mit_kontakt():
+        return None
+    if "fenster_offen" not in df.columns:
+        return None
+    bezug = _minuten(LUEFTEN_BEZUG, eng)
+    if bezug is None or "fenster_offen" not in bezug.columns:
+        return None
+    offen = bezug["fenster_offen"].reindex(df.index).fillna(False).to_numpy(dtype=bool)
+    return fenster_bis_bezug(_spalte(df, "fenster_offen", False), offen)
 
 
 def ventil_eingang(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray | None]:

@@ -182,7 +182,7 @@ def _simuliere_mit_fenster(d: RaumDaten, m: Modell, a0, a1, b, a_arr, q, rausch)
     s = m.struktur
     a0_o, b_o = rm.matrizen_offen(s, m.werte, a0, b)
     v = rm.stellgroesse(m.werte["gamma"], m.u(d), a_arr)
-    a_st, nb, offen = m.a_steig(d, a_arr), d.nachbarn(), d.fenster_offen()
+    a_st, nb, offen = m.a_steig(d, a_arr), d.nachbarn(), m.fenster(d)
     ta_zu, ta_offen = m.t_aussen(d), m.t_aussen_offen(d, b_o)
     x = rm.anfangszustand(s, d.t0)
     luft = np.empty(len(d.u))

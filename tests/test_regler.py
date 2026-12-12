@@ -257,6 +257,34 @@ def test_planer_wartet_mit_begruendung() -> None:
     assert "Nachtpause" not in kalt.grund
 
 
+def test_planer_wartet_auch_beim_verlaengerten_gemeinsamen_eingang() -> None:
+    """Modell mit `lueften_lang`: Das Fenster gilt, bis der Bezugskontakt zu ist (Spalte
+    `fenster_lang`). Ein Modell mit unsicherem Luftverlust (`q_fenster`) plant wie sonst."""
+    import dataclasses
+
+    d = _daten(19.0)
+
+    def mit(lang: np.ndarray) -> RaumDaten:
+        return dataclasses.replace(
+            d, df=d.df.assign(fenster_lang=pd.array(lang, dtype="boolean")))
+
+    offen = np.zeros(len(d.u), dtype=bool)
+    offen[-4:] = True  # der Bezugskontakt ist noch offen, „alle Fenster offen“ schon vorbei
+    lang = _modell(k_fenster=0.01, lueften_lang=1.0)
+    assert not planer.plane(mit(offen), _modell(k_fenster=0.01), C, 20.0).grund.startswith(
+        "Fenster")
+    assert planer.plane(mit(offen), lang, C, 20.0).grund.startswith("Fenster")
+    zu = np.zeros(len(d.u), dtype=bool)
+    zu[-6:-2] = True  # seit zwei Minuten zu
+    assert not planer.plane(mit(zu), lang, C, 20.0).grund.startswith("Fenster")
+    # unsicherer Luftverlust: Der Planer rechnet damit; ohne Lüften derselbe Puls wie sonst
+    e, e_u = planer.plane(d, _modell(), C, 20.0), planer.plane(d, _modell(q_fenster=1.0), C, 20.0)
+    assert e.art == e_u.art == "puls"
+    assert (e.oeffnung, e.dauer_s, e.spitze) == (e_u.oeffnung, e_u.dauer_s, e_u.spitze)
+    kurz = _daten(19.0, fenster_ab=870)
+    assert planer.plane(kurz, _modell(q_fenster=1.0), C, 20.0).grund.startswith("Fenster")
+
+
 def test_folgepuls_sperre_nur_solange_der_fuehler_am_soll_meldet() -> None:
     m = _modell()
     aus = planer.Vorgaben()

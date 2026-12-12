@@ -67,12 +67,14 @@ LEER = np.empty((0, 0))
 
 
 def _fest(nz: int, s, w, mat, a_arr, u, start, e, cache=None, starts=KEINE, horizonte=KEINE,
-          offen=None):
+          offen=None, q_offen=None):
     """Filterlauf mit dem festen Kern. `starts`, `horizonte`: Vorhersagen im selben Durchgang.
     `offen` = (Art je Minute, A₀, B, Außentemperatur, Stützstellen) des zweiten Satzes von
-    Matrizen. Rückgabe: (Ergebnis wie `rm.kalman_lauf`, fk, dk, mittel, varianz)."""
+    Matrizen; `q_offen`: Prozessrauschen in den Minuten der zweiten Art (Standard: wie sonst).
+    Rückgabe: (Ergebnis wie `rm.kalman_lauf`, fk, dk, mittel, varianz)."""
     a0, a1, b = mat
     x0, p0, q = start
+    q_offen = q if q_offen is None else q_offen
     cache = kern.neuer_cache(nz, rm.STUETZ) if cache is None else cache
     art, a0_o, b_o, ta_o, cache_o = ((np.zeros(N, bool), a0, b, e["t_aussen"], cache)
                                      if offen is None else offen)
@@ -85,8 +87,8 @@ def _fest(nz: int, s, w, mat, a_arr, u, start, e, cache=None, starts=KEINE, hori
     ll, n_mess = filterlauf(a0, a1, b, a0_o, b_o, art, s.luft,
                             rm.stellgroesse(w["gamma"], u, a_arr), a_arr, e["t_aussen"], ta_o,
                             e["sonne"], e["t_nb"], e["y"], e["sigma"], e["maske"], x0, p0, q,
-                            cache[0], cache[1], cache[2], cache_o[0], cache_o[1], cache_o[2],
-                            True, xs, ps, True, innov, svar, True, fk, dk,
+                            q_offen, cache[0], cache[1], cache[2], cache_o[0], cache_o[1],
+                            cache_o[2], True, xs, ps, True, innov, svar, True, fk, dk,
                             starts, horizonte, mittel, varianz)
     return (ll, n_mess, xs, ps, innov, svar), fk, dk, mittel, varianz
 
@@ -248,8 +250,8 @@ def test_abschnitte_in_einem_aufruf_wie_einzeln(nz: int, muster: str) -> None:
         teil_ll, teil_n = filterlauf(
             m_a0, a1, m_b, m_a0, m_b, np.zeros(bis + 1 - von, bool), s.luft, v[t], a_arr[t],
             ta[t], ta[t], e["sonne"][t], e["t_nb"][t], y_t, e["sigma"][t], e["maske"][t],
-            x0, p0, q, c[0], c[1], c[2], c[0], c[1], c[2], True, xs[t], ps[t], True, innov[t],
-            svar[t], True, fk2[t], dk2[t], KEINE, KEINE, LEER, LEER)
+            x0, p0, q, q, c[0], c[1], c[2], c[0], c[1], c[2], True, xs[t], ps[t], True,
+            innov[t], svar[t], True, fk2[t], dk2[t], KEINE, KEINE, LEER, LEER)
         ll += teil_ll
         n_mess += teil_n
     _gleich(ist, (ll, n_mess, xs, ps, innov, svar))
@@ -260,6 +262,58 @@ def test_abschnitte_in_einem_aufruf_wie_einzeln(nz: int, muster: str) -> None:
     for zusammen, einzeln in ((cache, c_zu), (cache_o, c_offen)):
         assert einzeln[2].sum() > 0
         _gleich(zusammen, einzeln)
+
+
+@pytest.mark.parametrize("nz", [2, 3, 4, 5])
+def test_eigenes_rauschen_bei_offenem_fenster_wie_einzeln(nz: int) -> None:
+    """Dieselben Matrizen, aber in den Minuten mit offenem Fenster ein anderes Prozessrauschen
+    (unsicherer Luftverlust beim Lüften): ein Aufruf mit Abschnitten rechnet wie ein Aufruf
+    je Abschnitt mit dem jeweiligen Rauschen. Ohne eigenes Rauschen bleibt alles, wie es war."""
+    e = _eingaenge(9)
+    s, w, mat, a_arr, u, start, soll = _allgemein(nz, _werte(9), e)
+    a0, a1, b = mat
+    x0, p0, q = start
+    q_o = q.copy()
+    q_o[s.luft] = np.hypot(q[s.luft], 0.8)
+    art = np.zeros(N, bool)
+    art[200:230] = art[231:260] = art[500:501] = art[640:700] = True
+    cache = kern.neuer_cache(nz, rm.STUETZ)
+    zweite = (art, a0, b, e["t_aussen"], cache)
+    ist, fk, dk, *_ = _fest(nz, s, w, mat, a_arr, u, start, e, cache, offen=zweite, q_offen=q_o)
+
+    v = rm.stellgroesse(w["gamma"], u, a_arr)
+    xs, ps = np.full((N, nz), np.nan), np.full((N, nz, nz), np.nan)
+    innov, svar = np.full(N, np.nan), np.full(N, np.nan)
+    fk2, dk2 = np.full((N, nz, nz), np.nan), np.full((N, nz), np.nan)
+    c = kern.neuer_cache(nz, rm.STUETZ)
+    filterlauf, _ = kern.kerne(nz)
+    ll, n_mess = 0.0, 0
+    for von, bis in rm.abschnitte_gleicher_art(art):
+        t = slice(von, bis + 1)
+        y_t = e["y"][t].copy()
+        if von > 0:  # die erste Minute gehört schon zum vorigen Abschnitt
+            y_t[0] = np.nan
+            x0, p0 = xs[von].copy(), ps[von].copy()
+        qt = q_o if art[von] else q
+        teil_ll, teil_n = filterlauf(
+            a0, a1, b, a0, b, np.zeros(bis + 1 - von, bool), s.luft, v[t], a_arr[t],
+            e["t_aussen"][t], e["t_aussen"][t], e["sonne"][t], e["t_nb"][t], y_t,
+            e["sigma"][t], e["maske"][t], x0, p0, qt, qt, c[0], c[1], c[2], c[0], c[1], c[2],
+            True, xs[t], ps[t], True, innov[t], svar[t], True, fk2[t], dk2[t],
+            KEINE, KEINE, LEER, LEER)
+        ll += teil_ll
+        n_mess += teil_n
+    _gleich(ist, (ll, n_mess, xs, ps, innov, svar))
+    np.testing.assert_array_equal(fk, fk2)
+    np.testing.assert_array_equal(dk, dk2)
+    # das Rauschen wirkt: größere Kovarianz ab dem ersten offenen Abschnitt, davor dieselbe
+    ohne, *_ = _fest(nz, s, w, mat, a_arr, u, start, e)
+    np.testing.assert_array_equal(ohne[3][:201], ist[3][:201])
+    assert ist[3][229, s.luft, s.luft] > ohne[3][229, s.luft, s.luft]
+    # und mit zweimal demselben Rauschen ändern die Abschnitte allein keinen Zustand
+    gleich, *_ = _fest(nz, s, w, mat, a_arr, u, start, e, offen=zweite)
+    np.testing.assert_array_equal(gleich[2], soll[2])
+    np.testing.assert_array_equal(gleich[3], soll[3])
 
 
 def test_kein_fester_kern_fuer_sieben_zustaende() -> None:
@@ -334,7 +388,8 @@ def test_modell_schneller_weg_wie_allgemeiner_weg(fall: str, monkeypatch) -> Non
 # bekäme in Schätzungen lautlos veraltete Werte. Deshalb: jeden Parameter einzeln ändern und
 # den benutzten Datensatz gegen einen frischen vergleichen.
 ALLE_GROESSEN = [*(p.name for p in rm.PARAMETER), "hk_exp", "f_fenster", "wandverlust",
-                 "lueften_erkannt", "lueften_zustand", "sp_a_00", "sp_w_00"]
+                 "lueften_erkannt", "lueften_zustand", "lueften_lang", "q_fenster",
+                 "sp_a_00", "sp_w_00"]
 VOLL = {"u0": 0.1, "u0_d0": 0.02, "u0_d1": -0.03, "fuehler_versatz": 0.05, "k_nw": 0.001,
         "k_fest": 0.001, "tau_steig": 40.0, "steig_verz": 10.0, "tau_wa": 4000.0,
         "a_c1": 0.05, "a_s1": -0.04, "a_c2": 0.03, "a_s2": 0.02, "f_fenster": 1.2,
@@ -348,8 +403,10 @@ def _anders(name: str, w: dict[str, float]) -> float:
         return 1.3
     if name == "f_fenster":
         return 2.0
-    if name in ("wandverlust", "lueften_erkannt", "lueften_zustand"):
+    if name in ("wandverlust", "lueften_erkannt", "lueften_zustand", "lueften_lang"):
         return 1.0
+    if name == "q_fenster":  # unsicherer Luftverlust beim Lüften in K/√min
+        return 0.8
     if name.startswith("sp_"):  # Störprofil: 0,7 K/h im ersten Abschnitt des Tages
         return 0.7
     alt = w.get(name, rm.PARAMETER[rm.NAMEN.index(name)].start)

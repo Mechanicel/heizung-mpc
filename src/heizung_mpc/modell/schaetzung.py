@@ -9,6 +9,7 @@ Pfad, gemessen an der Verbesserung von log L?).
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -104,6 +105,26 @@ class Modell:
         Temperatur beim Öffnen."""
         return "k_fenster" in self.werte and self.werte.get("lueften_zustand", 0.0) > 0.5
 
+    def _lang(self) -> bool:
+        """Lüften mit dem verlängerten gemeinsamen Eingang (`lueften_lang` = 1 in den Werten,
+        für Räume ohne eigenen Fensterkontakt): offen ab „alle Fenster offen“, bis der Kontakt
+        des Bezugsraums wieder zu ist; sonst der Eingang, wie er im Raster steht."""
+        return self.werte.get("lueften_lang", 0.0) > 0.5
+
+    def fenster(self, d: RaumDaten) -> np.ndarray:
+        """Minuten, in denen für dieses Modell das Fenster offen ist: der Fensterkontakt des
+        Rasters oder – mit `lueften_lang` – der verlängerte gemeinsame Eingang."""
+        return d.fenster_lang() if self._lang() else d.fenster_offen()
+
+    def _q_fenster(self) -> float:
+        """Unsicherer Luftverlust beim Lüften (`q_fenster` in K/√min, fester Wert; 0 = aus):
+        In den Minuten mit offenem Fenster kommt dieses Rauschen zum Prozessrauschen der Luft
+        dazu. Wie stark ein Lüften kühlt, weiß das Modell nicht (Durchzug, Wind, wie lange
+        genau dieses Fenster offen war). Fällt der Fühler stärker oder schwächer als erwartet,
+        schreibt der Filter das damit der Luft zu und nicht der Wand – die Wand-Schätzung
+        bleibt warm, und das Modell erwartet danach die Erholung von selbst."""
+        return max(float(self.werte.get("q_fenster", 0.0)), 0.0)
+
     def _mess_schluessel(self) -> tuple[bool, bool, bool]:
         """Welche zusätzlichen Minuten als Messung zählen: Wer das Lüften (`k_fenster`) oder
         den Kalibrier-Stoß (`kal_dauer`) selbst abbildet, nutzt auch die Minuten, die sonst
@@ -142,15 +163,16 @@ class Modell:
         if fremd is None and not lueften:
             return d.t_aussen
         tau_la = self.werte["tau_la"]
-        erkannt = self._erkannt()
+        erkannt, lang = self._erkannt(), self._lang()
         if fremd is None:
             return d.speicher.zuletzt(
-                "t_aussen", (kf, tau_la, erkannt),
-                lambda: d.t_aussen - kf * tau_la * d.fenster_antrieb(erkannt))
+                "t_aussen", (kf, tau_la, erkannt, lang),
+                lambda: d.t_aussen - kf * tau_la * d.fenster_antrieb(erkannt, lang))
         return d.speicher.zuletzt(
-            "t_aussen_fremd", (kf if lueften else 0.0, tau_la, erkannt, self._fremd_schluessel()),
+            "t_aussen_fremd",
+            (kf if lueften else 0.0, tau_la, erkannt, lang, self._fremd_schluessel()),
             lambda: (d.t_aussen + tau_la * fremd
-                     - (kf * tau_la * d.fenster_antrieb(erkannt) if lueften else 0.0)))
+                     - (kf * tau_la * d.fenster_antrieb(erkannt, lang) if lueften else 0.0)))
 
     def t_aussen_offen(self, d: RaumDaten, b_offen: np.ndarray) -> np.ndarray:
         """Wie `t_aussen` für die Minuten mit offenem Fenster, wenn das Lüften dem Zustand
@@ -294,13 +316,20 @@ class Modell:
             xs, ps, innov, svar = felder.leer_x, felder.leer_p, felder.leer1, felder.leer1
         fk, dk = (felder.fk, felder.dk) if fuer_vorhersage else (felder.leer_p, felder.leer_x)
         ta = self.t_aussen(d)
-        offen = d.fenster_offen() if self._zustandsabhaengig() else None
+        q = q_o = rm.rauschen(s, self.werte)
+        folgt, unsicher = self._zustandsabhaengig(), self._q_fenster()
+        offen = self.fenster(d) if folgt or unsicher > 0 else None
+        a0_o, b_o, cache_o, ta_o = a0, b, cache, ta
         if offen is not None and offen[:-1].any():
-            a0_o, b_o = rm.matrizen_offen(s, self.werte, a0, b)
-            cache_o = self._stuetzstellen(sp, True, nz, a0_o, a1)
-            art, ta_o = offen, self.t_aussen_offen(d, b_o)
-        else:  # ein Satz Matrizen für alle Minuten
-            a0_o, b_o, cache_o, ta_o = a0, b, cache, ta
+            art = offen
+            if folgt:  # zweiter Satz Matrizen für die Minuten mit offenem Fenster
+                a0_o, b_o = rm.matrizen_offen(s, self.werte, a0, b)
+                cache_o = self._stuetzstellen(sp, True, nz, a0_o, a1)
+                ta_o = self.t_aussen_offen(d, b_o)
+            if unsicher > 0:  # unsicherer Luftverlust: mehr Prozessrauschen auf der Luft
+                q_o = q.copy()
+                q_o[s.luft] = math.hypot(q[s.luft], unsicher)
+        else:  # ein Satz Matrizen und ein Rauschen für alle Minuten
             art = zw.zuletzt("keine_abschnitte", n, lambda: np.zeros(n, dtype=bool))
         if starts is None:
             starts = horizonte = _KEINE_STARTS
@@ -311,7 +340,7 @@ class Modell:
         filterlauf, _ = kern.kerne(nz)
         ll, n_mess = filterlauf(
             a0, a1, b, a0_o, b_o, art, s.mess, v, self.a_steig(d, a_arr), ta, ta_o, d.sonne,
-            d.nachbarn(), self.y(d), self.sigma(d), maske, x0, p0, rm.rauschen(s, self.werte),
+            d.nachbarn(), self.y(d), self.sigma(d), maske, x0, p0, q, q_o,
             cache[0], cache[1], cache[2], cache_o[0], cache_o[1], cache_o[2],
             verlauf or fuer_vorhersage, xs, ps, verlauf, innov, svar, fuer_vorhersage, fk, dk,
             starts, horizonte, mittel, varianz)
@@ -323,8 +352,9 @@ class Modell:
         s = self.struktur
         a_arr = self.a_verlauf(d)
         if not self._schnell():
-            if self._zustandsabhaengig():
-                raise ValueError("Lüften, das dem Zustand folgt, gibt es nur im festen Kern "
+            if self._zustandsabhaengig() or self._q_fenster() > 0:
+                raise ValueError("Lüften, das dem Zustand folgt, und den unsicheren "
+                                 "Luftverlust beim Lüften gibt es nur im festen Kern "
                                  "(lineares Modell mit höchstens sechs Zuständen).")
             x0 = rm.anfangszustand(s, d.t0)
             erg = rm.kalman_lauf(a0, a1, b, s.mess, self.werte["gamma"], self.u(d), a_arr,

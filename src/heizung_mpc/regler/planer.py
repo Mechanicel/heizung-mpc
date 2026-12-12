@@ -357,7 +357,7 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
     auskuehlen = temperatur <= soll - v.auskuehlschutz
     if not math.isfinite(soll) or not math.isfinite(temperatur):
         erg.grund = "kein Soll oder kein Zustand"
-    elif d.fenster_offen()[-1] or d.lueften_erkannt()[0][-1]:
+    elif m.fenster(d)[-1] or d.lueften_erkannt()[0][-1]:
         erg.grund = "Fenster offen oder Lüften erkannt"
     elif d.u[-1] > 0:
         erg.grund = "Ventil ist offen"

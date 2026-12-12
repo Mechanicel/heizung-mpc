@@ -291,7 +291,7 @@ def lage(d, m, soll_jetzt: float, pulse: list[tuple[pd.Timestamp, int]],
         dtype=float).copy()
     if np.isfinite(soll_jetzt):
         soll[-1] = soll_jetzt
-    lueften = d.fenster_offen()[-n:] | d.lueften_erkannt()[0][-n:]
+    lueften = m.fenster(d)[-n:] | d.lueften_erkannt()[0][-n:]
     pause = m.a_verlauf(d)[-n:] < Vorgaben().pause_a
     puls = np.zeros(n, dtype=bool)
     zeit = d.index[-n:]

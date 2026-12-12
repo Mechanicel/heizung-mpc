@@ -322,7 +322,7 @@ def _baue(nz: int):
 
     @njit(cache=True, nogil=True)
     def filterlauf(a0, a1, b, a0_o, b_o, art, ia, v, a_st, t_aussen, t_aussen_o, sonne, t_nb,
-                   y, sigma, ll_maske, x0, p0, qdiag, fc, gc, ok, fc_o, gc_o, ok_o,
+                   y, sigma, ll_maske, x0, p0, qdiag, qdiag_o, fc, gc, ok, fc_o, gc_o, ok_o,
                    mit_x, xs, ps, mit_innov, innov, svar, mit_fd, fk, dk,
                    starts, horizonte, mittel, varianz):
         """Kalman-Filter über alle Minuten, wie `raummodell.kalman_lauf` (lineares Modell).
@@ -334,9 +334,9 @@ def _baue(nz: int):
 
         - `art[i]` (bool): Art des Übergangs von Minute i nach i + 1. False: Matrizen
           `a0`, `b`, Außentemperatur `t_aussen`, Stützstellen `fc`, `gc`, `ok`. True (Fenster
-          offen): `a0_o`, `b_o`, `t_aussen_o`, `fc_o`, `gc_o`, `ok_o`. Ohne zweite Art
-          zweimal dasselbe übergeben. Die log-Likelihood wird je Abschnitt gleicher Art
-          aufsummiert und dann zusammengezählt.
+          offen): `a0_o`, `b_o`, `t_aussen_o`, `fc_o`, `gc_o`, `ok_o` und das Prozessrauschen
+          `qdiag_o` statt `qdiag`. Ohne zweite Art zweimal dasselbe übergeben. Die
+          log-Likelihood wird je Abschnitt gleicher Art aufsummiert und dann zusammengezählt.
         - `mit_x`: Zustände und Kovarianzen je Minute nach `xs`, `ps`; `mit_innov`:
           Innovationen und ihre Varianzen nach `innov`, `svar`; `mit_fd`: Übergänge je Minute
           (x⁻[i+1] = fk[i]·x[i] + dk[i]) nach `fk`, `dk`. Nicht verlangte Felder werden
@@ -352,7 +352,7 @@ def _baue(nz: int):
 
         # ---- ein gemeinsames Arbeitsfeld (Moduldoku, Punkt 2); Matrizen flach, Zeile r ab
         # Index r·w, aufgefüllt mit Nullen
-        ws = np.zeros(13 * nzw + 20 * w)
+        ws = np.zeros(14 * nzw + 20 * w)
         o = 0
         xsr = ws[o:o + nzw]  # Stützstelle: A / 2^k
         o += nzw
@@ -393,9 +393,13 @@ def _baue(nz: int):
         ein = ws[o:o + w]  # Eingänge [T_außen, Sonne, a, 1, v, T_Nachbarn]
         o += w
         ph = ws[o:o + w]
+        o += w
+        q_o = ws[o:o + nzw]  # Prozessrauschen bei offenem Fenster (am Ende: die Lage der
+        # anderen Felder bleibt, wie sie war)
         am = np.empty((nz, nz))
         for r in range(nz):
             q[r * w + r] = qdiag[r] * qdiag[r]
+            q_o[r * w + r] = qdiag_o[r] * qdiag_o[r]
             x[r] = x0[r]
             mk[r] = 0.0 if r == ia else 1.0
             for c_ in range(nz):
@@ -510,8 +514,9 @@ def _baue(nz: int):
                 _zsp(x, 0, x, 0, 1, ft, 0, d, 0, nz, w)  # x = F·x + d
                 for r in range(nz):  # t1 = F·P
                     _zs(t1, r * w, ft, r, w, p, 0, nz, w)
+                qx = q_o if offen else q
                 for r in range(nz):  # P = t1·Fᵀ + Q
-                    _zsp(p, r * w, t1, r * w, 1, ft, 0, q, r * w, nz, w)
+                    _zsp(p, r * w, t1, r * w, 1, ft, 0, qx, r * w, nz, w)
                 if mit_fd:
                     for r in range(nz):
                         dk[i - 1, r] = d[r]

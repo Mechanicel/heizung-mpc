@@ -260,7 +260,10 @@ def schreibe() -> Path:
            "SZ und KU der eigene Kontakt; für WZ und AZ einmal „alle Fenster offen“ (E3, "
            "„gemeinsam“) und einmal nur „Lüften erkannt“ aus dem eigenen Fühler (E3r, "
            "„raumeigen“: Abfall von mindestens 0,4 K in 10 min ohne Heizen, bis zur ersten "
-           "steigenden Meldung, höchstens 30 min)."), ""]
+           "steigenden Meldung, höchstens 30 min). Dazu der unsichere Luftverlust (E3u: bei "
+           "offenem Fenster mehr Prozessrauschen auf der Luft, die Fensterzeit bleibt), der "
+           "verlängerte gemeinsame Eingang (E3s: ab „alle Fenster offen“, bis der Kontakt im "
+           "Schlafzimmer wieder zu ist) und beides zusammen (E3su)."), ""]
     try:
         t += _tab(["Raum", "„alle Fenster offen“", "Lüften vermutet (rückblickend)",
                    "Lüften erkannt (nur Vergangenheit)", "erkannte Phasen bei „alle Fenster“",
@@ -272,13 +275,17 @@ def schreibe() -> Path:
            "Verlustrate der Luft); E3c – zusätzlich geht ein geschätzter Anteil des "
            "Lüftverlusts direkt auf die Wand."), ""]
     formen = {**{k: (("", "ohne Lüften-Modell"), ("+E3", "gemeinsam („alle Fenster offen“)"),
-                     ("+E3r", "raumeigen (Lüften erkannt)")) for k in kd.OHNE_KONTAKT},
+                     ("+E3r", "raumeigen (Lüften erkannt)"),
+                     ("+E3u", "gemeinsam, unsicherer Luftverlust"),
+                     ("+E3s", "gemeinsam, bis Schlafzimmer zu"),
+                     ("+E3su", "bis Schlafzimmer zu, unsicherer Luftverlust"))
+                 for k in kd.OHNE_KONTAKT},
               **{k: (("", "ohne Lüften-Modell"), ("+E3", "Kontakt, Temperatur beim Öffnen"),
                      ("+E3b", "Kontakt, folgt der Lufttemperatur"),
                      ("+E3c", "wie E3b, Anteil auf die Wand")) for k in kd.MIT_KONTAKT}}
     zl = []
     for k in RAEUME:
-        for dyn in ("", "+H1", "+H0b", "+H1+H0b"):
+        for dyn in ("", "+H1", "+H0b", "+H1+H0b", "+H0bg", "+H1+H0bg"):
             for lueften, text_ in formen.get(k, ()):
                 n = f"E1{lueften}{dyn}"
                 z = zeilen[(zeilen["name"] == n) & (zeilen["raum"] == k)]

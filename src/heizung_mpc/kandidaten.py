@@ -9,6 +9,14 @@ Kombinationen (alle auf B2):
   …H0bg                   Trägheit des Fühlers mit einer Zeitkonstante für alle vier Räume
   E1+E3r…                 Lüften in WZ und AZ nur aus dem eigenen Fühler erkannt („Lüften
                           erkannt“, `RaumDaten.lueften_erkannt`); SZ und KU wie E1+E3
+  E1+E3u…                 Lüften in WZ und AZ mit unsicherem Luftverlust: In den Minuten mit
+                          offenem Fenster kommt Prozessrauschen auf die Luft dazu (`q_fenster`),
+                          die Fensterzeit bleibt, wie sie ist. Fällt der Fühler stärker als
+                          erwartet, geht das auf die Luft und nicht auf die Wand; SZ und KU
+                          wie E1+E3
+  E1+E3s…, E1+E3su…       Lüften in WZ und AZ ab „alle Fenster offen“, bis der Kontakt im
+                          Schlafzimmer wieder zu ist (`RaumDaten.fenster_lang`); E3su dazu
+                          mit unsicherem Luftverlust; SZ und KU wie E1+E3
   E1+E3b…, E1+E3c…        Lüften in SZ und KU (eigener Fensterkontakt) mit einem Verlust, der
                           der aktuellen Lufttemperatur des Modells folgt (E3b); dazu ein
                           geschätzter Anteil direkt auf die Wand (E3c); WZ und AZ wie E1+E3
@@ -62,9 +70,19 @@ H = 60  # Horizont der Hauptkennzahl in Minuten
 SPITZE_OBERGRENZE = 0.02
 
 _E3 = {"zusatz": ("k_fenster",), "start": {"k_fenster": 0.005}, "neue": ("k_fenster",)}
+# Lüften-Formen nur für Räume ohne eigenen Fensterkontakt (in den anderen wie E3)
+NUR_OHNE_KONTAKT = ("E3r", "E3u", "E3s", "E3su")
+# Unsicherer Luftverlust beim Lüften (E3u, E3su) in K/√min: Je Minute mit offenem Fenster kann
+# die Luft um rund 1 K mehr oder weniger fallen, als das Modell erwartet. Das Ergebnis hängt
+# kaum am Wert (geprüft von 0,5 bis 2 K/√min), deshalb fest und nicht geschätzt.
+Q_FENSTER = 1.0
 _TEILE: dict[str, dict] = {
     "E3": _E3,
     "E3r": _E3 | {"fest_raum": {k: {"lueften_erkannt": 1.0} for k in OHNE_KONTAKT}},
+    "E3u": _E3 | {"fest_raum": {k: {"q_fenster": Q_FENSTER} for k in OHNE_KONTAKT}},
+    "E3s": _E3 | {"fest_raum": {k: {"lueften_lang": 1.0} for k in OHNE_KONTAKT}},
+    "E3su": _E3 | {"fest_raum": {k: {"lueften_lang": 1.0, "q_fenster": Q_FENSTER}
+                                 for k in OHNE_KONTAKT}},
     "E3b": _E3 | {"fest_raum": {k: {"lueften_zustand": 1.0} for k in MIT_KONTAKT}},
     "E3c": {"zusatz": ("k_fenster",), "start": {"k_fenster": 0.005, "f_lw": 0.3},
             "neue": ("k_fenster", "f_lw"),
@@ -76,6 +94,9 @@ _TEILE: dict[str, dict] = {
              "gemeinsam": ("tau_s",)},
 }
 _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus dem Fühler erkannt)",
+         "E3u": "Lüften (WZ und AZ: unsicherer Luftverlust)",
+         "E3s": "Lüften (WZ und AZ: „alle Fenster offen“ bis Schlafzimmer zu)",
+         "E3su": "Lüften (WZ und AZ: wie E3s, unsicherer Luftverlust)",
          "E3b": "Lüften (SZ und KU: Verlust folgt der Lufttemperatur des Modells)",
          "E3c": "Lüften (SZ und KU: wie E3b, ein Anteil direkt auf die Wand)",
          "H1": "Wasserspeicher", "H0b": "Trägheit des Fühlers",
@@ -104,11 +125,14 @@ def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
 
 def _kombinationen() -> dict[str, tuple[str, ...]]:
     erg: dict[str, tuple[str, ...]] = {}
-    for lueften in ((), ("E3",), ("E3r",), ("E3b",), ("E3c",)):
+    neu = (("E3u",), ("E3s",), ("E3su",))
+    for lueften in ((), ("E3",), ("E3r",), ("E3b",), ("E3c",), *neu):
         for dyn in ((), ("H1",), ("H0b",), ("H1", "H0b"), ("H0bg",), ("H1", "H0bg")):
             teile = (*lueften, *dyn)
-            # die gemeinsame Zeitkonstante nur ohne Lüften und mit dem Fensterkontakt (E3)
-            if teile and not ("H0bg" in teile and lueften not in ((), ("E3",))):
+            # die gemeinsame Zeitkonstante nur ohne Lüften, mit dem Fensterkontakt (E3) und
+            # mit den Formen vom 12.12. (das Rezept des WZ in Prod hat die gemeinsame
+            # Zeitkonstante)
+            if teile and not ("H0bg" in teile and lueften not in ((), ("E3",), *neu)):
                 erg["+".join(("E1", *teile))] = teile
     return erg
 
@@ -127,11 +151,12 @@ def raumeigen(name: str) -> bool:
 
 
 def zaehlt(name: str, raum: str) -> bool:
-    """Zählt die Kombination in diesem Raum? „Lüften erkannt“ (E3r) nur in den Räumen ohne
-    eigenen Fensterkontakt, E3b/E3c nur in denen mit – in den anderen Räumen sind diese
+    """Zählt die Kombination in diesem Raum? „Lüften erkannt“ (E3r), der unsichere
+    Luftverlust (E3u) und der verlängerte gemeinsame Eingang (E3s, E3su) nur in den Räumen
+    ohne eigenen Fensterkontakt, E3b/E3c nur in denen mit – in den anderen Räumen sind diese
     Kombinationen dasselbe wie mit E3."""
     teile = name.split("+")
-    if "E3r" in teile:
+    if set(NUR_OHNE_KONTAKT) & set(teile):
         return raum in OHNE_KONTAKT or raum == "alle"
     if "E3b" in teile or "E3c" in teile:
         return raum in MIT_KONTAKT or raum == "alle"
@@ -447,7 +472,7 @@ def stand(namen: list[str] | None = None) -> dict:
         for raum in (*RAEUME, "alle"):
             if raum not in kz.index or not zaehlt(n, raum) or (
                     raum == "alle" and len(n.split("+")) > 1
-                    and {"E3r", "E3b", "E3c"} & set(n.split("+"))):
+                    and {*NUR_OHNE_KONTAKT, "E3b", "E3c"} & set(n.split("+"))):
                 continue
             w = wahl.get(raum, {})
             gegen = w.get("gegen_beste", {}).get(n)

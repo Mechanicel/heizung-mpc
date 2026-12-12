@@ -39,6 +39,11 @@ FENSTER: dict[str, str] = {
 }
 # Räume, deren Eintrag in FENSTER der eigene Kontakt ist
 MIT_EIGENEM_KONTAKT = ("SZ", "KU")
+# Bezugsraum für Räume ohne eigenen Kontakt: „alle Fenster offen“ endet, sobald das erste der
+# drei Fenster zu ist. In der Variante „Lüften bis zum Schließen“ (Entscheidung des Nutzers
+# vom 12.12.) gilt das Fenster dort ab „alle Fenster offen“ als offen, bis der Kontakt dieses
+# Raums wieder zu meldet (`modell.raumdaten.fenster_bis_bezug`).
+LUEFTEN_BEZUG = "SZ"
 FENSTER_DATEI = "fenster.toml"
 
 

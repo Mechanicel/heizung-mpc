@@ -96,7 +96,7 @@ def probe_raum(d: RaumDaten, m, c: dict, von: pd.Timestamp, bis: pd.Timestamp,
                       "art": "Aufheizen" if aufheizen else "Halten",
                       "pause": bool(a_arr[i] < v.pause_a)})
     t = slice(i0, len(d.u))
-    offen = d.fenster_offen()[t] | sim.lueften_erkannt()[0][t]
+    offen = m.fenster(d)[t] | sim.lueften_erkannt()[0][t]
     zeiten_a = np.array(zeiten, dtype=float)
     return {"raum": d.kuerzel, "pulse": pulse, "gruende": gruende,
             "modell": _kennzahlen(sim.fuehler[t], soll[t], u[t], offen, a_arr[t], v),

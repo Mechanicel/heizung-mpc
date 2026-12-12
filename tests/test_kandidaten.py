@@ -1,13 +1,17 @@
 """Bausteine je Raum: „Lüften erkannt“, Kombinationen, Auswahl je Raum (synthetische Daten)."""
 
+import dataclasses
+
 import numpy as np
 import pandas as pd
 
 from heizung_mpc import heizkoerperpruefung as hp
 from heizung_mpc import kandidaten as kd
+from heizung_mpc.modell import raumdaten as rd
 from heizung_mpc.modell import raummodell as rm
 from heizung_mpc.modell.raumdaten import ERKANNT_MAX_MIN, RaumDaten, messungen
 from heizung_mpc.modell.schaetzung import Modell
+from heizung_mpc.regler.planer import mit_regel_messungen
 
 N = 400
 
@@ -73,6 +77,142 @@ def test_modell_mit_lueften_erkannt_nutzt_alle_minuten_und_den_eigenen_eingang()
     assert np.array_equal(eigen.t_aussen(d)[:103], d.t_aussen[:103])
     # Minuten mit „Lüften vermutet“ zählen nur im Modell mit eigenem Eingang als Messung
     assert np.isnan(kontakt.y(d)[95:107]).all() and np.isfinite(eigen.y(d)[95:107]).any()
+
+
+def test_fenster_bis_bezug_verlaengert_bis_der_bezugskontakt_zu_ist() -> None:
+    n = 80
+    gemeinsam, bezug = np.zeros(n, bool), np.zeros(n, bool)
+    bezug[10:17], gemeinsam[12:15] = True, True  # Bezug länger offen als „alle Fenster“
+    bezug[30:36] = True  # Bezug allein offen: kein gemeinsames Lüften
+    gemeinsam[50:52] = True  # gemeinsamer Eingang ohne Bezug bleibt, wie er ist
+    bezug[60:66], gemeinsam[64] = True, True  # Treffer erst spät in der Phase
+    lang = rd.fenster_bis_bezug(gemeinsam, bezug)
+    erwartet = np.zeros(n, bool)
+    erwartet[12:17] = erwartet[50:52] = erwartet[64:66] = True
+    assert np.array_equal(lang, erwartet)
+    # jede Minute nutzt nur Werte bis zu dieser Minute
+    for t in (13, 16, 40, 65):
+        assert np.array_equal(rd.fenster_bis_bezug(gemeinsam[:t], bezug[:t]), lang[:t])
+    # gegen die Rechnung Minute für Minute, mit zufälligen Verläufen
+    rng = np.random.default_rng(7)
+    for _ in range(20):
+        g, b = rng.random(300) < 0.08, np.repeat(rng.random(30) < 0.4, 10)
+        soll, aktiv = g.copy(), False
+        for i in range(len(g)):
+            aktiv = bool(b[i]) and (aktiv or bool(g[i]))
+            soll[i] |= aktiv
+        assert np.array_equal(rd.fenster_bis_bezug(g, b), soll)
+    assert rd.fenster_bis_bezug(np.zeros(0, bool), np.zeros(0, bool)).shape == (0,)
+
+
+def _daten_mit_fenster(lang: bool = True) -> RaumDaten:
+    """Wie `_daten`; „alle Fenster offen“ in den Minuten 100 bis 102, der verlängerte
+    Eingang (Spalte `fenster_lang`) bis Minute 104."""
+    d = _daten()
+    offen, laenger = np.zeros(N, bool), np.zeros(N, bool)
+    offen[100:103], laenger[100:105] = True, True
+    df = d.df.assign(fenster_offen=pd.array(offen, dtype="boolean"))
+    if lang:
+        df = df.assign(fenster_lang=pd.array(laenger, dtype="boolean"))
+    return dataclasses.replace(d, df=df)
+
+
+def test_modell_mit_verlaengertem_eingang_rechnet_bis_zum_schliessen_des_bezugs() -> None:
+    w = rm.startwerte() | {"k_fenster": 0.01}
+    s = rm.STRUKTUREN["LHW"]
+    kontakt, lang = Modell(s, w), Modell(s, w | {"lueften_lang": 1.0})
+    d = _daten_mit_fenster()
+    gesenkt = lambda m, d=d: np.flatnonzero(m.t_aussen(d) < d.t_aussen).tolist()
+    assert gesenkt(kontakt) == [100, 101, 102]
+    assert gesenkt(lang) == [100, 101, 102, 103, 104]
+    # gleicher Antrieb in allen Minuten: Raum beim Öffnen (20,0) minus außen (5,0)
+    senkung = w["k_fenster"] * w["tau_la"] * 15.0
+    assert np.allclose((d.t_aussen - lang.t_aussen(d))[100:105], senkung)
+    assert np.flatnonzero(lang.fenster(d)).tolist() == [100, 101, 102, 103, 104]
+    assert np.array_equal(kontakt.fenster(d), d.fenster_offen())
+    # die Messungen bleiben dieselben
+    assert np.array_equal(kontakt.y(d), lang.y(d), equal_nan=True)
+    # Zwischenergebnisse folgen dem Eingang: derselbe Datensatz, erst kurz, dann lang, dann kurz
+    frisch = _daten_mit_fenster()
+    assert np.array_equal(lang.t_aussen(d), lang.t_aussen(frisch))
+    assert np.array_equal(kontakt.t_aussen(d), kontakt.t_aussen(_daten_mit_fenster()))
+    # ohne die Spalte (Raum mit eigenem Kontakt): der Kontakt selbst
+    ohne = _daten_mit_fenster(lang=False)
+    assert np.array_equal(lang.t_aussen(ohne), kontakt.t_aussen(ohne))
+    assert np.array_equal(lang.fenster(ohne), ohne.fenster_offen())
+    # und der Filter läuft damit (log L ändert sich gegenüber dem kurzen Eingang)
+    maske = d.maske(d.index[0], d.index[-1])
+    assert lang.log_likelihood(d, maske) != kontakt.log_likelihood(d, maske)
+
+
+def test_unsicherer_luftverlust_laesst_die_wand_warm() -> None:
+    """Das Fenster ist kurz offen, der Fühler fällt aber stärker und länger, als der
+    Lüften-Baustein erklärt (träger Fühler, Durchzug). Ohne `q_fenster` senkt der Filter
+    dafür die Wand; mit `q_fenster` geht die Überraschung auf die Luft, die Wand bleibt warm
+    und das Modell erwartet danach mehr Erholung von selbst. Messungen wie im Regler (alle
+    Meldungen zählen)."""
+    d = mit_regel_messungen(_daten_mit_fenster(lang=False))
+    s = rm.STRUKTUREN["LHW"]
+    w = rm.startwerte() | {"k_fenster": 0.002}
+    ia, iw = s.luft, s.zustaende.index("w")
+    keine = np.zeros(N, bool)
+    zustand = lambda m: m.lauf(d, keine, True)[0][2]
+    ohne, mit = zustand(Modell(s, w)), zustand(Modell(s, w | {"q_fenster": 1.0}))
+    # bis zum Öffnen des Fensters rechnen beide dasselbe
+    assert np.array_equal(ohne[:101], mit[:101])
+    fall = lambda xs: float(xs[99, iw] - xs[100:125, iw].min())
+    # (das Modell hier hat keinen trägen Fühler: Was nach dem Schließen noch fällt, trifft
+    # weiter die Wand – deshalb deutlich weniger, nicht nichts)
+    assert fall(ohne) > 0.1 and fall(mit) < 0.7 * fall(ohne)
+    # die Luft folgt in beiden Fällen dem Fühler (19,4 nach dem Lüften)
+    assert abs(ohne[115, ia] - 19.4) < 0.3 and abs(mit[115, ia] - 19.4) < 0.3
+    # Vorhersage 30 min nach dem Lüften ohne Heizen: mit warmer Wand höher
+    start = np.array([115], dtype=np.int64)
+    vor = lambda m: float(m.vorhersage(d, start, False, np.array([30], dtype=np.int64))[0][0, 0])
+    assert vor(Modell(s, w | {"q_fenster": 1.0})) > vor(Modell(s, w)) + 0.02
+    # ohne offenes Fenster ändert `q_fenster` nichts
+    zu = mit_regel_messungen(_daten())
+    np.testing.assert_array_equal(Modell(s, w).lauf(zu, keine, True)[0][2],
+                                  Modell(s, w | {"q_fenster": 1.0}).lauf(zu, keine, True)[0][2])
+
+
+def test_verlaengerter_eingang_nur_fuer_raeume_ohne_eigenen_kontakt(monkeypatch) -> None:
+    d = _daten_mit_fenster(lang=False)
+    bezug = np.zeros(N, bool)
+    bezug[99:106] = True
+    raster = {"SZ": pd.DataFrame({"fenster_offen": pd.array(bezug, dtype="boolean")},
+                                 index=d.index)}
+    monkeypatch.setattr(rd, "_minuten", lambda k, eng: raster.get(k))
+    monkeypatch.setattr(rd, "raeume_mit_kontakt", lambda: ("SZ", "KU"))
+    lang = rd._lang_aus_bezug("WZ", d.df, None)
+    assert np.flatnonzero(lang).tolist() == [100, 101, 102, 103, 104, 105]
+    assert rd._lang_aus_bezug("SZ", d.df, None) is None
+    assert rd._lang_aus_bezug("KU", d.df, None) is None
+    # eigener Kontakt aus der privaten Konfiguration: dann gilt der, nicht der Bezugsraum
+    monkeypatch.setattr(rd, "raeume_mit_kontakt", lambda: ("WZ", "SZ", "KU"))
+    assert rd._lang_aus_bezug("WZ", d.df, None) is None
+    monkeypatch.setattr(rd, "raeume_mit_kontakt", lambda: ("SZ", "KU"))
+    raster.clear()  # Bezugsraum ohne Daten
+    assert rd._lang_aus_bezug("WZ", d.df, None) is None
+
+
+def test_kombinationen_mit_unsicherem_luftverlust_und_verlaengertem_eingang() -> None:
+    for name in ("E1+E3u", "E1+E3u+H0b", "E1+E3u+H0bg", "E1+E3s+H0bg", "E1+E3su+H1+H0bg"):
+        assert name in kd.KOMBINATIONEN
+    assert hp.BAUSTEINE["E1+E3u+H0bg"].basis == "E1+E3u+H0b"
+    u, s, su = (hp.BAUSTEINE[f"E1+{n}+H0b"] for n in ("E3u", "E3s", "E3su"))
+    for b in (u, s, su):
+        assert b.zusatz == ("k_fenster",) and set(b.fest_raum) == set(kd.OHNE_KONTAKT)
+    assert all(v == {"q_fenster": kd.Q_FENSTER} for v in u.fest_raum.values())
+    assert all(v == {"lueften_lang": 1.0} for v in s.fest_raum.values())
+    assert all(v == {"lueften_lang": 1.0, "q_fenster": kd.Q_FENSTER}
+               for v in su.fest_raum.values())
+    # zählt wie „Lüften erkannt“ nur in den Räumen ohne eigenen Kontakt
+    assert kd.zaehlt("E1+E3u+H0bg", "WZ") and kd.zaehlt("E1+E3su", "AZ")
+    assert not kd.zaehlt("E1+E3u+H0bg", "SZ") and not kd.zaehlt("E1+E3s", "KU")
+    assert not kd.raumeigen("E1+E3u")
+    # die bisherigen Kombinationen bleiben, wie sie waren
+    assert "E1+E3r+H0bg" not in kd.KOMBINATIONEN and "E1+E3b+H0bg" not in kd.KOMBINATIONEN
 
 
 def test_kombinationen_sind_als_bausteine_angemeldet() -> None:
