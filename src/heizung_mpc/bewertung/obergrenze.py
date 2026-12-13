@@ -19,7 +19,7 @@ from ..modell import diagnose as dg
 from ..modell.raumdaten import RaumDaten
 from ..modell.schaetzung import Modell
 
-RAUSCHGROESSEN = ("q_h", "q_a", "q_w")
+RAUSCHGROESSEN = ("q_h", "q_a", "q_w", "q_vor")
 STUFE = 0.3  # „höchstens eine Stufe daneben“: Fehler unter 0,3 K (wie `vorhersagetest`)
 
 

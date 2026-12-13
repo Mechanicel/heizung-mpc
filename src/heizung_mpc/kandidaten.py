@@ -92,6 +92,10 @@ _TEILE: dict[str, dict] = {
     "H0b": {"fuehler": True, "start": {"tau_s": 2.0}, "neue": ("tau_s",)},
     "H0bg": {"fuehler": True, "start": {"tau_s": 2.0}, "neue": ("tau_s",),
              "gemeinsam": ("tau_s",)},
+    # Vorlauftemperatur der Hausheizung als Zustand (Strukturen …v): Der Filter lernt bei
+    # jedem Puls, wie viel Wärme gerade je Ventilöffnung ankommt
+    "V1": {"vorlauf": True, "start": {"q_vor": 0.37, "tau_vor": 720.0},
+           "neue": ("q_vor", "tau_vor")},
 }
 _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus dem Fühler erkannt)",
          "E3u": "Lüften (WZ und AZ: unsicherer Luftverlust)",
@@ -100,7 +104,8 @@ _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus de
          "E3b": "Lüften (SZ und KU: Verlust folgt der Lufttemperatur des Modells)",
          "E3c": "Lüften (SZ und KU: wie E3b, ein Anteil direkt auf die Wand)",
          "H1": "Wasserspeicher", "H0b": "Trägheit des Fühlers",
-         "H0bg": "Trägheit des Fühlers (eine Zeitkonstante für alle Räume)"}
+         "H0bg": "Trägheit des Fühlers (eine Zeitkonstante für alle Räume)",
+         "V1": "Vorlauftemperatur als Zustand"}
 
 
 def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
@@ -117,6 +122,7 @@ def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
         start={k: v for x in t for k, v in x.get("start", {}).items()},
         wasser=any(x.get("wasser", False) for x in t),
         fuehler=any(x.get("fuehler", False) for x in t),
+        vorlauf=any(x.get("vorlauf", False) for x in t),
         neue=tuple(dict.fromkeys(z for x in t for z in x.get("neue", ()))),
         gemeinsam=tuple(dict.fromkeys(z for x in t for z in x.get("gemeinsam", ()))),
         fest_raum={k: v for x in t for k, v in x.get("fest_raum", {}).items()},
@@ -134,6 +140,10 @@ def _kombinationen() -> dict[str, tuple[str, ...]]:
             # Zeitkonstante)
             if teile and not ("H0bg" in teile and lueften not in ((), ("E3",), *neu)):
                 erg["+".join(("E1", *teile))] = teile
+            # dieselbe Kombination mit der Vorlauftemperatur als Zustand (ohne die mit
+            # Wasserspeicher: Dort wären es zu viele Größen für die wenigen Heizphasen)
+            if "H1" not in dyn and not ("H0bg" in teile and lueften not in ((), ("E3",), *neu)):
+                erg["+".join(("E1", *teile, "V1"))] = (*teile, "V1")
     return erg
 
 

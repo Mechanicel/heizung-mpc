@@ -143,6 +143,12 @@ PARAMETER: tuple[Param, ...] = (
                                       ("f_c2", "cos(12 h)"), ("f_s2", "sin(12 h)"))),
     Param("q_d", 1e-6, 0.01, True, 3e-4, "K/min/√min", "Rauschen Störgröße"),
     Param("tau_d", 10.0, 1e4, True, 240.0, "min", "Rückkehr der Störgröße zu 0"),
+    # Vorlauf-Zustand (nur in den Strukturen …v): Die Vorlauftemperatur am Heizkörper ist ein
+    # Zustand, der um T_VOR schwankt. Zur Größenordnung: Im Gleichgewicht streut er mit
+    # q_vor · √(tau_vor / 2); 0,37 K/√min und 12 h ergeben rund 7 K – so weit lag die passende
+    # Vorlauftemperatur einzelner Aufheiz-Episoden im Wohnzimmer auseinander.
+    Param("q_vor", 1e-3, 3.0, True, 0.37, "K/√min", "Rauschen Vorlauftemperatur"),
+    Param("tau_vor", 30.0, 1e4, True, 720.0, "min", "Rückkehr der Vorlauftemperatur zum Mittel"),
 )
 NAMEN = tuple(p.name for p in PARAMETER)
 _NR = {n: i for i, n in enumerate(NAMEN)}  # Stelle jedes Parameters in PARAMETER
@@ -158,7 +164,8 @@ _GEMEINSAM = ("g_sonne", "k_steig", "gamma", *HAUSHEIZUNG)
 class Struktur:
     name: str
     text: str
-    zustaende: tuple[str, ...]  # "h", "a", "w", dazu "x" (Wasser), "s" (Fühler), "d"
+    # "h", "a", "w", dazu "x" (Wasser), "s" (Fühler), "d" (Störgröße), "v" (Vorlauf)
+    zustaende: tuple[str, ...]
     parameter: tuple[str, ...]
     vorgaenger: str | None  # geschachteltes kleineres Modell (für den LR-Test)
 
@@ -199,10 +206,14 @@ STRUKTUREN: dict[str, Struktur] = {
                   "q_h", "q_a", "q_w"), None),
     )
 }
-def struktur_name(basis: str, wasser: bool = False, fuehler: bool = False, stoer: str = "") -> str:
+def struktur_name(basis: str, wasser: bool = False, fuehler: bool = False, stoer: str = "",
+                  vorlauf: bool = False) -> str:
     """Name der Struktur mit den Anhängen: 2 = Wasserspeicher, s = Trägheit des Fühlers,
-    d/dr = Störgrößen-Zustand. `basis` darf selbst schon Anhänge tragen."""
+    d/dr = Störgrößen-Zustand, v = Vorlauftemperatur als Zustand. `basis` darf selbst schon
+    Anhänge tragen."""
     kern_name = basis
+    if kern_name.endswith("v") and kern_name[:-1] in STRUKTUREN:
+        vorlauf, kern_name = True, kern_name[:-1]
     for anhang in ("dr", "d"):
         if kern_name.endswith(anhang) and kern_name[:-len(anhang)] in STRUKTUREN:
             stoer = stoer or anhang
@@ -212,7 +223,8 @@ def struktur_name(basis: str, wasser: bool = False, fuehler: bool = False, stoer
         fuehler, kern_name = True, kern_name[:-1]
     if kern_name.endswith("2") and kern_name[:-1] in STRUKTUREN:
         wasser, kern_name = True, kern_name[:-1]
-    return kern_name + ("2" if wasser else "") + ("s" if fuehler else "") + stoer
+    return (kern_name + ("2" if wasser else "") + ("s" if fuehler else "") + stoer
+            + ("v" if vorlauf else ""))
 
 
 # Erweiterungen auf den Strukturen der aktiven Rezepte: Wasserspeicher des Heizkörpers (2),
@@ -239,6 +251,18 @@ for _basis in ("LHW", "LHWT"):
                     (*_b.parameter, *(("tau_wk", "r_x") if _wasser else ()),
                      *(("tau_s",) if _fuehler else ()), *(("q_d",) if _stoer else ()),
                      *(("tau_d",) if _stoer == "dr" else ())), _vor)
+# Vorlauftemperatur als Zustand (Anhang v): Die Hausheizung liefert nicht immer gleich heißes
+# Wasser, und niemand misst es. Im Modell ohne diesen Zustand ist die Vorlauftemperatur fest
+# (T_VOR); bringt ein Puls mehr oder weniger Wärme als gerechnet, landet der Fehler in der
+# Wand. Mit dem Zustand lernt der Filter bei jedem Puls, wie heiß der Vorlauf gerade ist, und
+# rechnet Nachwärme und Folgepulse damit. Er kehrt mit `tau_vor` zum Mittel T_VOR zurück. Nur
+# für Strukturen mit höchstens fünf Zuständen (der feste Kern rechnet bis sechs).
+for _name, _b in list(STRUKTUREN.items()):
+    if _name.startswith("LHW") and _name not in ("LHW+", "LHWT+", "LHWr") \
+            and len(_b.zustaende) <= 5:
+        STRUKTUREN[_name + "v"] = Struktur(
+            _name + "v", _b.text + ", Vorlauftemperatur als Zustand",
+            (*_b.zustaende, "v"), (*_b.parameter, "q_vor", "tau_vor"), _name)
 # Hinweis: L ist der Grenzfall von LH mit unendlich schnellem Heizkörper (Randlage);
 # der χ²-Test ist dort nur näherungsweise gültig. Gleiches gilt für Parameter am Rand.
 
@@ -253,6 +277,7 @@ GRENZEN_WEIT: dict[str, tuple[float, float]] = {
     "k_nb": (0.0, 0.3), "k_nw": (0.0, 0.2), "k_fest": (0.0, 0.05),
     "q_h": (1e-4, 10.0), "q_a": (1e-4, 1.0), "q_w": (1e-6, 1.0),
     "q_d": (1e-7, 0.05), "tau_d": (5.0, 1e5), "k_fenster": (0.0, 0.2),
+    "q_vor": (1e-4, 10.0), "tau_vor": (10.0, 1e5),
     "tau_wk": (0.1, 600.0), "r_x": (0.005, 200.0), "s_n": (0.2, 20.0), "s_m": (0.005, 200.0),
     "tz_fluss": (0.0, 30.0), "tau_s": (0.1, 240.0), "u_s": (0.02, 20.0),
     **{n: (-0.05, 0.05) for n in (*FREMD, *FREMD_WE)},
@@ -349,7 +374,7 @@ def ableitung_wert_nach_z(name: str, wert: float) -> float:
 # nur vorhanden, wenn ausdrücklich geschätzt
 OPTIONAL = ("steig_verz", "tau_steig", *(f"u0_d{j}" for j in range(MAX_ABSCHNITTE)),
             "q_d", "tau_d", "kal_dauer", "k_fenster", "f_lw", "tau_wk", "r_x", "f_str", "s_n",
-            "s_m", "tz_fluss", "tau_s", "u_s", *FREMD, *FREMD_WE)
+            "s_m", "tz_fluss", "tau_s", "u_s", *FREMD, *FREMD_WE, "q_vor", "tau_vor")
 
 
 def startwerte() -> dict[str, float]:
@@ -387,20 +412,27 @@ def matrizen(s: Struktur, w: dict[str, float]) -> tuple[np.ndarray, np.ndarray, 
         k_lh = k_hl * w["r_h"]
         a0[ih, ih] = -k_hl
         a0[ih, ia] = k_hl
+        # geladen wird das Wasser (zwei Speicher) oder der Heizkörper selbst
+        i_lade = s.zustaende.index("x") if "x" in s.zustaende else ih
         if "x" in s.zustaende:
             # zwei Speicher: Das Ventil lädt das Wasser, das Wasser den Heizkörper-Körper
-            ix = s.zustaende.index("x")
+            ix = i_lade
             k_xh = 1.0 / w["tau_wk"]
             k_hx = k_xh * w["r_x"]
-            a1[ix, ix] = -k_lade
-            b[ix, 4] = k_lade * T_VOR
             a0[ix, ix] = -k_xh
             a0[ix, ih] = k_xh
             a0[ih, ix] = k_hx
             a0[ih, ih] -= k_hx
+        a1[i_lade, i_lade] = -k_lade
+        if "v" in s.zustaende:
+            # Vorlauftemperatur als Zustand: v · k_lade · (T_Vorlauf − T_Speicher), der
+            # Vorlauf kehrt mit tau_vor zum Mittel T_VOR zurück (Eingang 3 ist konstant 1)
+            iv = s.zustaende.index("v")
+            a1[i_lade, iv] = k_lade
+            a0[iv, iv] = -1.0 / w["tau_vor"]
+            b[iv, 3] = T_VOR / w["tau_vor"]
         else:
-            a1[ih, ih] = -k_lade
-            b[ih, 4] = k_lade * T_VOR
+            b[i_lade, 4] = k_lade * T_VOR
         a0[ia, ih] = k_lh
         a0[ia, ia] -= k_lh
     else:
@@ -474,23 +506,26 @@ def rauschen(s: Struktur, w: dict[str, float]) -> np.ndarray:
     """Prozessrauschen je Zustand; das Wasser rauscht wie der Heizkörper, der Fühler-Zustand
     hat keines (seine Unsicherheit ist das Messrauschen)."""
     return np.array([0.0 if z == "s" else
-                     w[{"h": "q_h", "a": "q_a", "w": "q_w", "d": "q_d", "x": "q_h"}[z]]
+                     w[{"h": "q_h", "a": "q_a", "w": "q_w", "d": "q_d", "x": "q_h",
+                        "v": "q_vor"}[z]]
                      for z in s.zustaende])
 
 
 # Anfangsunsicherheit der Störgröße: 0,5 K/h (als K/min, quadriert)
 VAR_D0 = (0.5 / 60.0) ** 2
+# Anfangsunsicherheit der Vorlauftemperatur: 7 K (Streuung zwischen Aufheiz-Episoden)
+VAR_VOR0 = 7.0 ** 2
 
 
 def anfangs_kovarianz(s: Struktur) -> np.ndarray:
-    return np.diag([{"h": 25.0, "a": 0.25, "w": 4.0, "d": VAR_D0, "x": 25.0, "s": 0.25}[z]
-                    for z in s.zustaende])
+    return np.diag([{"h": 25.0, "a": 0.25, "w": 4.0, "d": VAR_D0, "x": 25.0, "s": 0.25,
+                     "v": VAR_VOR0}[z] for z in s.zustaende])
 
 
 def anfangszustand(s: Struktur, t0: float) -> np.ndarray:
     """Startwert des Filters: alle Speicher (auch Wasser und Fühler) auf der ersten
-    Raumtemperatur, die Störgröße 0."""
-    return np.array([0.0 if z == "d" else t0 for z in s.zustaende])
+    Raumtemperatur, die Störgröße 0, der Vorlauf auf seinem Mittel."""
+    return np.array([0.0 if z == "d" else T_VOR if z == "v" else t0 for z in s.zustaende])
 
 
 # ---------------------------------------------------------------- numba-Kern
