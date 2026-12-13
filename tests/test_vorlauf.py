@@ -127,3 +127,9 @@ def test_baustein_v1_in_den_kombinationen() -> None:
     assert "E1+H1+V1" not in kd.KOMBINATIONEN and "E1+E3r+H0bg+V1" not in kd.KOMBINATIONEN
     assert not hp.BAUSTEINE["E1+E3+H0bg"].vorlauf
     assert kd.zaehlt("E1+V1", "SZ") and kd.zaehlt("E1+E3u+H0bg+V1", "WZ")
+    # V2: derselbe Zustand, Rauschen und Rückkehrzeit fest vorgegeben statt geschätzt
+    v2 = hp.BAUSTEINE["E1+E3u+H0b+V2"]
+    assert v2.vorlauf and v2.fest == {"q_vor": 0.37, "tau_vor": 720.0}
+    assert "q_vor" not in v2.neue and "q_vor" not in v2.start
+    assert hp.BAUSTEINE["E1+E3u+H0bg+V2"].basis == "E1+E3u+H0b+V2"
+    assert not hp.BAUSTEINE["E1+E3u+H0b+V1"].fest
