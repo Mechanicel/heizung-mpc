@@ -466,3 +466,20 @@ def test_seite_zeigt_basis_zuerst_und_markiert_die_wahl(monkeypatch) -> None:
     assert zeilen[1]["spitze"] == "ja (beste)" and zeilen[1]["groessen"] == "11"
     assert zeilen[2]["spitze"] == "–" and zeilen[2]["gegen_beste"].startswith("+0,070 [")
     assert ks.raum_zeilen(kd.stand(), "Bad") == []
+
+
+def test_schwerer_heizkoerper_startet_in_einem_anderen_bereich() -> None:
+    """„H1s“: Struktur wie H1 (zwei Speicher), aber die Schätzung startet beim schweren
+    Heizkörper – nur in dem Schritt, der den Wasserspeicher einführt."""
+    for name in ("E1+H1s", "E1+H1s+H0b", "E1+H1s+H0bg", "E1+E3u+H1s+H0bg", "E1+E3b+H1s"):
+        assert name in kd.KOMBINATIONEN
+    b = hp.BAUSTEINE["E1+E3u+H1s+H0b"]
+    assert b.wasser and b.fuehler and b.basis == "E1"
+    assert b.start["r_x"] == 0.03 and b.start_ueber == {"tau_lade": 0.6, "tau_hk": 50.0}
+    assert b.start_faktor == {"r_h": 13.0}
+    assert hp.BAUSTEINE["E1+E3u+H1s+H0bg"].basis == "E1+E3u+H1s+H0b"
+    # die bisherigen Kombinationen haben keinen anderen Startpunkt und stehen weiter vorn
+    assert not hp.BAUSTEINE["E1+H1"].start_ueber and not hp.BAUSTEINE["E1+H1"].start_faktor
+    namen = list(kd.KOMBINATIONEN)
+    assert namen.index("E1+H1s") > namen.index("E1+E3su+H0bg+V1+W2")
+    assert "E1+H1s+V1" not in kd.KOMBINATIONEN and "E1+E3r+H1s" not in kd.KOMBINATIONEN

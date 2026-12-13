@@ -89,6 +89,13 @@ _TEILE: dict[str, dict] = {
             "fest_raum": {k: {"lueften_zustand": 1.0} for k in MIT_KONTAKT},
             "zusatz_raum": {k: ("f_lw",) for k in MIT_KONTAKT}},
     "H1": {"wasser": True, "start": {"tau_wk": 5.0, "r_x": 0.5}, "neue": ("tau_wk", "r_x")},
+    # dieselbe Struktur, anderer Startpunkt: schwerer Heizkörper. Der erste Speicher ist klein
+    # und sofort heiß (er begrenzt nur den Durchfluss: ab etwa 30 % Öffnung kommt fast die
+    # volle Leistung), der zweite ist groß (ein Mehrfaches der Luft) und wird in einem Puls
+    # nicht „voll“ – die Wärme wächst mit der Öffnungszeit, und ein Folgepuls bringt so viel
+    # wie ein erster. Die Schätzung „H1“ startet beim leichten Heizkörper und bleibt dort.
+    "H1s": {"wasser": True, "start": {"tau_wk": 3.4, "r_x": 0.03}, "neue": ("tau_wk", "r_x"),
+            "start_ueber": {"tau_lade": 0.6, "tau_hk": 50.0}, "start_faktor": {"r_h": 13.0}},
     "H0b": {"fuehler": True, "start": {"tau_s": 2.0}, "neue": ("tau_s",)},
     "H0bg": {"fuehler": True, "start": {"tau_s": 2.0}, "neue": ("tau_s",),
              "gemeinsam": ("tau_s",)},
@@ -112,7 +119,8 @@ _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus de
          "E3su": "Lüften (WZ und AZ: wie E3s, unsicherer Luftverlust)",
          "E3b": "Lüften (SZ und KU: Verlust folgt der Lufttemperatur des Modells)",
          "E3c": "Lüften (SZ und KU: wie E3b, ein Anteil direkt auf die Wand)",
-         "H1": "Wasserspeicher", "H0b": "Trägheit des Fühlers",
+         "H1": "Wasserspeicher", "H1s": "schwerer Heizkörper (zwei Stufen)",
+         "H0b": "Trägheit des Fühlers",
          "H0bg": "Trägheit des Fühlers (eine Zeitkonstante für alle Räume)",
          "V1": "Vorlauftemperatur als Zustand",
          "V2": "Vorlauftemperatur als Zustand (langsam, fest vorgegeben)",
@@ -131,6 +139,8 @@ def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
         basis, "E1 + " + ", ".join(_TEXT[n] for n in teile),
         zusatz=tuple(dict.fromkeys(z for x in t for z in x.get("zusatz", ()))),
         start={k: v for x in t for k, v in x.get("start", {}).items()},
+        start_ueber={k: v for x in t for k, v in x.get("start_ueber", {}).items()},
+        start_faktor={k: v for x in t for k, v in x.get("start_faktor", {}).items()},
         fest={k: v for x in t for k, v in x.get("fest", {}).items()},
         wasser=any(x.get("wasser", False) for x in t),
         fuehler=any(x.get("fuehler", False) for x in t),
@@ -161,6 +171,13 @@ def _kombinationen() -> dict[str, tuple[str, ...]]:
                 # mit der Wand aus zwei Schichten, allein und mit geschätztem Vorlauf
                 erg["+".join(("E1", *teile, "W2"))] = (*teile, "W2")
                 erg["+".join(("E1", *teile, "V1", "W2"))] = (*teile, "V1", "W2")
+    # der schwere Heizkörper (Struktur wie H1, anderer Startpunkt) – am Ende, damit die
+    # Reihenfolge der bisherigen Tabellen bleibt
+    for lueften in ((), ("E3",), ("E3b",), *neu):
+        for dyn in (("H1s",), ("H1s", "H0b"), ("H1s", "H0bg")):
+            teile = (*lueften, *dyn)
+            if not ("H0bg" in teile and lueften not in ((), ("E3",), *neu)):
+                erg["+".join(("E1", *teile))] = teile
     return erg
 
 

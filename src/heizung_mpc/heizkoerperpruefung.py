@@ -84,6 +84,11 @@ class Baustein:
     tot_art: dict[str, str] = field(default_factory=dict)  # Raum → "b" / "0"
     zusatz: tuple[str, ...] = ()  # zusätzliche freie Größen in allen Räumen
     start: dict[str, float] = field(default_factory=dict)  # Startwerte der neuen Größen
+    # Startwerte, die die Schätzung der Grundlage ersetzen, und Faktoren auf ihre Werte – nur
+    # in dem Schritt, der den Wasserspeicher neu einführt (ein anderer Bereich der Größen,
+    # den die Schätzung vom alten Startpunkt aus nicht findet)
+    start_ueber: dict[str, float] = field(default_factory=dict)
+    start_faktor: dict[str, float] = field(default_factory=dict)
     fest: dict[str, float] = field(default_factory=dict)  # fest gesetzte Größen
     struktur: dict[str, str] = field(default_factory=dict)  # Struktur alt → neu
     wasser: bool = False  # Heizkörper mit Wasserspeicher (Struktur …2)
@@ -137,6 +142,8 @@ def kombiniere(namen: list[str]) -> Baustein:
         "@E", "zusammen: " + ", ".join(namen),
         zusatz=tuple(dict.fromkeys(z for b in teile for z in b.zusatz)),
         start={k: v for b in teile for k, v in b.start.items()},
+        start_ueber={k: v for b in teile for k, v in b.start_ueber.items()},
+        start_faktor={k: v for b in teile for k, v in b.start_faktor.items()},
         fest={k: v for b in teile for k, v in b.fest.items()},
         struktur={k: v for b in teile for k, v in b.struktur.items()},
         wasser=any(b.wasser for b in teile), fuehler=any(b.fuehler for b in teile),
@@ -305,6 +312,12 @@ def schaetze_baustein(name: str, kerne: int = 4, ausgabe=print) -> dict:
     start = {k: {n: v for n, v in b.start.items()
                  if n in zusatz[k] or n in rm.STRUKTUREN[strukturen[k]].parameter}
              | _zahlen(vor["fits"][k]["werte"]) | b.fest | fest_raum[k] for k in raeume}
+    for k in raeume:
+        # anderer Startpunkt, wenn dieser Schritt den Wasserspeicher neu einführt
+        if b.wasser and "x" not in rm.STRUKTUREN[vor["strukturen"][k]].zustaende:
+            frei = rm.STRUKTUREN[strukturen[k]].parameter
+            start[k] |= {n: v for n, v in b.start_ueber.items() if n in frei}
+            start[k] |= {n: start[k][n] * v for n, v in b.start_faktor.items() if n in frei}
     fest = {k: vor["gem_profil"] | vor.get("fest", {}) | b.fest | fest_raum[k] for k in raeume}
     # gemeinsame Größen: die üblichen, dazu die der Grundlage und des Bausteins (alle Räume)
     gem_namen = tuple(dict.fromkeys((*vor.get("gemeinsam_zusatz", ()), *b.gemeinsam)))
