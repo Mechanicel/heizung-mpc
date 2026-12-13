@@ -63,7 +63,9 @@ DAUER_KLASSEN = ((90, "bis 90 s"), (300, "über 90 bis 300 s"), (10**9, "über 3
 LAGEN = ("am Soll", "bis 0,5 K darunter", "Aufheizen")
 REZEPTE = ("bisher", "γ im Nachtraining fest")  # womit das Modell des Pulses trainiert wurde
 FELDER = ("oeffnung", "dauer_s", "soll", "temperatur", "spitze", "spitze_min", "oben",
-          "ohne_puls", "modell_id", "grund", "verlauf")
+          "ohne_puls", "modell_id", "grund", "verlauf", "versuch")
+# Arme des Versuchs „Folgepuls auf warmem Heizkörper“ (regler.planer, PLAN.md)
+VERSUCH = ("voll", "teil")
 ERGEBNIS_SPALTEN = ("t_start", "fenster_min", "raster_min", "offen_s", "spitze_gem", "hub_gem",
                     "spitze_gem_min", "fehler", "fehler_stufen", "fehler_hub", "ueber_soll",
                     "ueber_oben", "zeitfehler")
@@ -111,6 +113,7 @@ def werte_puls(m: pd.DataFrame, p: dict, naechster: pd.Timestamp | None = None,
         "soll": soll, "temperatur": temperatur, "spitze": spitze, "spitze_min": spitze_min,
         "oben": float(p["oben"]) if p.get("oben") is not None else np.nan,
         "modell_id": p.get("modell_id"), "hub_vorh": spitze - temperatur,
+        "versuch": p.get("versuch") if p.get("versuch") in VERSUCH else "",
         "folge": bool(voriges_ende is not None
                       and beginn - voriges_ende <= pd.Timedelta(minutes=FOLGE_MIN)),
         "gewertet": False, "grund": "",
@@ -275,7 +278,7 @@ def _reihenfolge(t: pd.DataFrame, nach: list[str]) -> pd.DataFrame:
     ordnung = {"raum": list(RAEUME), "oeffnung_klasse": [n for _, n in OEFFNUNG_KLASSEN],
                "dauer_klasse": [n for _, n in DAUER_KLASSEN], "lage": list(LAGEN),
                "folge": [False, True], "tag": sorted(t["tag"].unique()) if "tag" in t else [],
-               "rezept": list(REZEPTE)}
+               "rezept": list(REZEPTE), "versuch": list(VERSUCH)}
     rang = lambda spalte: t[spalte].map(
         lambda v: ordnung[spalte].index(v) if v in ordnung.get(spalte, []) else 99)
     return t.assign(**{f"_{s}": rang(s) for s in nach}).sort_values(
@@ -329,6 +332,22 @@ def _rezept_abschnitt(alle: pd.DataFrame) -> list[str]:
                      ["Raum", "Rezept", "Folgepuls"])]
 
 
+def _versuch_abschnitt(alle: pd.DataFrame) -> list[str]:
+    """Kennzahl des Versuchs „Folgepuls auf warmem Heizkörper“: Pulse, bei denen der
+    Heizkörper im Modell noch warm war, getrennt nach voller Öffnung und Planung wie sonst."""
+    t = ["## Versuch: Folgepuls auf warmem Heizkörper", "",
+         ("Gilt der Heizkörper im Modell beim Planen noch als warm, plant der Regler an geraden "
+          "Tagen des Jahres nur mit voller Öffnung („voll“), an ungeraden wie sonst („teil“). "
+          "Frage: Hängt es an der Öffnung, dass solche Pulse mehr bringen als gerechnet? Dann "
+          "liegt der Fehler der Spitze bei „voll“ nahe 0 und bei „teil“ deutlich im Minus (Raum "
+          "wärmer als vorhergesagt). Liegen beide im Minus, ist es nicht die Öffnung."), ""]
+    g = alle[alle["versuch"].isin(VERSUCH)] if "versuch" in alle else alle.iloc[0:0]
+    if g.empty:
+        return [*t, "Noch kein Puls im Versuch.", ""]
+    return [*t, *_zeilen(g, ["raum", "versuch"], ["Raum", "Arm"]),
+            "### Je Tag", "", *_zeilen(g, ["raum", "tag", "versuch"], ["Raum", "Tag", "Arm"])]
+
+
 def ordner() -> Path:
     return modell_ordner() / "regler"
 
@@ -366,6 +385,7 @@ def bericht(alle: pd.DataFrame) -> Path:
               *_zeilen(alle[alle["lage"] != LAGEN[2]], ["raum", "tag", "folge"],
                        ["Raum", "Tag", "Folgepuls"]),
               *_rezept_abschnitt(alle),
+              *_versuch_abschnitt(alle),
               "## Je Raum", "", *_zeilen(alle, ["raum"], ["Raum"]),
               "## Je Raum und Öffnung", "",
               *_zeilen(alle, ["raum", "oeffnung_klasse"], ["Raum", "Öffnung"]),
