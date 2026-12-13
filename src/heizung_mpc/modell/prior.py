@@ -44,7 +44,8 @@ SD_HK_GROESSE = math.log(1.5)
 # gemeinsame Abkühlzeit (gleiche Bauart): je Raum nur wenig Abweichung durch den Einbau
 SD_TAU_SCHMAL = math.log(1.15)
 SCHWACH = ("tau_lade", "r_h", "tau_la", "tau_lw", "r_w", "tau_wa", "q_h", "q_a", "q_w",
-           "q_d", "tau_d", "tau_wk", "r_x", "s_n", "s_m", "tau_s", "u_s", "q_vor", "tau_vor")
+           "q_d", "tau_d", "tau_wk", "r_x", "s_n", "s_m", "tau_s", "u_s", "q_vor", "tau_vor",
+           "tau_wm", "r_m")
 # gemeinsame Ventilkennlinie (gleiche Thermostate): je Raum log-normal um den gemeinsamen
 # Exponenten. ANNAHME zur Breite: Ventileinsätze und Heizkörper sind verschieden alt, die
 # Kennlinien der Räume dürfen sich um etwa Faktor 1,3 je Standardabweichung unterscheiden.

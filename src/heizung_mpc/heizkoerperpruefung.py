@@ -89,6 +89,7 @@ class Baustein:
     wasser: bool = False  # Heizkörper mit Wasserspeicher (Struktur …2)
     fuehler: bool = False  # Trägheit des Fühlers (Struktur …s)
     vorlauf: bool = False  # Vorlauftemperatur als Zustand (Struktur …v)
+    masse: bool = False  # Wand aus Schicht und Mauer (Struktur …m)
     neue: tuple[str, ...] = ()  # neue Größen (für die Profile)
     gemeinsam: tuple[str, ...] = ()  # Größen mit einem Wert für alle Räume (z. B. tau_s)
     # feste Werte nur in einzelnen Räumen (z. B. „Lüften erkannt“ statt Fensterkontakt)
@@ -139,7 +140,7 @@ def kombiniere(namen: list[str]) -> Baustein:
         fest={k: v for b in teile for k, v in b.fest.items()},
         struktur={k: v for b in teile for k, v in b.struktur.items()},
         wasser=any(b.wasser for b in teile), fuehler=any(b.fuehler for b in teile),
-        vorlauf=any(b.vorlauf for b in teile),
+        vorlauf=any(b.vorlauf for b in teile), masse=any(b.masse for b in teile),
         neue=tuple(dict.fromkeys(z for b in teile for z in b.neue)))
 
 
@@ -290,7 +291,8 @@ def schaetze_baustein(name: str, kerne: int = 4, ausgabe=print) -> dict:
         raise RuntimeError(f"Erst „{basis}“ schätzen (Schritt map).")
     raeume = list(vor["fits"])
     strukturen = {k: rm.struktur_name(b.struktur.get(vor["strukturen"][k], vor["strukturen"][k]),
-                                      wasser=b.wasser, fuehler=b.fuehler, vorlauf=b.vorlauf)
+                                      wasser=b.wasser, fuehler=b.fuehler, vorlauf=b.vorlauf,
+                                      masse=b.masse)
                   for k in raeume}
     tot_art = vor.get("totbereich_art", {}) | b.tot_art
     zusatz = {k: tuple(dict.fromkeys(
@@ -363,9 +365,12 @@ def rezepte(name: str) -> dict[str, Rezept]:
     # Festwerte eines Bausteins (z. B. eine feste Totzeit) und gemeinsame Größen aller Räume
     # (z. B. eine Zeitkonstante für alle Fühler) bleiben auch im Walk-Forward fest
     fest = ("g_sonne", "k_steig", *m.get("fest", {}), *m.get("gemeinsam_zusatz", ()))
-    # ebenso Rauschen und Rückkehrzeit der Vorlauftemperatur (Strukturen …v)
-    vorlauf = lambda k: (("q_vor", "tau_vor")
-                         if "v" in rm.STRUKTUREN[m["strukturen"][k]].zustaende else ())
+    # ebenso Rauschen und Rückkehrzeit der Vorlauftemperatur (Strukturen …v) und die Mauer
+    # hinter der Wandschicht (Strukturen …m: zu träge für die wenigen Tage des Nachtrainings)
+    def vorlauf(k: str) -> tuple[str, ...]:
+        z = rm.STRUKTUREN[m["strukturen"][k]].zustaende
+        return (*(("q_vor", "tau_vor") if "v" in z else ()),
+                *(("tau_wm", "r_m") if "m" in z else ()))
     return {k: Rezept(name, m["strukturen"][k], tuple(m["zusatz"][k]),
                       _zahlen(f["werte"]) | massstab, (*fest_nach, *vorlauf(k)), 0,
                       totbereich=m.get("totbereich_art", {}).get(k, ""),

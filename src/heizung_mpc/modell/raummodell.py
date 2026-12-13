@@ -149,6 +149,11 @@ PARAMETER: tuple[Param, ...] = (
     # Vorlauftemperatur einzelner Aufheiz-Episoden im Wohnzimmer auseinander.
     Param("q_vor", 1e-3, 3.0, True, 0.37, "K/√min", "Rauschen Vorlauftemperatur"),
     Param("tau_vor", 30.0, 1e4, True, 720.0, "min", "Rückkehr der Vorlauftemperatur zum Mittel"),
+    # Wand aus zwei Schichten (nur in den Strukturen …m): Hinter der Schicht, an die die Luft
+    # koppelt (`tau_lw`, `r_w` – Verschalung, Oberflächen, Möbel), liegt die träge Masse der
+    # Mauer. `tau_wm` ist wie `tau_lw` auf die Wärmekapazität der Luft bezogen.
+    Param("tau_wm", 10.0, 3000.0, True, 200.0, "min", "Kopplung Wandschicht → Mauer (Luftseite)"),
+    Param("r_m", 0.5, 500.0, True, 15.0, "–", "Wärmekapazität Mauer / Luft"),
 )
 NAMEN = tuple(p.name for p in PARAMETER)
 _NR = {n: i for i, n in enumerate(NAMEN)}  # Stelle jedes Parameters in PARAMETER
@@ -164,7 +169,8 @@ _GEMEINSAM = ("g_sonne", "k_steig", "gamma", *HAUSHEIZUNG)
 class Struktur:
     name: str
     text: str
-    # "h", "a", "w", dazu "x" (Wasser), "s" (Fühler), "d" (Störgröße), "v" (Vorlauf)
+    # "h", "a", "w", dazu "x" (Wasser), "s" (Fühler), "d" (Störgröße), "v" (Vorlauf),
+    # "m" (Mauer hinter der Wandschicht)
     zustaende: tuple[str, ...]
     parameter: tuple[str, ...]
     vorgaenger: str | None  # geschachteltes kleineres Modell (für den LR-Test)
@@ -207,11 +213,13 @@ STRUKTUREN: dict[str, Struktur] = {
     )
 }
 def struktur_name(basis: str, wasser: bool = False, fuehler: bool = False, stoer: str = "",
-                  vorlauf: bool = False) -> str:
+                  vorlauf: bool = False, masse: bool = False) -> str:
     """Name der Struktur mit den Anhängen: 2 = Wasserspeicher, s = Trägheit des Fühlers,
-    d/dr = Störgrößen-Zustand, v = Vorlauftemperatur als Zustand. `basis` darf selbst schon
-    Anhänge tragen."""
+    d/dr = Störgrößen-Zustand, v = Vorlauftemperatur als Zustand, m = Mauer hinter der
+    Wandschicht. `basis` darf selbst schon Anhänge tragen."""
     kern_name = basis
+    if kern_name.endswith("m") and kern_name[:-1] in STRUKTUREN:
+        masse, kern_name = True, kern_name[:-1]
     if kern_name.endswith("v") and kern_name[:-1] in STRUKTUREN:
         vorlauf, kern_name = True, kern_name[:-1]
     for anhang in ("dr", "d"):
@@ -224,7 +232,7 @@ def struktur_name(basis: str, wasser: bool = False, fuehler: bool = False, stoer
     if kern_name.endswith("2") and kern_name[:-1] in STRUKTUREN:
         wasser, kern_name = True, kern_name[:-1]
     return (kern_name + ("2" if wasser else "") + ("s" if fuehler else "") + stoer
-            + ("v" if vorlauf else ""))
+            + ("v" if vorlauf else "") + ("m" if masse else ""))
 
 
 # Erweiterungen auf den Strukturen der aktiven Rezepte: Wasserspeicher des Heizkörpers (2),
@@ -263,6 +271,19 @@ for _name, _b in list(STRUKTUREN.items()):
         STRUKTUREN[_name + "v"] = Struktur(
             _name + "v", _b.text + ", Vorlauftemperatur als Zustand",
             (*_b.zustaende, "v"), (*_b.parameter, "q_vor", "tau_vor"), _name)
+# Wand aus zwei Schichten (Anhang m): Die Luft koppelt an eine leichte, schnelle Schicht
+# (Verschalung, Oberflächen, Möbel – der bisherige Wand-Zustand), dahinter liegt die träge
+# Masse der Mauer. Mit nur einem Wand-Zustand muss eine Zeitkonstante beides abbilden: Nach
+# einem langen Aufheizen liegt die Wand dann weit unter der Luft und zieht im Modell weiter
+# kräftig Wärme, obwohl die schnelle Schicht in Wirklichkeit schon mitgekommen ist. Die Mauer
+# hat kein eigenes Rauschen: Sie folgt geglättet der Schicht davor. Ohne Kopplung an die Mauer
+# rechnet das Modell wie bisher.
+for _name, _b in list(STRUKTUREN.items()):
+    if _name.startswith("LHW") and _name not in ("LHW+", "LHWT+", "LHWr") \
+            and len(_b.zustaende) <= 5:
+        STRUKTUREN[_name + "m"] = Struktur(
+            _name + "m", _b.text + ", Wand aus Schicht und Mauer",
+            (*_b.zustaende, "m"), (*_b.parameter, "tau_wm", "r_m"), _name)
 # Hinweis: L ist der Grenzfall von LH mit unendlich schnellem Heizkörper (Randlage);
 # der χ²-Test ist dort nur näherungsweise gültig. Gleiches gilt für Parameter am Rand.
 
@@ -278,6 +299,7 @@ GRENZEN_WEIT: dict[str, tuple[float, float]] = {
     "q_h": (1e-4, 10.0), "q_a": (1e-4, 1.0), "q_w": (1e-6, 1.0),
     "q_d": (1e-7, 0.05), "tau_d": (5.0, 1e5), "k_fenster": (0.0, 0.2),
     "q_vor": (1e-4, 10.0), "tau_vor": (10.0, 1e5),
+    "tau_wm": (3.0, 1e5), "r_m": (0.1, 5000.0),
     "tau_wk": (0.1, 600.0), "r_x": (0.005, 200.0), "s_n": (0.2, 20.0), "s_m": (0.005, 200.0),
     "tz_fluss": (0.0, 30.0), "tau_s": (0.1, 240.0), "u_s": (0.02, 20.0),
     **{n: (-0.05, 0.05) for n in (*FREMD, *FREMD_WE)},
@@ -374,7 +396,8 @@ def ableitung_wert_nach_z(name: str, wert: float) -> float:
 # nur vorhanden, wenn ausdrücklich geschätzt
 OPTIONAL = ("steig_verz", "tau_steig", *(f"u0_d{j}" for j in range(MAX_ABSCHNITTE)),
             "q_d", "tau_d", "kal_dauer", "k_fenster", "f_lw", "tau_wk", "r_x", "f_str", "s_n",
-            "s_m", "tz_fluss", "tau_s", "u_s", *FREMD, *FREMD_WE, "q_vor", "tau_vor")
+            "s_m", "tz_fluss", "tau_s", "u_s", *FREMD, *FREMD_WE, "q_vor", "tau_vor",
+            "tau_wm", "r_m")
 
 
 def startwerte() -> dict[str, float]:
@@ -458,6 +481,15 @@ def matrizen(s: Struktur, w: dict[str, float]) -> tuple[np.ndarray, np.ndarray, 
             a0[ia, ia] += f_str * k_lh
             a0[iw, ih] += f_str * k_lh / w["r_w"]
             a0[iw, ia] -= f_str * k_lh / w["r_w"]
+        if "m" in s.zustaende:
+            # Mauer hinter der Wandschicht: Wärmestrom k_wm · (T_w − T_m), bezogen auf die
+            # Kapazität der Luft; je Schicht geteilt durch ihre eigene Kapazität
+            im = s.zustaende.index("m")
+            k_wm = 1.0 / w["tau_wm"]
+            a0[iw, iw] -= k_wm / w["r_w"]
+            a0[iw, im] = k_wm / w["r_w"]
+            a0[im, iw] = k_wm / w["r_m"]
+            a0[im, im] = -k_wm / w["r_m"]
     if "s" in s.zustaende:  # Trägheit des Fühlers: Er folgt der Luft mit τ_s
         i_s = s.zustaende.index("s")
         a0[i_s, i_s] = -1.0 / w["tau_s"]
@@ -504,8 +536,9 @@ def abschnitte_gleicher_art(art: np.ndarray) -> list[tuple[int, int]]:
 
 def rauschen(s: Struktur, w: dict[str, float]) -> np.ndarray:
     """Prozessrauschen je Zustand; das Wasser rauscht wie der Heizkörper, der Fühler-Zustand
-    hat keines (seine Unsicherheit ist das Messrauschen)."""
-    return np.array([0.0 if z == "s" else
+    hat keines (seine Unsicherheit ist das Messrauschen), die Mauer hinter der Wandschicht
+    auch nicht (sie folgt der Schicht davor, deren Rauschen sie mitträgt)."""
+    return np.array([0.0 if z in ("s", "m") else
                      w[{"h": "q_h", "a": "q_a", "w": "q_w", "d": "q_d", "x": "q_h",
                         "v": "q_vor"}[z]]
                      for z in s.zustaende])
@@ -519,7 +552,7 @@ VAR_VOR0 = 7.0 ** 2
 
 def anfangs_kovarianz(s: Struktur) -> np.ndarray:
     return np.diag([{"h": 25.0, "a": 0.25, "w": 4.0, "d": VAR_D0, "x": 25.0, "s": 0.25,
-                     "v": VAR_VOR0}[z] for z in s.zustaende])
+                     "v": VAR_VOR0, "m": 4.0}[z] for z in s.zustaende])
 
 
 def anfangszustand(s: Struktur, t0: float) -> np.ndarray:

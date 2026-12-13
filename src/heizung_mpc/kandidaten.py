@@ -101,6 +101,10 @@ _TEILE: dict[str, dict] = {
     # Die freie Schätzung (V1) macht aus dem Zustand sonst ein schnelles Rauschen, das von
     # einem Puls zum nächsten nichts behält.
     "V2": {"vorlauf": True, "fest": {"q_vor": 0.37, "tau_vor": 720.0}},
+    # Wand aus zwei Schichten (Strukturen …m): schnelle Schicht (Verschalung, Oberflächen),
+    # dahinter die träge Mauer. Anlass: Nach einem langen Aufheizen zieht die eine Wand des
+    # Modells weiter kräftig Wärme, der Folgepuls gleicht das aus und schießt über.
+    "W2": {"masse": True, "start": {"tau_wm": 200.0, "r_m": 15.0}, "neue": ("tau_wm", "r_m")},
 }
 _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus dem Fühler erkannt)",
          "E3u": "Lüften (WZ und AZ: unsicherer Luftverlust)",
@@ -111,7 +115,8 @@ _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus de
          "H1": "Wasserspeicher", "H0b": "Trägheit des Fühlers",
          "H0bg": "Trägheit des Fühlers (eine Zeitkonstante für alle Räume)",
          "V1": "Vorlauftemperatur als Zustand",
-         "V2": "Vorlauftemperatur als Zustand (langsam, fest vorgegeben)"}
+         "V2": "Vorlauftemperatur als Zustand (langsam, fest vorgegeben)",
+         "W2": "Wand aus Schicht und Mauer"}
 
 
 def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
@@ -130,6 +135,7 @@ def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
         wasser=any(x.get("wasser", False) for x in t),
         fuehler=any(x.get("fuehler", False) for x in t),
         vorlauf=any(x.get("vorlauf", False) for x in t),
+        masse=any(x.get("masse", False) for x in t),
         neue=tuple(dict.fromkeys(z for x in t for z in x.get("neue", ()))),
         gemeinsam=tuple(dict.fromkeys(z for x in t for z in x.get("gemeinsam", ()))),
         fest_raum={k: v for x in t for k, v in x.get("fest_raum", {}).items()},
@@ -152,6 +158,9 @@ def _kombinationen() -> dict[str, tuple[str, ...]]:
             if "H1" not in dyn and not ("H0bg" in teile and lueften not in ((), ("E3",), *neu)):
                 for vor in ("V1", "V2"):
                     erg["+".join(("E1", *teile, vor))] = (*teile, vor)
+                # mit der Wand aus zwei Schichten, allein und mit geschätztem Vorlauf
+                erg["+".join(("E1", *teile, "W2"))] = (*teile, "W2")
+                erg["+".join(("E1", *teile, "V1", "W2"))] = (*teile, "V1", "W2")
     return erg
 
 

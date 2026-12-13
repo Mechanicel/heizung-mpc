@@ -42,6 +42,7 @@ def _werte(seed: int, **zusatz: float) -> dict[str, float]:
     rng = np.random.default_rng(100 + seed)
     w = rm.startwerte() | {"p_ende": 4.3, "tau_an": 45.0, "q_d": 4e-4, "tau_d": 180.0,
                            "tau_wk": 4.0, "r_x": 0.6, "tau_s": 6.0, "q_vor": 0.4,
+                           "tau_wm": 150.0, "r_m": 12.0,
                            "tau_vor": 500.0}
     for n in ("tau_lade", "tau_hk", "r_h", "tau_la", "tau_lw", "r_w", "gamma", "q_h", "q_a",
               "q_w", "g_sonne", "k_steig", "totzeit", "p_heiz"):
