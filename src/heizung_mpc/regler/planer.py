@@ -108,17 +108,18 @@ class Vorgaben:
     # von Pulsen lernen kann. Der Fehler wird im Modell behoben. Einschalten nur mit dem OK
     # des Nutzers, mit Ablaufkriterium und eigener Kennzahl (PLAN.md, Grundsatz zum Regler).
     folge_sperre_min: float = 0.0
-    # Versuch „Folgepuls auf warmem Heizkörper“ (PLAN.md), AUS, solange `versuch_warm_k` 0
-    # ist: Gilt der Heizkörper im Modell beim Planen noch als warm (mindestens so viele K über
-    # der Luft), plant der Regler in den genannten Räumen an geraden Tagen des Jahres nur mit
-    # voller Öffnung und ohne Öffnungskosten („voll“), an ungeraden wie sonst („teil“). Anlass
-    # (13.12.): Auf warmem Heizkörper brachten Pulse mit 30 bis 50 % Öffnung das 1,5- bis
-    # 1,8-Fache der gerechneten Wirkung und führten über das Soll, die mit 100 % brachten das
-    # Gerechnete. Der Versuch trennt die Öffnung von allem anderen, bevor das Ladegesetz des
-    # Modells geändert wird. Er widerspricht an den Versuchstagen den Öffnungskosten (kühler
-    # Rücklauf): einschalten nur mit dem OK des Nutzers. Ablaufkriterium: `versuch_bis`
-    # (letzter Tag, Ortszeit). Kennzahl: Abschnitt „Versuch“ im Bericht der eigenen Pulse.
-    versuch_warm_k: float = 0.0
+    # Versuch „Folgepuls auf warmem Heizkörper“ (PLAN.md), EINGESCHALTET mit 8 K (Entscheidung
+    # des Nutzers vom 13.12.; 0 = aus): Gilt der Heizkörper im Modell beim Planen noch als warm
+    # (mindestens so viele K über der Luft), plant der Regler in den genannten Räumen an
+    # geraden Tagen des Jahres nur mit voller Öffnung und ohne Öffnungskosten („voll“), an
+    # ungeraden wie sonst („teil“). Anlass (13.12.): Auf warmem Heizkörper brachten Pulse mit
+    # 30 bis 50 % Öffnung das 1,5- bis 1,8-Fache der gerechneten Wirkung und führten über das
+    # Soll, die mit 100 % brachten das Gerechnete. Der Versuch trennt die Öffnung von allem
+    # anderen, bevor das Ladegesetz des Modells geändert wird. Er widerspricht an den
+    # Versuchstagen den Öffnungskosten (kühler Rücklauf). Ablaufkriterium: `versuch_bis`
+    # (letzter Tag, Ortszeit), früher bei fünf gewerteten Pulsen je Arm. Kennzahl: Abschnitt
+    # „Versuch“ im Bericht der eigenen Pulse.
+    versuch_warm_k: float = 8.0
     versuch_raeume: tuple[str, ...] = ("WZ",)
     versuch_bis: str = "2026-12-21"
     # Wie das Minutenraster einen ausgelösten Puls zeigt (gemessen an 54 Pulsen vom 09. und

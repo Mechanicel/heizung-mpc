@@ -1135,14 +1135,24 @@ def test_versuch_auf_warmem_heizkoerper_plant_an_geraden_tagen_mit_voller_oeffnu
     jetzt = ungerade.index[-1]
     assert planer.versuchsarm("WZ", m, zustand, jetzt, an) == "teil"
     assert planer.versuchsarm("WZ", m, zustand, gerade.index[-1], an) == "voll"
-    # kein Versuch: ausgeschaltet (Standard), anderer Raum, Heizkörper nicht warm, abgelaufen
-    assert planer.versuchsarm("WZ", m, zustand, jetzt, planer.Vorgaben()) == ""
+    # kein Versuch: ausgeschaltet, anderer Raum, Heizkörper nicht warm, abgelaufen
+    aus = dataclasses.replace(an, versuch_warm_k=0.0)
+    assert planer.versuchsarm("WZ", m, zustand, jetzt, aus) == ""
+    # Standard: eingeschaltet mit 8 K im Wohnzimmer, bis zum 21.12.2026 – danach wie sonst
+    standard = planer.Vorgaben()
+    assert standard.versuch_warm_k == 8.0 and standard.versuch_raeume == ("WZ",)
+    assert standard.versuch_bis == "2026-12-21"
+    assert planer.versuchsarm("WZ", m, zustand, jetzt, standard) == ""  # 2030: abgelaufen
+    im_versuch = pd.Timestamp("2026-12-14 14:00", tz="Europe/Berlin")  # Tag 348, gerade
+    assert planer.versuchsarm("WZ", m, zustand, im_versuch, standard) == "voll"
+    assert planer.versuchsarm("WZ", m, zustand, im_versuch + pd.Timedelta(days=7), standard) == "teil"
+    assert planer.versuchsarm("WZ", m, zustand, im_versuch + pd.Timedelta(days=8), standard) == ""
     assert planer.versuchsarm("SZ", m, zustand, jetzt, an) == ""
     assert planer.versuchsarm("WZ", m, zustand, jetzt, dataclasses.replace(an, versuch_warm_k=40.0)) == ""
     assert planer.versuchsarm("WZ", m, zustand, jetzt, dataclasses.replace(an, versuch_bis="2030-01-06")) == ""
     assert planer.versuchsarm("WZ", m, zustand, jetzt, dataclasses.replace(an, versuch_bis="2030-01-07")) == "teil"
 
-    aus_u, aus_g = planer.plane(ungerade, m, C, soll), planer.plane(gerade, m, C, soll)
+    aus_u, aus_g = planer.plane(ungerade, m, C, soll, aus), planer.plane(gerade, m, C, soll, aus)
     teil, voll = planer.plane(ungerade, m, C, soll, an), planer.plane(gerade, m, C, soll, an)
     assert aus_u.art == aus_g.art == teil.art == voll.art == "puls"
     assert aus_u.versuch == aus_g.versuch == "" and teil.versuch == "teil" and voll.versuch == "voll"
