@@ -4,14 +4,14 @@
 # Parameter der Hausheizung bleiben wie hier angegeben.
 
 [WZ]
-variante = "E1+E3+H0bg"
+variante = "E1+E3u+H0bg"
 struktur = "LHWTs"
 zusatz = ["fuehler_versatz", "u0", "k_fenster"]
 totbereich = "b"
 nachtraining_fest = ["fuehler_versatz", "k_nw", "gamma"]
 herkunft_modell = 0
 prior = true
-fest = ["g_sonne", "k_steig", "tau_s"]
+fest = ["g_sonne", "k_steig", "tau_s", "q_fenster"]
 
 [WZ.start]
 a_c1 = 0.0474
@@ -19,39 +19,40 @@ a_c2 = 0.0778029
 a_s1 = -0.0547812
 a_s2 = -0.12841
 f_fenster = 2.5
-fuehler_versatz = 0.0704762
-g_sonne = 1.98313e-05
-gamma = 0.490775
-k_fenster = 0.0163753
+fuehler_versatz = 0.0693622
+g_sonne = 1.98304e-05
+gamma = 0.470332
+k_fenster = 0.00975877
 k_fest = 0.0
 k_nb = 0.0
 k_nw = 0.0
-k_steig = 0.0167582
+k_steig = 0.0170266
 p_ende = 3.5646
 p_heiz = 0.0551747
 p_start = 23.5246
-prior_skala_hk = 4.98376
-prior_skala_verlust = 0.000667299
-q_a = 0.00216835
-q_h = 0.025786
-q_w = 0.0983372
-r_h = 0.224434
-r_w = 2.47129
+prior_skala_hk = 4.94427
+prior_skala_verlust = 0.000664409
+q_a = 0.00201935
+q_fenster = 1.0
+q_h = 0.0246472
+q_w = 0.0987676
+r_h = 0.228774
+r_w = 2.46668
 tau_ab = 29.9272
 tau_an = 23.23
-tau_hk = 32.1571
-tau_la = 459.465
-tau_lade = 6.31626
-tau_lw = 37.4678
-tau_s = 1.38314
+tau_hk = 33.2603
+tau_la = 456.042
+tau_lade = 6.47169
+tau_lw = 39.5677
+tau_s = 1.5341
 tau_wa = 20000.0
-totzeit = 2.54959
-u0 = 0.14703
-u0_d0 = -0.0770147
-u0_d1 = 0.015234
-u0_d2 = 0.0629708
-u0_d3 = -0.000566142
-u0_d4 = 0.0378274
+totzeit = 1.98582
+u0 = 0.147957
+u0_d0 = -0.0779548
+u0_d1 = 0.0160735
+u0_d2 = 0.0620429
+u0_d3 = -0.0216932
+u0_d4 = 0.0395554
 
 [SZ]
 variante = "E1+E3b"
