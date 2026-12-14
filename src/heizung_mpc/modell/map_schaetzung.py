@@ -30,7 +30,7 @@ from .raumdaten import VORLAUF, Zeitraum, lade_raumdaten
 from .schaetzung import FTOL, Modell, Parametrisierung, schaetze
 
 # gemeinsame Größen mit Prior um null, die keine Wärme in K/min sind (Ausgabe ohne K/h)
-OHNE_KH = ("s_vor", "a_schub", "k_sv")
+OHNE_KH = ("s_vor", "a_schub", "k_sv", *rm.MORGEN)
 
 
 def gemeinsam_standard(raeume: list[str]) -> dict[str, list[str]]:

@@ -287,6 +287,59 @@ def test_baustein_morgen_schub_in_den_kombinationen() -> None:
     assert hp.BAUSTEINE["E1+M1"].basis == "E1+M1r"
 
 
+# ---------------------------------------------------------------- Morgen-Form (a_mo1 …)
+
+
+def test_morgen_form_freie_form_nur_am_morgen() -> None:
+    """Die Morgen-Form hebt a(t) für das Ventil stückweise linear zwischen 03:30 und 09:30 Uhr
+    (Werte bei 04:30 bis 08:30); davor und danach bleibt alles gleich, die Steigleitung
+    rechnet ohne sie."""
+    w = _werte(p_ende=4.0)
+    form = dict(zip(rm.MORGEN, (0.0, 0.2, 0.6, 0.4, -0.2), strict=True))
+    minute = np.array([3 * 60.0, 3.5 * 60, 5.5 * 60, 6.0 * 60, 6.5 * 60, 8.5 * 60, 9.0 * 60,
+                       9.5 * 60, 15 * 60.0])
+    np.testing.assert_allclose(rm.morgen_form(minute, w | form),
+                               [1.0, 1.0, 1.2, 1.4, 1.6, 0.8, 0.9, 1.0, 1.0])
+    assert rm.morgen_form(minute, w | dict.fromkeys(rm.MORGEN, -5.0)).min() == 0.0
+    assert (rm.morgen_form(minute, w | dict.fromkeys(rm.MORGEN, 0.0)) == 1.0).all()
+    assert set(rm.MORGEN) <= set(rm.OPTIONAL) and rm.MORGEN[0] not in rm.startwerte()
+    # zusammen mit dem Schub: beide Faktoren multipliziert; ohne beide: 1
+    beide = w | form | {"a_schub": 0.5, "tau_schub": 90.0}
+    np.testing.assert_allclose(rm.morgen_faktor(minute, beide),
+                               rm.morgen_form(minute, beide) * rm.morgen_schub(minute, beide))
+    assert (rm.morgen_faktor(minute, w) == 1.0).all()
+    d = _daten()  # beginnt 05:30
+    s = rm.STRUKTUREN["LHWT"]
+    ohne, mit = Modell(s, w), Modell(s, w | form)
+    assert not ohne.morgen_schub() and mit.morgen_schub()
+    a0, a1 = ohne.a_verlauf(d), mit.a_verlauf(d)
+    np.testing.assert_allclose(a1, a0 * rm.morgen_form(d.minute_tag, mit.werte))
+    assert a1[60] == pytest.approx(1.6 * a0[60]) and a1[-1] == pytest.approx(a0[-1])
+    np.testing.assert_array_equal(mit.a_steig(d, a1), ohne.a_steig(d, a0))
+    # andere Werte der Form → anderer Verlauf (kein alter Stand aus der Ablage)
+    anders = Modell(s, w | form | {rm.MORGEN[2]: 0.0})
+    assert anders.a_verlauf(d)[60] < a1[60]
+    hor = np.array([30, 45], dtype=np.int64)
+    frueh, spaet = np.array([35], dtype=np.int64), np.array([595], dtype=np.int64)
+    assert (mit.vorhersage(d, frueh, False, hor)[0] > ohne.vorhersage(d, frueh, False, hor)[0]
+            + 0.005).all()
+    np.testing.assert_allclose(mit.vorhersage(d, spaet, False, hor)[0],
+                               ohne.vorhersage(d, spaet, False, hor)[0], atol=0.02)
+
+
+def test_baustein_morgen_form_in_den_kombinationen() -> None:
+    for name in ("E1+M2r", "E1+M2", "E1+E3b+M2r", "E1+E3b+M2", "E1+H0b+M2r", "E1+H0bg+M2r",
+                 "E1+H0bg+M2", "E1+E3u+H0b+M2r", "E1+E3u+H0bg+M2r", "E1+E3u+H0bg+M2"):
+        assert name in kd.KOMBINATIONEN, name
+    je_raum = hp.BAUSTEINE["E1+E3u+H0b+M2r"]
+    assert je_raum.basis == "E1" and not je_raum.vorlauf and not je_raum.fest
+    assert je_raum.zusatz == ("k_fenster", *rm.MORGEN)
+    gemeinsam = hp.BAUSTEINE["E1+E3u+H0bg+M2"]
+    assert gemeinsam.basis == "E1+E3u+H0b+M2r"
+    assert set(gemeinsam.gemeinsam) == {"tau_s", *rm.MORGEN}
+    assert hp.BAUSTEINE["E1+M2"].basis == "E1+M2r"
+
+
 # ---------------------------------------------------------------- Heizkörper in Reihe (…3)
 
 

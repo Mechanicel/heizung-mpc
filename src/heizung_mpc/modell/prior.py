@@ -63,6 +63,9 @@ SD_UM_NULL = {"g_sonne": 0.5 / 60, "k_steig": 1.0 / 60, "k_fest": 0.5 / 60, "k_n
               # Morgen-Schub: bis etwa das Doppelte direkt nach der Nachtpause; ohne
               # Information aus den Daten bleibt es bei 0 (kein Schub)
               "a_schub": 1.0,
+              # Morgen-Form: je Stützstelle wie der Schub (bis etwa das Doppelte); ohne
+              # Information aus den Daten bleibt sie bei 0
+              **{n: 1.0 for n in rm.MORGEN},
               # Strang-Kopplung: Die Steigleitung bringt im Mittel rund 1 K/h bei gut 30 K
               # über dem Raum, also um 0,0005 je Minute und Kelvin; ohne Information 0
               "k_sv": 0.001,

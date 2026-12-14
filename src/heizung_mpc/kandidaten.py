@@ -57,6 +57,7 @@ from . import heizkoerperpruefung as hp
 from .bewertung import walkforward as wf
 from .entitaeten import RAEUME, raeume_mit_kontakt
 from .konfig import modell_ordner
+from .modell import raummodell as rm
 from .modell.parallel import verteile
 
 V_BASIS, V_B2 = hp.V_BASIS, hp.V_B2
@@ -84,6 +85,7 @@ TAU_HEIZKURVE = 180.0
 Q_HEIZKURVE = 1e-3
 _M1 = {"zusatz": ("a_schub", "tau_schub"), "start": {"a_schub": 0.3, "tau_schub": 120.0},
        "neue": ("a_schub", "tau_schub")}
+_M2 = {"zusatz": rm.MORGEN, "start": {n: 0.1 for n in rm.MORGEN}, "neue": rm.MORGEN}
 _A1 = {"vorlauf": True, "zusatz": ("s_vor",), "start": {"s_vor": 0.5}, "neue": ("s_vor",),
        "fest": {"q_vor": Q_HEIZKURVE, "tau_vor": TAU_HEIZKURVE}}
 _TEILE: dict[str, dict] = {
@@ -129,6 +131,12 @@ _TEILE: dict[str, dict] = {
     # Abklingzeit je Raum, „M1“ einen Satz für alle Räume (eine Hausheizung).
     "M1r": _M1,
     "M1": _M1 | {"gemeinsam": ("a_schub", "tau_schub")},
+    # Morgen-Form der Hausheizung (`a_mo1` … `a_mo5`): wie der Morgen-Schub ein Faktor auf
+    # a(t) für das Ventil, aber mit freier Form – je ein Wert bei 04:30, 05:30, 06:30, 07:30
+    # und 08:30 Uhr. Der Schub „M1“ ist direkt nach der Nachtpause am stärksten; die
+    # Abweichung der Pulse liegt aber zwischen 6 und 8 Uhr. „M2r“ je Raum, „M2“ gemeinsam.
+    "M2r": _M2,
+    "M2": _M2 | {"gemeinsam": rm.MORGEN},
     # Heizkörper aus drei Abschnitten in Reihe (Strukturen …3): Das heiße Wasser läuft als
     # Front durch; keine neue Größe.
     "R3": {"reihe": True},
@@ -141,7 +149,7 @@ _TEILE: dict[str, dict] = {
 }
 # Bausteine mit einem gemeinsamen Wert für alle Räume → derselbe Baustein mit einem Wert je
 # Raum, auf dem die gemeinsame Schätzung aufbaut (`_baustein`)
-_JE_RAUM = {"H0bg": "H0b", "A1": "A1r", "M1": "M1r"}
+_JE_RAUM = {"H0bg": "H0b", "A1": "A1r", "M1": "M1r", "M2": "M2r"}
 _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus dem Fühler erkannt)",
          "E3u": "Lüften (WZ und AZ: unsicherer Luftverlust)",
          "E3s": "Lüften (WZ und AZ: „alle Fenster offen“ bis Schlafzimmer zu)",
@@ -158,6 +166,8 @@ _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus de
          "N124": "Heizkörper gibt mit ΔT^1,24 ab",
          "M1r": "Morgen-Schub der Hausheizung (je Raum)",
          "M1": "Morgen-Schub der Hausheizung (ein Satz für alle Räume)",
+         "M2r": "Morgen-Form der Hausheizung (fünf Werte je Raum)",
+         "M2": "Morgen-Form der Hausheizung (fünf Werte für alle Räume)",
          "R3": "Heizkörper aus drei Abschnitten in Reihe",
          "S1": "Strang als Zustand (Vorlauf-Zustand, der die Raumluft mitwärmt)"}
 
@@ -213,7 +223,7 @@ def _kombinationen() -> dict[str, tuple[str, ...]]:
     # Raum und gemeinsam, dazu die Zwischenstufen, auf denen die gemeinsamen Schätzungen
     # aufbauen (Zeitkonstante der Fühler und Steigung je Raum)
     for teile in HEIZKURVE_AUF:
-        for kurve in ("A1r", "A1", "M1r", "M1", "R3", "S1"):
+        for kurve in ("A1r", "A1", "M1r", "M1", "R3", "S1", "M2r", "M2"):
             voll = (*teile, kurve)
             erg["+".join(("E1", *voll))] = voll
             vorstufe = tuple(_JE_RAUM.get(n, n) for n in voll)

@@ -66,15 +66,17 @@ class Modell:
     def _a_schluessel(self) -> tuple:
         """Woran a(t) für das Ventil hängt (auch Schlüssel der Stellgröße am Datensatz)."""
         w = self.werte
-        return (*self._a_basis_schluessel(), w.get("a_schub"), w.get("tau_schub"))
+        return (*self._a_basis_schluessel(), w.get("a_schub"), w.get("tau_schub"),
+                *(w.get(n) for n in rm.MORGEN))
 
     def _a_ohne_schub(self, d: RaumDaten) -> np.ndarray:
         return d.speicher.zuletzt("a", self._a_basis_schluessel(),
                                   lambda: rm.hausheizung(d.minute_tag, self.werte))
 
     def morgen_schub(self) -> bool:
-        """Hat das Modell einen Morgen-Schub der Hausheizung (`a_schub`)?"""
-        return "a_schub" in self.werte
+        """Hat das Modell einen Morgen-Schub (`a_schub`) oder eine Morgen-Form (`a_mo1` …)
+        der Hausheizung?"""
+        return "a_schub" in self.werte or rm.MORGEN[0] in self.werte
 
     def a_verlauf(self, d: RaumDaten) -> np.ndarray:
         """a(t) der Hausheizung je Minute, wie sie über das Ventil wirkt (in den Raum-Fits
@@ -86,7 +88,7 @@ class Modell:
         w = self.werte
         return d.speicher.zuletzt(
             "a_schub", self._a_schluessel(),
-            lambda: a * rm.morgen_schub(d.minute_tag, w))
+            lambda: a * rm.morgen_faktor(d.minute_tag, w))
 
     def a_steig(self, d: RaumDaten, a_arr: np.ndarray) -> np.ndarray:
         """Verlauf des Eingangs ∝ a(t) auf die Raumluft (Steigleitung, Nachbarwärme). Hat das

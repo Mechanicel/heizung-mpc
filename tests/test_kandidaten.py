@@ -219,7 +219,7 @@ def test_kombinationen_sind_als_bausteine_angemeldet() -> None:
     assert "E1+E3+H1+H0b" in kd.KOMBINATIONEN and "E1+H0bg" in kd.KOMBINATIONEN
     # (ebenso die gemeinsame Steigung der Heizkurve „A1“, siehe test_vorlauf)
     assert all(hp.BAUSTEINE[n].basis == "E1" for n in kd.KOMBINATIONEN
-               if not {"H0bg", "A1", "M1"} & set(n.split("+")))
+               if not {"H0bg", "A1", "M1", "M2"} & set(n.split("+")))
     # die gemeinsame Zeitkonstante startet von der Lösung mit einer Zeitkonstante je Raum
     assert hp.BAUSTEINE["E1+E3+H1+H0bg"].basis == "E1+E3+H1+H0b"
     assert hp.BAUSTEINE["E1+H0bg"].basis == "E1+H0b"

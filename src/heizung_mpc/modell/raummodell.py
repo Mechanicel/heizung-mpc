@@ -161,6 +161,11 @@ PARAMETER: tuple[Param, ...] = (
     # a(t) · (1 + a_schub · e^(−Δ/tau_schub)), Δ = Minuten seit dem Pausenende. 0 = kein Schub.
     Param("a_schub", -0.5, 3.0, False, 0.0, "–", "Morgen-Schub der Hausheizung: Höhe"),
     Param("tau_schub", 20.0, 600.0, True, 120.0, "min", "Morgen-Schub: Abklingzeit"),
+    # Morgen-Form der Hausheizung (nur wenn ausdrücklich geschätzt): freie Form statt des
+    # abklingenden Schubs – a(t) · (1 + f(t)) für das Ventil, f stückweise linear durch die
+    # Werte bei 04:30, 05:30, 06:30, 07:30 und 08:30 Uhr, null bei 03:30 und ab 09:30 Uhr.
+    *(Param(f"a_mo{i}", -0.5, 3.0, False, 0.0, "–", f"Morgen-Form der Hausheizung: Wert {i}")
+      for i in range(1, 6)),
     # Strang-Kopplung (nur in den Strukturen …v, nur wenn ausdrücklich geschätzt): Der
     # Vorlauf-Zustand wärmt auch die Raumluft – k_sv · (T_Vorlauf − T_VOR), wie eine
     # Steigleitung, die mal heißer und mal kühler ist als im Mittel. Damit erfährt der Filter
@@ -319,6 +324,7 @@ GRENZEN_WEIT: dict[str, tuple[float, float]] = {
     "q_d": (1e-7, 0.05), "tau_d": (5.0, 1e5), "k_fenster": (0.0, 0.2),
     "q_vor": (1e-4, 10.0), "tau_vor": (10.0, 1e5), "s_vor": (-5.0, 15.0),
     "a_schub": (-0.9, 10.0), "tau_schub": (5.0, 1440.0), "k_sv": (-0.01, 0.05),
+    **{f"a_mo{i}": (-0.9, 10.0) for i in range(1, 6)},
     "tau_wk": (0.1, 600.0), "r_x": (0.005, 200.0), "s_n": (0.2, 20.0), "s_m": (0.005, 200.0),
     "tz_fluss": (0.0, 30.0), "tau_s": (0.1, 240.0), "u_s": (0.02, 20.0),
     **{n: (-0.05, 0.05) for n in (*FREMD, *FREMD_WE)},
@@ -416,7 +422,7 @@ def ableitung_wert_nach_z(name: str, wert: float) -> float:
 OPTIONAL = ("steig_verz", "tau_steig", *(f"u0_d{j}" for j in range(MAX_ABSCHNITTE)),
             "q_d", "tau_d", "kal_dauer", "k_fenster", "f_lw", "tau_wk", "r_x", "f_str", "s_n",
             "s_m", "tz_fluss", "tau_s", "u_s", *FREMD, *FREMD_WE, "q_vor", "tau_vor", "s_vor",
-            "a_schub", "tau_schub", "k_sv")
+            "a_schub", "tau_schub", "k_sv", *(f"a_mo{i}" for i in range(1, 6)))
 
 
 def startwerte() -> dict[str, float]:
@@ -788,6 +794,31 @@ def morgen_schub(minute_tag: np.ndarray, w: dict[str, float]) -> np.ndarray:
     klein). Nicht unter 0. Ohne `tau_schub` gilt dessen Startwert."""
     seit = np.mod(minute_tag - w["p_ende"] * 60.0, 1440.0)
     return np.maximum(1.0 + w["a_schub"] * np.exp(-seit / w.get("tau_schub", TAU_SCHUB)), 0.0)
+
+
+# Morgen-Form: Namen der Werte und ihre Stützstellen in Minuten des Tages (dazu null eine
+# Stunde davor und danach)
+MORGEN = tuple(f"a_mo{i}" for i in range(1, 6))
+MORGEN_STUETZEN = (270.0, 330.0, 390.0, 450.0, 510.0)
+
+
+def morgen_form(minute_tag: np.ndarray, w: dict[str, float]) -> np.ndarray:
+    """Faktor der Morgen-Form je Minute: 1 + f(t), f stückweise linear durch die Werte
+    `a_mo1` … `a_mo5` an `MORGEN_STUETZEN`, null eine Stunde davor und danach. Nicht unter 0."""
+    x = (MORGEN_STUETZEN[0] - 60.0, *MORGEN_STUETZEN, MORGEN_STUETZEN[-1] + 60.0)
+    y = (0.0, *(w.get(n, 0.0) for n in MORGEN), 0.0)
+    return np.maximum(1.0 + np.interp(minute_tag, x, y), 0.0)
+
+
+def morgen_faktor(minute_tag: np.ndarray, w: dict[str, float]) -> np.ndarray:
+    """Faktor auf a(t) für den Weg über das Ventil: Morgen-Schub (`a_schub`) und Morgen-Form
+    (`a_mo1` …), soweit das Modell sie hat."""
+    f = np.ones(len(minute_tag))
+    if "a_schub" in w:
+        f = f * morgen_schub(minute_tag, w)
+    if MORGEN[0] in w:
+        f = f * morgen_form(minute_tag, w)
+    return f
 
 
 def steigleitung(minute_tag: np.ndarray, w: dict[str, float], a_arr: np.ndarray) -> np.ndarray:
