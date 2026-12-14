@@ -161,6 +161,11 @@ PARAMETER: tuple[Param, ...] = (
     # a(t) · (1 + a_schub · e^(−Δ/tau_schub)), Δ = Minuten seit dem Pausenende. 0 = kein Schub.
     Param("a_schub", -0.5, 3.0, False, 0.0, "–", "Morgen-Schub der Hausheizung: Höhe"),
     Param("tau_schub", 20.0, 600.0, True, 120.0, "min", "Morgen-Schub: Abklingzeit"),
+    # Strang-Kopplung (nur in den Strukturen …v, nur wenn ausdrücklich geschätzt): Der
+    # Vorlauf-Zustand wärmt auch die Raumluft – k_sv · (T_Vorlauf − T_VOR), wie eine
+    # Steigleitung, die mal heißer und mal kühler ist als im Mittel. Damit erfährt der Filter
+    # den Zustand nicht nur aus den Pulsen, sondern laufend aus dem Gang des Raums.
+    Param("k_sv", -0.002, 0.01, False, 0.0, "1/min", "Strang: Wärme auf die Luft je K Vorlauf"),
 )
 NAMEN = tuple(p.name for p in PARAMETER)
 _NR = {n: i for i, n in enumerate(NAMEN)}  # Stelle jedes Parameters in PARAMETER
@@ -313,7 +318,7 @@ GRENZEN_WEIT: dict[str, tuple[float, float]] = {
     "q_h": (1e-4, 10.0), "q_a": (1e-4, 1.0), "q_w": (1e-6, 1.0),
     "q_d": (1e-7, 0.05), "tau_d": (5.0, 1e5), "k_fenster": (0.0, 0.2),
     "q_vor": (1e-4, 10.0), "tau_vor": (10.0, 1e5), "s_vor": (-5.0, 15.0),
-    "a_schub": (-0.9, 10.0), "tau_schub": (5.0, 1440.0),
+    "a_schub": (-0.9, 10.0), "tau_schub": (5.0, 1440.0), "k_sv": (-0.01, 0.05),
     "tau_wk": (0.1, 600.0), "r_x": (0.005, 200.0), "s_n": (0.2, 20.0), "s_m": (0.005, 200.0),
     "tz_fluss": (0.0, 30.0), "tau_s": (0.1, 240.0), "u_s": (0.02, 20.0),
     **{n: (-0.05, 0.05) for n in (*FREMD, *FREMD_WE)},
@@ -411,7 +416,7 @@ def ableitung_wert_nach_z(name: str, wert: float) -> float:
 OPTIONAL = ("steig_verz", "tau_steig", *(f"u0_d{j}" for j in range(MAX_ABSCHNITTE)),
             "q_d", "tau_d", "kal_dauer", "k_fenster", "f_lw", "tau_wk", "r_x", "f_str", "s_n",
             "s_m", "tz_fluss", "tau_s", "u_s", *FREMD, *FREMD_WE, "q_vor", "tau_vor", "s_vor",
-            "a_schub", "tau_schub")
+            "a_schub", "tau_schub", "k_sv")
 
 
 def startwerte() -> dict[str, float]:
@@ -477,6 +482,12 @@ def matrizen(s: Struktur, w: dict[str, float]) -> tuple[np.ndarray, np.ndarray, 
             a1[i_lade, iv] = n_el * k_lade
             a0[iv, iv] = -1.0 / w["tau_vor"]
             b[iv, 3] = T_VOR / w["tau_vor"]
+            if w.get("k_sv", 0.0):
+                # Strang-Kopplung: Der Vorlauf-Zustand wärmt die Raumluft mit, soweit er vom
+                # Mittel abweicht (steht er auf T_VOR, ändert sich nichts). Der Filter liest
+                # ihn damit laufend aus dem Gang des Raums, nicht erst aus dem nächsten Puls.
+                a0[ia, iv] = w["k_sv"]
+                b[ia, 3] -= w["k_sv"] * T_VOR
             if "s_vor" in w:
                 # Heizkurve: Das Mittel folgt der Außentemperatur. Sie kommt über Eingang 5
                 # (sonst die Nachbarräume, `Modell.nachbarn`): Eingang 0 trägt beim Lüften

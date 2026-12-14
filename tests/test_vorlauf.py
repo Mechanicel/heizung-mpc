@@ -362,3 +362,51 @@ def test_baustein_heizkoerper_in_reihe() -> None:
     assert b.reihe and b.fuehler and not b.vorlauf and b.basis == "E1+E3u+H0b+R3"
     assert hp.BAUSTEINE["E1+R3"].basis == "E1" and not hp.BAUSTEINE["E1+R3"].neue
     assert not hp.BAUSTEINE["E1+E3u+H0bg"].reihe
+
+
+# ---------------------------------------------------------------- Strang als Zustand (k_sv)
+
+
+def test_strang_kopplung_waermt_die_luft_nur_bei_abweichung_vom_mittel() -> None:
+    s = rm.STRUKTUREN["LHWTsv"]
+    w = _werte()
+    a0, a1, b = rm.matrizen(s, w)
+    c0, c1, d = rm.matrizen(s, w | {"k_sv": 0.0005})
+    ia, iv = s.luft, s.zustaende.index("v")
+    np.testing.assert_array_equal(a1, c1)
+    ein = np.array([2.0, 0.0, 1.0, 1.0, 0.0, 18.0])
+    x = np.array([18.0, 18.0, 18.0, 18.0, rm.T_VOR])
+    # Vorlauf auf dem Mittel: nichts ändert sich gegenüber dem Modell ohne Kopplung
+    np.testing.assert_allclose(c0 @ x + d @ ein, a0 @ x + b @ ein, rtol=0, atol=1e-12)
+    # 10 K über dem Mittel: die Luft bekommt 0,0005 · 10 K/min dazu, sonst nichts
+    x[iv] += 10.0
+    mehr = (c0 @ x + d @ ein) - (a0 @ x + b @ ein)
+    assert mehr[ia] == pytest.approx(0.005) and np.allclose(np.delete(mehr, ia), 0.0)
+    assert "k_sv" in rm.OPTIONAL and "k_sv" not in rm.startwerte()
+
+
+def test_strang_zustand_wird_aus_dem_gang_des_raums_gelesen(monkeypatch) -> None:
+    """Strecke: Der Strang ist heißer als im Mittel (62 statt 50 °C), geheizt wird fast nicht.
+    Mit Kopplung merkt der Filter es schon am Gang des Raums und liegt vor dem langen Puls
+    über 50 °C; ohne Kopplung weiß er bis dahin nichts."""
+    w = _werte(tau_lade=4.0, tau_hk=30.0, r_h=0.12, tau_la=600.0, tau_lw=40.0, r_w=6.0,
+               totzeit=2.0, q_h=0.05, q_a=0.02, q_w=0.02, q_vor=0.2, tau_vor=720.0)
+    s = rm.STRUKTUREN["LHWTv"]
+    daten = _daten()
+    u = np.zeros(N)
+    u[700:716] = 0.8  # nur ein langer Puls, spät
+    df = daten.df.assign(ventil=u * 100.0, heizt=pd.array(u > 0, dtype="boolean"))
+    daten = dataclasses.replace(daten, u=u, df=df)
+    still = {"q_h": 0.0, "q_a": 0.0, "q_w": 0.0, "q_vor": 0.0, "tau_vor": 1e9}
+    # Strecke: Modell mit festem Vorlauf 62 °C; die Wärme des heißeren Strangs auf die Luft
+    # (12 K über dem Mittel mal k_sv) kommt dort als konstante Zusatzwärme dazu
+    monkeypatch.setattr(rm, "T_VOR", 62.0)
+    d = dg.simulierte_daten(daten, Modell(rm.STRUKTUREN["LHWT"],
+                                          w | still | {"k_fest": 0.002 * 12.0}), 0)
+    monkeypatch.undo()
+    assert rm.T_VOR == 50.0
+    keine = np.zeros(N, bool)
+    iv = s.zustaende.index("v")
+    mit = Modell(s, w | {"k_sv": 0.002}).lauf(d, keine, True)[0][2]
+    ohne = Modell(s, w).lauf(d, keine, True)[0][2]
+    assert mit[690, iv] > 55.0 and abs(ohne[690, iv] - rm.T_VOR) < 2.0

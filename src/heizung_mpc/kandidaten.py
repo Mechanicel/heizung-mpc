@@ -132,6 +132,12 @@ _TEILE: dict[str, dict] = {
     # Heizkörper aus drei Abschnitten in Reihe (Strukturen …3): Das heiße Wasser läuft als
     # Front durch; keine neue Größe.
     "R3": {"reihe": True},
+    # Strang als Zustand: wie V1 (Vorlauftemperatur als Zustand), dazu wärmt der Zustand die
+    # Raumluft mit (`k_sv`). Was die Nachbarn am selben Strang gerade tun, misst niemand; so
+    # liest der Filter es laufend aus dem Gang des Raums und rechnet die Pulse damit.
+    "S1": {"vorlauf": True, "zusatz": ("k_sv",),
+           "start": {"q_vor": 0.37, "tau_vor": 720.0, "k_sv": 0.0005},
+           "neue": ("q_vor", "tau_vor", "k_sv")},
 }
 # Bausteine mit einem gemeinsamen Wert für alle Räume → derselbe Baustein mit einem Wert je
 # Raum, auf dem die gemeinsame Schätzung aufbaut (`_baustein`)
@@ -152,7 +158,8 @@ _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus de
          "N124": "Heizkörper gibt mit ΔT^1,24 ab",
          "M1r": "Morgen-Schub der Hausheizung (je Raum)",
          "M1": "Morgen-Schub der Hausheizung (ein Satz für alle Räume)",
-         "R3": "Heizkörper aus drei Abschnitten in Reihe"}
+         "R3": "Heizkörper aus drei Abschnitten in Reihe",
+         "S1": "Strang als Zustand (Vorlauf-Zustand, der die Raumluft mitwärmt)"}
 
 
 def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
@@ -206,7 +213,7 @@ def _kombinationen() -> dict[str, tuple[str, ...]]:
     # Raum und gemeinsam, dazu die Zwischenstufen, auf denen die gemeinsamen Schätzungen
     # aufbauen (Zeitkonstante der Fühler und Steigung je Raum)
     for teile in HEIZKURVE_AUF:
-        for kurve in ("A1r", "A1", "M1r", "M1", "R3"):
+        for kurve in ("A1r", "A1", "M1r", "M1", "R3", "S1"):
             voll = (*teile, kurve)
             erg["+".join(("E1", *voll))] = voll
             vorstufe = tuple(_JE_RAUM.get(n, n) for n in voll)
