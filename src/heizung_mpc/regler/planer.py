@@ -194,6 +194,24 @@ def puls_minuten(v: Vorgaben, versatz_s: float, start_min: int, dauer_s: float) 
     return puls_je_minute(beginn, max(dauer_s + v.verzug_zu_s - v.verzug_auf_s, 0.0))
 
 
+def mit_puls(d: RaumDaten, s: int, oeffnung: float, dauer_s: float,
+             v: Vorgaben | None = None) -> RaumDaten:
+    """Kopie von `d` für „was wäre, wenn“: Ab der Minute `s` fährt das Ventil nur einen Puls –
+    `oeffnung` (0 … 1) für `dauer_s` Sekunden, ausgelöst zum Beginn der Minute `s` und auf die
+    Minuten gelegt wie ein Puls des Reglers (`puls_minuten`, mit Funklaufzeit). Was dort
+    tatsächlich gefahren wurde, entfällt; bis zur Minute davor bleibt das Ventil, wie es war.
+    Das Minutenraster `df` und die Messungen bleiben unverändert."""
+    v = v or Vorgaben()
+    u = d.u.copy()
+    anteil = d.anteil.copy() if d.anteil is not None else (d.u > 0).astype(float)
+    u[s:], anteil[s:] = 0.0, 0.0
+    if oeffnung > 0 and dauer_s > 0:
+        teil = puls_minuten(v, 0.0, 0, dauer_s)[:len(u) - s]
+        u[s:s + len(teil)] = np.where(teil > 0, oeffnung, 0.0)
+        anteil[s:s + len(teil)] = teil
+    return dataclasses.replace(d, u=u, anteil=anteil)
+
+
 def untergrenze(d: RaumDaten, m: Modell, v: Vorgaben) -> tuple[float, float]:
     """(kleinste erlaubte Öffnung, Totbereich jetzt). Nach einer Kalibrierung ist der
     Totbereich des neuen Abschnitts unsicher: dann mehr Abstand."""

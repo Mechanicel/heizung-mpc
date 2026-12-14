@@ -245,13 +245,53 @@ def _raumdaten(eng: Engine, raum: str):
     return _RAUMDATEN[schluessel]
 
 
+def puls_vorhersage(d, m, c, s: int, horizont: int, oeffnung: float, dauer_s: float) -> dict:
+    """Was das Modell erwartet, wenn zum Beginn der Minute `s` ein Puls ausgelöst wird
+    (`oeffnung` in Prozent, `dauer_s` in Sekunden) und danach nichts mehr: Vorhersage je
+    Minute mit 95-%-Intervall, das Ventil dazu und die Spitze. Was ab `s` tatsächlich gefahren
+    wurde, entfällt (`regler.planer.mit_puls`); der Filter kennt dieselben Messungen wie die
+    Vorhersage ohne Simulation. Das Intervall nutzt die Faktoren für „Änderung“, wie der
+    Planer des Reglers. Ohne Datenbank; `d` muss über `s + horizont` hinausreichen."""
+    import numpy as np
+
+    from .modell import raummodell as rm
+    from .modell.raumdaten import VAR_STUFE
+    from .regler.planer import Vorgaben, mit_puls
+
+    v = Vorgaben()
+    dp = mit_puls(d, s, oeffnung / 100.0, dauer_s, v)
+    h = np.arange(1, horizont + 1, dtype=np.int64)
+    mu, var = m.vorhersage(dp, np.array([s], dtype=np.int64), True, h)
+    faktoren = c["Änderung"] if isinstance(c, dict) else c
+    halb = np.sqrt(var[0] + VAR_STUFE) * np.interp(h, [30, 60], faktoren[:2])
+    zeiten = d.index[s] + pd.to_timedelta(h, unit="min")
+    verlauf = pd.DataFrame({"puls": mu[0], "puls_unten": mu[0] - halb,
+                            "puls_oben": mu[0] + halb}, index=zeiten)
+    bis = min(s + horizont + 1, len(dp.u))
+    ventil = pd.Series(100.0 * dp.u[s:bis], index=d.index[s:bis])
+    u0 = rm.totbereich_verlauf(m.werte, dp.abschnitt)
+    u0 = float(u0[s]) if np.ndim(u0) else float(u0)
+    gueltig = np.isfinite(mu[0])
+    k = int(np.nanargmax(mu[0])) if gueltig.any() else 0
+    return {"oeffnung": float(oeffnung), "dauer_s": float(dauer_s), "verlauf": verlauf,
+            "ventil": ventil, "totbereich": 100.0 * u0,
+            "im_totbereich": bool(oeffnung / 100.0 <= u0),
+            "nachtpause": bool(m.a_verlauf(dp)[s] < v.pause_a),
+            "spitze": float(mu[0][k]) if gueltig.any() else float("nan"),
+            "spitze_min": k + 1, "steigt_am_ende": bool(gueltig.any() and k == horizont - 1)}
+
+
 def vorhersage_verlauf(eng: Engine, raum: str, zeitpunkt: pd.Timestamp,
-                       vorher_min: int = 120, horizont: int = 60) -> dict | None:
+                       vorher_min: int = 120, horizont: int = 60,
+                       puls: tuple[float, float] | None = None) -> dict | None:
     """Vorhersage Minute für Minute ab `zeitpunkt` mit kalibriertem 95-%-Intervall, dazu
     Blueprint-Vorhersage, „bleibt wie jetzt“ und das tatsächliche Zeitfenster.
 
     Das Intervall nutzt die Kalibrierfaktoren der Situation zum Zeitpunkt; zwischen 30 und
     60 min wird linear interpoliert, vor 30 min gilt der 30-min-Faktor.
+
+    `puls` (Öffnung in Prozent, Dauer in Sekunden): zusätzlich die Vorhersage mit einem
+    simulierten Puls ab dem Zeitpunkt (`puls_vorhersage`, im Ergebnis unter „simulation“).
     """
     import numpy as np
 
@@ -297,7 +337,16 @@ def vorhersage_verlauf(eng: Engine, raum: str, zeitpunkt: pd.Timestamp,
         werte[hz] = {"modell": float(mu[0][hz - 1]), "intervall": float(halb[hz - 1]),
                      "blueprint": float(bpv[hz - 1]), "bleibt": float(d.fuehler[s]),
                      "ist": float(ist)}
+    simulation = None
+    if puls is not None:
+        simulation = puls_vorhersage(d_rechnen, m, c, s, horizont, *puls)
+        verlauf = verlauf.join(simulation.pop("verlauf"))
+        for hz, w in werte.items():
+            w["puls"] = float(verlauf["puls"].iloc[hz - 1])
+            w["puls_intervall"] = float(
+                verlauf["puls_oben"].iloc[hz - 1] - verlauf["puls"].iloc[hz - 1])
     return {"start": d.index[s], "daten_ende": daten_ende, "situation": klasse,
+            "simulation": simulation,
             "puls": bool(sit["Puls"].iloc[0]), "morgens": bool(sit["morgens"].iloc[0]),
             "nach_lueften": bool(sit["nach Lüften"].iloc[0]), "fit_ok": bool(d.fit_ok[s]),
             "verlauf": verlauf, "fenster": fenster, "werte": werte}

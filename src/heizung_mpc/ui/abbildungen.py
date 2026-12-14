@@ -158,6 +158,22 @@ def vorhersage_figur(erg: dict, raum: str) -> go.Figure:
                              name="95-%-Intervall", hoverinfo="skip"), row=1, col=1)
     fig.add_trace(go.Scatter(x=v.index, y=v["modell"], name="Modell", mode="lines",
                              line={"color": "#1f77b4", "width": 2.5}), row=1, col=1)
+    sim = erg.get("simulation")
+    if sim:  # simulierter Puls ab dem Zeitpunkt: eigene Kurve mit Intervall
+        fig.add_trace(go.Scatter(x=list(v.index) + list(v.index[::-1]),
+                                 y=list(v["puls_oben"]) + list(v["puls_unten"][::-1]),
+                                 fill="toself", fillcolor="rgba(255,127,14,0.15)",
+                                 line={"width": 0}, name="95-%-Intervall mit Puls",
+                                 hoverinfo="skip"), row=1, col=1)
+        fig.add_trace(go.Scatter(
+            x=v.index, y=v["puls"], mode="lines",
+            name=f"Modell mit simuliertem Puls ({sim['oeffnung']:.0f} % für "
+                 f"{sim['dauer_s']:.0f} s)",
+            line={"color": "#ff7f0e", "width": 2.5}), row=1, col=1)
+        fig.add_trace(go.Scatter(x=sim["ventil"].index, y=sim["ventil"],
+                                 name="Ventil % (simuliert)", mode="lines",
+                                 line={"color": "#ff7f0e", "width": 1.5, "shape": "hv",
+                                       "dash": "dash"}), row=2, col=1)
     fig.add_trace(go.Scatter(x=v.index, y=v["blueprint"], name="Blueprint", mode="lines",
                              line={"color": "#7f7f7f", "dash": "dash", "width": 1.5}),
                   row=1, col=1)
@@ -176,7 +192,8 @@ def vorhersage_figur(erg: dict, raum: str) -> go.Figure:
         if v.index[-1] > erg["daten_ende"]:  # Zukunft: ab hier gibt es keine Daten mehr
             fig.add_vrect(x0=erg["daten_ende"], x1=v.index[-1], fillcolor="rgba(0,0,0,0.04)",
                           line_width=0, row=zeile, col=1)
-    werte = pd.concat([f["fuehler_korr"], v["unten"], v["oben"]]).dropna()
+    werte = pd.concat([f["fuehler_korr"], v["unten"], v["oben"],
+                       *((v["puls_unten"], v["puls_oben"]) if sim else ())]).dropna()
     if len(werte):
         fig.update_yaxes(range=[werte.min() - 0.3, werte.max() + 0.3], row=1, col=1)
     fig.update_yaxes(title_text="°C", row=1, col=1)

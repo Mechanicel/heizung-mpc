@@ -270,6 +270,25 @@ def _zahl(wert, einheit: str = "", stellen: int = 1) -> str:
     return f"{wert:.{stellen}f}".replace(".", ",") + (f" {einheit}" if einheit else "")
 
 
+def simulation_text(sim: dict, start: pd.Timestamp) -> list[str]:
+    """Zeilen zum simulierten Puls der Seite „Vorhersage“ (ohne Oberfläche, damit prüfbar)."""
+    zeilen = [
+        f"Simulierter Puls ab {start:%H:%M}: {sim['oeffnung']:.0f} % für {sim['dauer_s']:.0f} s. "
+        f"Das Modell erwartet höchstens {_zahl(sim['spitze'], '°C', 2)} nach "
+        f"{sim['spitze_min']} min"
+        + (" (am Ende des Horizonts, die Kurve steigt dort noch)" if sim["steigt_am_ende"]
+           else "")
+        + ". Was ab dem Zeitpunkt tatsächlich gefahren wurde, zählt in dieser Kurve nicht."]
+    if sim["im_totbereich"]:
+        zeilen.append(f"Hinweis: Die Öffnung liegt im Totbereich des Ventils (laut Modell bis "
+                      f"{_zahl(sim['totbereich'], '%', 0)}) – im Modell fließt dabei kein "
+                      "Wasser.")
+    if sim["nachtpause"]:
+        zeilen.append("Hinweis: Zu diesem Zeitpunkt ist laut Modell die Nachtpause der "
+                      "Hausheizung – ein Puls bringt dann kaum Wärme.")
+    return zeilen
+
+
 def _alter(ts: pd.Timestamp | None) -> str:
     if ts is None:
         return "–"
@@ -581,13 +600,15 @@ def _auswertungsseiten_einrichten(eng: Engine) -> None:
         if zp is None:  # Standard: jüngster Zeitpunkt mit Daten → Blick in die Zukunft
             ende = abfragen.letzter_zeitpunkt(eng)
             zp = (ende if ende is not None else pd.Timestamp.now(tz=TZ)).floor("10min")
-        zustand = {"raum": raum if raum in RAEUME else "WZ", "zeit": zp}
+        zustand = {"raum": raum if raum in RAEUME else "WZ", "zeit": zp, "sim": False,
+                   "oeffnung": 50.0, "dauer": 300.0}
 
         @ui.refreshable
         async def inhalt() -> None:
+            puls = (zustand["oeffnung"], zustand["dauer"]) if zustand["sim"] else None
             try:
                 erg = await run.io_bound(abfragen.vorhersage_verlauf, eng, zustand["raum"],
-                                         zustand["zeit"])
+                                         zustand["zeit"], puls=puls)
             except RuntimeError as e:
                 ui.label(str(e)).classes("text-red-700")
                 return
@@ -606,11 +627,17 @@ def _auswertungsseiten_einrichten(eng: Engine) -> None:
                     "an: kein weiteres Heizen (Ventil 0), Außentemperatur wie zuletzt, keine "
                     "Sonne. Geplante Pulse sind hier nicht berücksichtigt; „tatsächlich“ gibt "
                     "es dort noch nicht.").classes("text-amber-800 text-sm")
+            sim = erg["simulation"]
+            if sim:
+                for zeile in simulation_text(sim, erg["start"]):
+                    ui.label(zeile).classes("text-orange-800 text-sm")
             _plotly(vorhersage_figur(erg, zustand["raum"]))
             zeilen = []
             for h, w in erg["werte"].items():
                 zeilen.append({
                     "h": f"{h} min", "ist": _zahl(w["ist"], "°C"),
+                    "puls": (f"{_zahl(w['puls'], '°C', 2)} ± {_zahl(w['puls_intervall'], '', 2)}"
+                             if sim else ""),
                     "modell": f"{_zahl(w['modell'], '°C', 2)} ± {_zahl(w['intervall'], '', 2)}",
                     "abw_m": _zahl(w["modell"] - w["ist"], "K", 2),
                     "blueprint": _zahl(w["blueprint"], "°C", 2),
@@ -620,8 +647,22 @@ def _auswertungsseiten_einrichten(eng: Engine) -> None:
             spalten = [{"name": n, "label": l, "field": n, "align": "left"} for n, l in (
                 ("h", "nach"), ("ist", "tatsächlich"), ("modell", "Modell (95 %)"),
                 ("abw_m", "Abw."), ("blueprint", "Blueprint"), ("abw_b", "Abw."),
-                ("bleibt", "„bleibt“"), ("abw_p", "Abw."))]
+                ("bleibt", "„bleibt“"), ("abw_p", "Abw."),
+                *((("puls", "Modell mit simuliertem Puls (95 %)"),) if sim else ()))]
             ui.table(columns=spalten, rows=zeilen, row_key="h").props("dense flat")
+
+        def simuliere() -> None:
+            """Schalter und Felder der Puls-Simulation übernehmen (in den Grenzen, die auch
+            für einen Puls des Reglers gelten) und neu rechnen."""
+            if oeffnung_feld.value is None or dauer_feld.value is None:
+                return
+            neu = {"sim": bool(sim_schalter.value),
+                   "oeffnung": min(max(float(oeffnung_feld.value), 10.0), 100.0),
+                   "dauer": min(max(float(dauer_feld.value), 5.0), 1800.0)}
+            oeffnung_feld.value, dauer_feld.value = neu["oeffnung"], neu["dauer"]
+            if any(zustand[n] != w for n, w in neu.items()):  # nur bei einer Änderung rechnen
+                zustand.update(neu)
+                inhalt.refresh()
 
         def setze(raum_neu: str | None = None, minuten: int = 0,
                   datum_neu: str | None = None, uhr_neu: str | None = None) -> None:
@@ -657,8 +698,20 @@ def _auswertungsseiten_einrichten(eng: Engine) -> None:
                 if bereich:
                     ui.label(f"Daten vom {bereich[0]:%d.%m.} bis {bereich[1]:%d.%m.%Y}").classes(
                         "text-slate-500 text-sm")
+            with ui.row().classes("items-end gap-3"):
+                sim_schalter = ui.switch("Puls simulieren", value=False, on_change=simuliere)
+                oeffnung_feld = ui.number("Öffnung", value=zustand["oeffnung"], min=10, max=100,
+                                          step=5, suffix="%").classes("w-28")
+                dauer_feld = ui.number("Dauer", value=zustand["dauer"], min=5, max=1800, step=5,
+                                       suffix="s").classes("w-28")
+                for feld in (oeffnung_feld, dauer_feld):
+                    feld.bind_enabled_from(sim_schalter, "value")
+                    feld.on("change", simuliere)  # beim Verlassen des Felds oder mit Enter
             ui.label("Gerechnet mit den tatsächlich gefahrenen Ventilbefehlen; der Filter kennt "
-                     "alle Messungen bis zum Zeitpunkt (gestrichelte Linie)."
+                     "alle Messungen bis zum Zeitpunkt (gestrichelte Linie). „Puls simulieren“ "
+                     "rechnet zusätzlich, was das Modell erwartet, wenn zum Zeitpunkt ein Puls "
+                     "mit dieser Öffnung und Dauer ausgelöst wird und danach nichts mehr; "
+                     "gesendet wird dabei nichts."
                      ).classes("text-slate-500 text-sm")
             await ui.context.client.connected()  # erst Gerüst zeigen, dann rechnen
             await inhalt()

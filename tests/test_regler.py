@@ -1167,3 +1167,139 @@ def test_versuch_auf_warmem_heizkoerper_plant_an_geraden_tagen_mit_voller_oeffnu
     # in einem anderen Raum bleibt es an beiden Tagen beim üblichen Plan
     sz = planer.plane(dataclasses.replace(gerade, kuerzel="SZ"), m, C, soll, an)
     assert sz.versuch == "" and (sz.oeffnung, sz.dauer_s) == (aus_g.oeffnung, aus_g.dauer_s)
+
+
+# ---------------------------------------------------------------- Puls simulieren (Oberfläche)
+
+
+def test_mit_puls_ersetzt_das_ventil_ab_dem_zeitpunkt() -> None:
+    import dataclasses
+
+    d, v, s = _daten(19.0), planer.Vorgaben(), 700
+    u = d.u.copy()
+    u[s - 5:s], u[s + 10:s + 20] = 0.8, 1.0  # ein Puls davor, einer danach (tatsächlich)
+    echt = dataclasses.replace(d, u=u)
+    dp = planer.mit_puls(echt, s, 0.5, 300, v)
+    assert echt.u[s + 10] == 1.0 and echt.anteil is None  # das Original bleibt
+    assert (dp.u[s - 5:s] == 0.8).all() and (dp.anteil[s - 5:s] == 1.0).all()
+    # 300 s ab dem Minutenbeginn, mit Funklaufzeit: sechs Minuten berührt, 297,7 s offen
+    assert (dp.u[s:s + 6] == 0.5).all() and dp.u[s + 6:].sum() == 0
+    assert 60 * dp.anteil[s:].sum() == pytest.approx(300 + v.verzug_zu_s - v.verzug_auf_s)
+    assert dp.anteil[s:s + 6].tolist() == pytest.approx(
+        planer.puls_minuten(v, 0.0, 0, 300).tolist())
+    # ohne Öffnung oder Dauer: ab dem Zeitpunkt kein Heizen; am Datenende wird abgeschnitten
+    assert planer.mit_puls(echt, s, 0.0, 300, v).u[s:].sum() == 0
+    assert planer.mit_puls(echt, s, 0.5, 0, v).u[s:].sum() == 0
+    kurz = planer.mit_puls(echt, len(u) - 2, 0.5, 300, v)
+    assert len(kurz.u) == len(u) and (kurz.u[-2:] == 0.5).all()
+
+
+def test_puls_vorhersage_rechnet_wie_der_planer() -> None:
+    from heizung_mpc import abfragen
+
+    d, m, s = _daten(19.0), _modell(), 700
+    h = np.arange(1, 61, dtype=np.int64)
+    ohne = m.vorhersage(d, np.array([s], dtype=np.int64), True, h)[0][0]
+    sim = abfragen.puls_vorhersage(d, m, C, s, 60, 50.0, 300.0)
+    kurve = sim["verlauf"]["puls"].to_numpy()
+    assert sim["verlauf"].index[0] == d.index[s + 1] and len(kurve) == 60
+    assert kurve.max() > ohne.max() + 0.1  # der Puls wärmt den Raum
+    assert sim["spitze"] == pytest.approx(kurve.max())
+    assert sim["spitze_min"] == int(kurve.argmax()) + 1
+    assert (sim["verlauf"]["puls_oben"] > sim["verlauf"]["puls"]).all()
+    assert sim["ventil"].iloc[0] == 50.0 and int((sim["ventil"] > 0).sum()) == 6
+    assert sim["totbereich"] == pytest.approx(12.0) and not sim["im_totbereich"]
+    assert d.u.sum() == 0  # die Daten der Seite bleiben unverändert
+    # mehr Öffnung oder mehr Dauer bringen mehr; im Totbereich fließt kein Wasser
+    assert abfragen.puls_vorhersage(d, m, C, s, 60, 80.0, 300.0)["spitze"] > sim["spitze"]
+    assert abfragen.puls_vorhersage(d, m, C, s, 60, 50.0, 600.0)["spitze"] > sim["spitze"]
+    tot = abfragen.puls_vorhersage(d, m, C, s, 60, 10.0, 300.0)
+    assert tot["im_totbereich"]
+    assert tot["verlauf"]["puls"].to_numpy() == pytest.approx(ohne, abs=1e-9)
+    # Der Puls, den der Planer zum Beginn dieser Minute auslösen würde: Mit den Messungen des
+    # Reglers (alle Meldungen, gehaltener Wert) ist es Minute für Minute dieselbe Kurve.
+    import dataclasses
+
+    bisher = d.ausschnitt(d.index[0], d.index[s] + pd.Timedelta(minutes=1))
+    e = planer.plane(bisher, m, C, soll=20.0, versatz_s=0.0)
+    assert e.art == "puls"
+    r = planer.mit_regel_messungen(bisher)
+    wie_regler = dataclasses.replace(
+        d, y=np.r_[r.y, d.y[s + 1:]], sigma=np.r_[r.sigma, d.sigma[s + 1:]],
+        richtung=np.r_[r.richtung, d.richtung[s + 1:]], fit_ok=np.ones(len(d.u), dtype=bool))
+    gleich = abfragen.puls_vorhersage(wie_regler, m, C, s, 60, float(e.oeffnung),
+                                      float(e.dauer_s))
+    assert gleich["verlauf"]["puls"].to_numpy() == pytest.approx(np.array(e.verlauf[:60]),
+                                                                 abs=1e-9)
+    # Die Seite schätzt den Zustand mit den Messungen des Modells: fast dieselbe Kurve
+    seite = abfragen.puls_vorhersage(d, m, C, s, 60, float(e.oeffnung), float(e.dauer_s))
+    assert seite["spitze"] == pytest.approx(e.spitze, abs=0.05)
+    # über das Datenende hinaus (Blick in die Zukunft)
+    ende = len(d.u) - 1
+    zukunft = abfragen.puls_vorhersage(d.verlaengere(62), m, C, ende, 60, 50.0, 300.0)
+    assert np.isfinite(zukunft["verlauf"]["puls"]).all() and zukunft["spitze"] > 19.1
+    # Nachtpause der Hausheizung laut Modell: tagsüber (17:40) nicht, um 02:00 schon
+    nacht = _daten(19.0, 1300)
+    assert not sim["nachtpause"]
+    assert abfragen.puls_vorhersage(nacht, m, C, 1200, 60, 50.0, 300.0)["nachtpause"]
+
+
+def test_vorhersage_verlauf_mit_simuliertem_puls(monkeypatch) -> None:
+    """Die Abfrage der Seite „Vorhersage“ (hier ohne Datenbank: Daten und Modell eingesetzt)."""
+    from heizung_mpc import abfragen
+    from heizung_mpc.bewertung import bewerten
+
+    d, m = _daten(19.0), _modell()
+    d.df["restwaerme"], d.df["nachheiz_faktor"] = 0.0, 0.5
+    monkeypatch.setattr(abfragen, "_raumdaten", lambda eng, raum: d)
+    monkeypatch.setattr(bewerten, "aktives_modell", lambda eng, k: (m, C, 1))
+    ohne = abfragen.vorhersage_verlauf(None, "WZ", d.index[700])
+    assert ohne["simulation"] is None and "puls" not in ohne["verlauf"].columns
+    assert "puls" not in ohne["werte"][30]
+    mit = abfragen.vorhersage_verlauf(None, "WZ", d.index[700], puls=(50.0, 300.0))
+    sim, v = mit["simulation"], mit["verlauf"]
+    assert sim["oeffnung"] == 50.0 and sim["dauer_s"] == 300.0 and "verlauf" not in sim
+    # die Kurve ohne Simulation bleibt dieselbe, die mit Puls liegt darüber
+    assert v["modell"].to_numpy() == pytest.approx(ohne["verlauf"]["modell"].to_numpy())
+    assert v["puls"].max() > v["modell"].max() + 0.1 and len(v) == 60
+    assert mit["werte"][30]["puls"] == pytest.approx(v["puls"].iloc[29])
+    assert mit["werte"][60]["puls_intervall"] == pytest.approx(
+        v["puls_oben"].iloc[59] - v["puls"].iloc[59])
+    # am Datenende: Blick in die Zukunft, der Puls beginnt in der letzten Minute der Daten
+    ende = abfragen.vorhersage_verlauf(None, "WZ", d.index[-1], puls=(50.0, 300.0))
+    assert ende["verlauf"].index[-1] > ende["daten_ende"]
+    assert np.isfinite(ende["verlauf"]["puls"]).all()
+    assert ende["simulation"]["spitze"] > ende["verlauf"]["modell"].max() + 0.1
+    assert len(d.u) == 900 and d.u.sum() == 0  # die zwischengespeicherten Daten bleiben
+
+
+def test_vorhersage_figur_zeigt_den_simulierten_puls() -> None:
+    pytest.importorskip("plotly")
+    from heizung_mpc import abfragen
+    from heizung_mpc.ui.abbildungen import vorhersage_figur
+
+    d, m, s = _daten(19.0), _modell(), 700
+    sim = abfragen.puls_vorhersage(d, m, C, s, 60, 50.0, 300.0)
+    zeiten = sim["verlauf"].index
+    verlauf = pd.DataFrame({"modell": 19.0, "unten": 18.8, "oben": 19.2, "blueprint": 19.0,
+                            "bleibt": 19.0}, index=zeiten).join(sim.pop("verlauf"))
+    erg = {"start": d.index[s], "daten_ende": d.index[-1], "verlauf": verlauf,
+           "fenster": d.df.iloc[s - 120:s + 61], "simulation": sim}
+    fig = vorhersage_figur(erg, "WZ")
+    namen_mit = [t.name for t in fig.data]
+    assert "Modell mit simuliertem Puls (50 % für 300 s)" in namen_mit
+    assert "Ventil % (simuliert)" in namen_mit and "95-%-Intervall mit Puls" in namen_mit
+    assert fig.layout.yaxis.range[1] >= verlauf["puls_oben"].max()
+    ohne = vorhersage_figur(erg | {"simulation": None}, "WZ")
+    assert not [t.name for t in ohne.data if "simul" in t.name or "mit Puls" in t.name]
+
+    pytest.importorskip("nicegui")
+    from heizung_mpc.ui.app import simulation_text
+
+    zeilen = simulation_text(sim, d.index[s])
+    assert len(zeilen) == 1 and zeilen[0].startswith("Simulierter Puls ab 17:40: 50 % für 300 s.")
+    assert f"nach {sim['spitze_min']} min" in zeilen[0] and "°C" in zeilen[0]
+    hinweise = simulation_text(sim | {"im_totbereich": True, "nachtpause": True,
+                                      "steigt_am_ende": True}, d.index[s])
+    assert len(hinweise) == 3 and "Totbereich des Ventils (laut Modell bis 12 %)" in hinweise[1]
+    assert "Nachtpause" in hinweise[2] and "steigt dort noch" in hinweise[0]
