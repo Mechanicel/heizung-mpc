@@ -44,7 +44,8 @@ SD_HK_GROESSE = math.log(1.5)
 # gemeinsame Abkühlzeit (gleiche Bauart): je Raum nur wenig Abweichung durch den Einbau
 SD_TAU_SCHMAL = math.log(1.15)
 SCHWACH = ("tau_lade", "r_h", "tau_la", "tau_lw", "r_w", "tau_wa", "q_h", "q_a", "q_w",
-           "q_d", "tau_d", "tau_wk", "r_x", "s_n", "s_m", "tau_s", "u_s", "q_vor", "tau_vor")
+           "q_d", "tau_d", "tau_wk", "r_x", "s_n", "s_m", "tau_s", "u_s", "q_vor", "tau_vor",
+           "tau_schub")
 # gemeinsame Ventilkennlinie (gleiche Thermostate): je Raum log-normal um den gemeinsamen
 # Exponenten. ANNAHME zur Breite: Ventileinsätze und Heizkörper sind verschieden alt, die
 # Kennlinien der Räume dürfen sich um etwa Faktor 1,3 je Standardabweichung unterscheiden.
@@ -59,6 +60,9 @@ SD_UM_NULL = {"g_sonne": 0.5 / 60, "k_steig": 1.0 / 60, "k_fest": 0.5 / 60, "k_n
               # Heizkurve: übliche Heizkurven heben den Vorlauf um 1 bis 2 K je Kelvin
               # kälter; ohne Information aus den Daten bleibt es bei 0 (fester Vorlauf)
               "s_vor": 2.0,
+              # Morgen-Schub: bis etwa das Doppelte direkt nach der Nachtpause; ohne
+              # Information aus den Daten bleibt es bei 0 (kein Schub)
+              "a_schub": 1.0,
               # Tagesprofil der Fremdwärme: je Fourier-Term bis etwa 0,5 K/h
               **{n: 0.5 / 60 for n in (*rm.FREMD, *rm.FREMD_WE)}}
 

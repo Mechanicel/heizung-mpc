@@ -241,3 +241,47 @@ def test_baustein_heizkurve_in_den_kombinationen() -> None:
     assert hp.BAUSTEINE["E1+E3u+H0bg"].basis == "E1+E3u+H0b"
     assert not hp.BAUSTEINE["E1+E3u+H0bg"].vorlauf and not hp.BAUSTEINE["E1+E3u+H0b+V1"].fest
     assert kd.zaehlt("E1+E3u+H0bg+A1", "WZ") and not kd.zaehlt("E1+E3u+H0bg+A1", "SZ")
+
+
+# ---------------------------------------------------------------- Morgen-Schub (a_schub)
+
+
+def test_morgen_schub_hebt_nur_den_weg_ueber_das_ventil() -> None:
+    """Nach dem Ende der Nachtpause ist a(t) für das Ventil um a_schub erhöht und klingt mit
+    tau_schub ab; Steigleitung und Nachbarwärme rechnen ohne Schub."""
+    w = _werte(p_ende=4.0)
+    minute = np.array([4 * 60.0, 4 * 60.0 + 90.0, 12 * 60.0, 3 * 60.0 + 59.0])
+    faktor = rm.morgen_schub(minute, w | {"a_schub": 0.5, "tau_schub": 90.0})
+    assert faktor[0] == pytest.approx(1.5) and faktor[1] == pytest.approx(1.0 + 0.5 / np.e)
+    assert faktor[2] < 1.01 and faktor[3] < 1.0001  # mittags und kurz vor dem Pausenende
+    assert (rm.morgen_schub(minute, w | {"a_schub": 0.0, "tau_schub": 90.0}) == 1.0).all()
+    assert rm.morgen_schub(minute, w | {"a_schub": -3.0, "tau_schub": 90.0}).min() == 0.0
+    assert {"a_schub", "tau_schub"} <= set(rm.OPTIONAL) and "a_schub" not in rm.startwerte()
+    d = _daten()  # beginnt 05:30, also im abklingenden Schub
+    s = rm.STRUKTUREN["LHWT"]
+    ohne, mit = Modell(s, w), Modell(s, w | {"a_schub": 0.5, "tau_schub": 90.0})
+    assert not ohne.morgen_schub() and mit.morgen_schub()
+    a0, a1 = ohne.a_verlauf(d), mit.a_verlauf(d)
+    np.testing.assert_allclose(a1, a0 * rm.morgen_schub(d.minute_tag, mit.werte))
+    assert a1[0] > 1.15 * a0[0] and a1[-1] < 1.01 * a0[-1]
+    np.testing.assert_array_equal(mit.a_steig(d, a1), ohne.a_steig(d, a0))
+    # derselbe Puls bringt morgens mehr, mittags dasselbe
+    hor = np.array([30, 45], dtype=np.int64)
+    frueh, spaet = np.array([35], dtype=np.int64), np.array([595], dtype=np.int64)
+    assert (mit.vorhersage(d, frueh, False, hor)[0] > ohne.vorhersage(d, frueh, False, hor)[0]
+            + 0.005).all()
+    np.testing.assert_allclose(mit.vorhersage(d, spaet, False, hor)[0],
+                               ohne.vorhersage(d, spaet, False, hor)[0], atol=0.02)
+
+
+def test_baustein_morgen_schub_in_den_kombinationen() -> None:
+    for name in ("E1+M1r", "E1+M1", "E1+E3b+M1r", "E1+E3b+M1", "E1+H0b+M1r", "E1+H0bg+M1r",
+                 "E1+H0bg+M1", "E1+E3u+H0b+M1r", "E1+E3u+H0bg+M1r", "E1+E3u+H0bg+M1"):
+        assert name in kd.KOMBINATIONEN, name
+    je_raum = hp.BAUSTEINE["E1+E3u+H0b+M1r"]
+    assert je_raum.basis == "E1" and not je_raum.vorlauf and not je_raum.fest
+    assert je_raum.zusatz == ("k_fenster", "a_schub", "tau_schub")
+    gemeinsam = hp.BAUSTEINE["E1+E3u+H0bg+M1"]
+    assert gemeinsam.basis == "E1+E3u+H0b+M1r"
+    assert set(gemeinsam.gemeinsam) == {"tau_s", "a_schub", "tau_schub"}
+    assert hp.BAUSTEINE["E1+M1"].basis == "E1+M1r"

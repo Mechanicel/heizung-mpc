@@ -156,6 +156,11 @@ PARAMETER: tuple[Param, ...] = (
     # der Vorlauf zurückkehrt, folgt der Außentemperatur – T_VOR + s_vor · (T_AUSSEN_BEZUG −
     # T_außen). 0 = fest T_VOR wie bisher. In Kelvin des Modell-Vorlaufs je Kelvin kälter.
     Param("s_vor", -2.0, 6.0, False, 0.0, "K/K", "Heizkurve: Vorlauf je Kelvin kälter draußen"),
+    # Morgen-Schub der Hausheizung (nur wenn ausdrücklich geschätzt): Nach dem Ende der
+    # Nachtpause liefert sie über das Ventil mehr als im glatten Tagesprofil –
+    # a(t) · (1 + a_schub · e^(−Δ/tau_schub)), Δ = Minuten seit dem Pausenende. 0 = kein Schub.
+    Param("a_schub", -0.5, 3.0, False, 0.0, "–", "Morgen-Schub der Hausheizung: Höhe"),
+    Param("tau_schub", 20.0, 600.0, True, 120.0, "min", "Morgen-Schub: Abklingzeit"),
 )
 NAMEN = tuple(p.name for p in PARAMETER)
 _NR = {n: i for i, n in enumerate(NAMEN)}  # Stelle jedes Parameters in PARAMETER
@@ -285,6 +290,7 @@ GRENZEN_WEIT: dict[str, tuple[float, float]] = {
     "q_h": (1e-4, 10.0), "q_a": (1e-4, 1.0), "q_w": (1e-6, 1.0),
     "q_d": (1e-7, 0.05), "tau_d": (5.0, 1e5), "k_fenster": (0.0, 0.2),
     "q_vor": (1e-4, 10.0), "tau_vor": (10.0, 1e5), "s_vor": (-5.0, 15.0),
+    "a_schub": (-0.9, 10.0), "tau_schub": (5.0, 1440.0),
     "tau_wk": (0.1, 600.0), "r_x": (0.005, 200.0), "s_n": (0.2, 20.0), "s_m": (0.005, 200.0),
     "tz_fluss": (0.0, 30.0), "tau_s": (0.1, 240.0), "u_s": (0.02, 20.0),
     **{n: (-0.05, 0.05) for n in (*FREMD, *FREMD_WE)},
@@ -381,7 +387,8 @@ def ableitung_wert_nach_z(name: str, wert: float) -> float:
 # nur vorhanden, wenn ausdrücklich geschätzt
 OPTIONAL = ("steig_verz", "tau_steig", *(f"u0_d{j}" for j in range(MAX_ABSCHNITTE)),
             "q_d", "tau_d", "kal_dauer", "k_fenster", "f_lw", "tau_wk", "r_x", "f_str", "s_n",
-            "s_m", "tz_fluss", "tau_s", "u_s", *FREMD, *FREMD_WE, "q_vor", "tau_vor", "s_vor")
+            "s_m", "tz_fluss", "tau_s", "u_s", *FREMD, *FREMD_WE, "q_vor", "tau_vor", "s_vor",
+            "a_schub", "tau_schub")
 
 
 def startwerte() -> dict[str, float]:
@@ -726,6 +733,17 @@ def _tagesgang(w: dict[str, float]) -> tuple[float, ...]:
 def hausheizung(minute_tag: np.ndarray, w: dict[str, float]) -> np.ndarray:
     return hausheizung_verlauf(minute_tag, w["p_start"], w["p_ende"], w["tau_ab"], w["tau_an"],
                                *_tagesgang(w))
+
+
+TAU_SCHUB = 120.0  # min: Abklingzeit des Morgen-Schubs, wenn `tau_schub` fehlt (= Startwert)
+
+
+def morgen_schub(minute_tag: np.ndarray, w: dict[str, float]) -> np.ndarray:
+    """Faktor des Morgen-Schubs je Minute: 1 + a_schub · e^(−Δ/tau_schub), Δ = Minuten seit dem
+    Ende der Nachtpause (`p_ende`; über den Tag gerechnet, in der Pause danach ist a(t) ohnehin
+    klein). Nicht unter 0. Ohne `tau_schub` gilt dessen Startwert."""
+    seit = np.mod(minute_tag - w["p_ende"] * 60.0, 1440.0)
+    return np.maximum(1.0 + w["a_schub"] * np.exp(-seit / w.get("tau_schub", TAU_SCHUB)), 0.0)
 
 
 def steigleitung(minute_tag: np.ndarray, w: dict[str, float], a_arr: np.ndarray) -> np.ndarray:

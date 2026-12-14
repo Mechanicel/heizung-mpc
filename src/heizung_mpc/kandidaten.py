@@ -82,6 +82,8 @@ Q_FENSTER = 1.0
 # zulässiger Wert: im Gleichgewicht rund 0,01 K Streuung).
 TAU_HEIZKURVE = 180.0
 Q_HEIZKURVE = 1e-3
+_M1 = {"zusatz": ("a_schub", "tau_schub"), "start": {"a_schub": 0.3, "tau_schub": 120.0},
+       "neue": ("a_schub", "tau_schub")}
 _A1 = {"vorlauf": True, "zusatz": ("s_vor",), "start": {"s_vor": 0.5}, "neue": ("s_vor",),
        "fest": {"q_vor": Q_HEIZKURVE, "tau_vor": TAU_HEIZKURVE}}
 _TEILE: dict[str, dict] = {
@@ -122,10 +124,15 @@ _TEILE: dict[str, dict] = {
     # Lüften-Formen des festen Kerns (E3u, E3b, E3c).
     "N13": {"fest": {"hk_exp": 1.3}},
     "N124": {"fest": {"hk_exp": 1.24}},
+    # Morgen-Schub der Hausheizung (`a_schub`, `tau_schub`): Nach dem Ende der Nachtpause
+    # kommt über das Ventil mehr an als im glatten Tagesprofil. „M1r“ schätzt Höhe und
+    # Abklingzeit je Raum, „M1“ einen Satz für alle Räume (eine Hausheizung).
+    "M1r": _M1,
+    "M1": _M1 | {"gemeinsam": ("a_schub", "tau_schub")},
 }
 # Bausteine mit einem gemeinsamen Wert für alle Räume → derselbe Baustein mit einem Wert je
 # Raum, auf dem die gemeinsame Schätzung aufbaut (`_baustein`)
-_JE_RAUM = {"H0bg": "H0b", "A1": "A1r"}
+_JE_RAUM = {"H0bg": "H0b", "A1": "A1r", "M1": "M1r"}
 _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus dem Fühler erkannt)",
          "E3u": "Lüften (WZ und AZ: unsicherer Luftverlust)",
          "E3s": "Lüften (WZ und AZ: „alle Fenster offen“ bis Schlafzimmer zu)",
@@ -139,7 +146,9 @@ _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus de
          "A1r": "Heizkurve: Vorlauf folgt der Außentemperatur (Steigung je Raum)",
          "A1": "Heizkurve: Vorlauf folgt der Außentemperatur (eine Steigung für alle Räume)",
          "N13": "Heizkörper gibt mit ΔT^1,3 ab",
-         "N124": "Heizkörper gibt mit ΔT^1,24 ab"}
+         "N124": "Heizkörper gibt mit ΔT^1,24 ab",
+         "M1r": "Morgen-Schub der Hausheizung (je Raum)",
+         "M1": "Morgen-Schub der Hausheizung (ein Satz für alle Räume)"}
 
 
 def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
@@ -192,7 +201,7 @@ def _kombinationen() -> dict[str, tuple[str, ...]]:
     # Raum und gemeinsam, dazu die Zwischenstufen, auf denen die gemeinsamen Schätzungen
     # aufbauen (Zeitkonstante der Fühler und Steigung je Raum)
     for teile in HEIZKURVE_AUF:
-        for kurve in ("A1r", "A1"):
+        for kurve in ("A1r", "A1", "M1r", "M1"):
             voll = (*teile, kurve)
             erg["+".join(("E1", *voll))] = voll
             vorstufe = tuple(_JE_RAUM.get(n, n) for n in voll)

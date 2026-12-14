@@ -59,21 +59,43 @@ class Modell:
         """Exponent der Wärmeabgabe des Heizkörpers (1 = linear; fester Wert, nicht geschätzt)."""
         return float(self.werte.get("hk_exp", 1.0))
 
-    def _a_schluessel(self) -> tuple:
+    def _a_basis_schluessel(self) -> tuple:
         w = self.werte
         return (w["p_start"], w["p_ende"], w["tau_ab"], w["tau_an"], *rm._tagesgang(w))
 
-    def a_verlauf(self, d: RaumDaten) -> np.ndarray:
-        """a(t) der Hausheizung je Minute (in den Raum-Fits sind ihre Parameter fest: dann
-        wird der Verlauf nur einmal gerechnet)."""
-        return d.speicher.zuletzt("a", self._a_schluessel(),
+    def _a_schluessel(self) -> tuple:
+        """Woran a(t) für das Ventil hängt (auch Schlüssel der Stellgröße am Datensatz)."""
+        w = self.werte
+        return (*self._a_basis_schluessel(), w.get("a_schub"), w.get("tau_schub"))
+
+    def _a_ohne_schub(self, d: RaumDaten) -> np.ndarray:
+        return d.speicher.zuletzt("a", self._a_basis_schluessel(),
                                   lambda: rm.hausheizung(d.minute_tag, self.werte))
+
+    def morgen_schub(self) -> bool:
+        """Hat das Modell einen Morgen-Schub der Hausheizung (`a_schub`)?"""
+        return "a_schub" in self.werte
+
+    def a_verlauf(self, d: RaumDaten) -> np.ndarray:
+        """a(t) der Hausheizung je Minute, wie sie über das Ventil wirkt (in den Raum-Fits
+        sind ihre Parameter fest: dann wird der Verlauf nur einmal gerechnet). Mit Morgen-Schub
+        (`a_schub`, `tau_schub`) nach dem Ende der Nachtpause erhöht (`rm.morgen_schub`)."""
+        a = self._a_ohne_schub(d)
+        if not self.morgen_schub():
+            return a
+        w = self.werte
+        return d.speicher.zuletzt(
+            "a_schub", self._a_schluessel(),
+            lambda: a * rm.morgen_schub(d.minute_tag, w))
 
     def a_steig(self, d: RaumDaten, a_arr: np.ndarray) -> np.ndarray:
         """Verlauf des Eingangs ∝ a(t) auf die Raumluft (Steigleitung, Nachbarwärme). Hat das
         Modell ein Störprofil, kommt dessen Zusatzwärme über denselben Eingang dazu: Der
         Eingang wirkt mit `k_steig + k_nw` K/min, das Profil wird durch diesen Faktor geteilt
-        und kommt so unverändert in K/min bei der Luft an."""
+        und kommt so unverändert in K/min bei der Luft an. Der Morgen-Schub gilt nur für den
+        Weg über das Ventil: Dieser Eingang rechnet mit a(t) ohne Schub."""
+        if self.morgen_schub():
+            a_arr = self._a_ohne_schub(d)
         a_st = rm.steigleitung(d.minute_tag, self.werte, a_arr)
         if not rm.hat_stoerprofil(self.werte):
             return a_st
