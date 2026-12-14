@@ -146,14 +146,14 @@ u0_d1 = -0.0201598
 u0_d2 = 0.0398123
 
 [AZ]
-variante = "E1+H0bg"
+variante = "E1+H0bg+K1f"
 struktur = "LHWTs"
 zusatz = ["fuehler_versatz", "u0"]
 totbereich = "b"
 nachtraining_fest = ["fuehler_versatz", "k_nw"]
 herkunft_modell = 0
 prior = true
-fest = ["g_sonne", "k_steig", "tau_s"]
+fest = ["g_sonne", "k_steig", "tau_s", "gamma", "u_s"]
 
 [AZ.start]
 a_c1 = 0.0474
@@ -163,7 +163,7 @@ a_s2 = -0.12841
 f_fenster = 0.8
 fuehler_versatz = 0.0976211
 g_sonne = 0.00189642
-gamma = 1.29285
+gamma = 1.0
 k_fest = 0.0
 k_nb = 0.0
 k_nw = 0.0
@@ -190,3 +190,4 @@ totzeit = 2.86248
 u0 = 0.15985
 u0_d0 = -0.00444091
 u0_d1 = 0.00399331
+u_s = 0.39
