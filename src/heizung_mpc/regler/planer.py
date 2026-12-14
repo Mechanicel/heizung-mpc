@@ -50,12 +50,14 @@ import dataclasses
 import math
 import time
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from ..daten.ventil import puls_je_minute
+from ..konfig import TZ
 from ..modell import raummodell as rm
 from ..modell.raumdaten import SIGMA_STUFE, VAR_STUFE, RaumDaten, messungen
 from ..modell.schaetzung import Modell
@@ -106,6 +108,20 @@ class Vorgaben:
     # von Pulsen lernen kann. Der Fehler wird im Modell behoben. Einschalten nur mit dem OK
     # des Nutzers, mit Ablaufkriterium und eigener Kennzahl (PLAN.md, Grundsatz zum Regler).
     folge_sperre_min: float = 0.0
+    # Versuch „Folgepuls auf warmem Heizkörper“ (PLAN.md), EINGESCHALTET mit 8 K (Entscheidung
+    # des Nutzers vom 13.12.; 0 = aus): Gilt der Heizkörper im Modell beim Planen noch als warm
+    # (mindestens so viele K über der Luft), plant der Regler in den genannten Räumen an
+    # geraden Tagen des Jahres nur mit voller Öffnung und ohne Öffnungskosten („voll“), an
+    # ungeraden wie sonst („teil“). Anlass (13.12.): Auf warmem Heizkörper brachten Pulse mit
+    # 30 bis 50 % Öffnung das 1,5- bis 1,8-Fache der gerechneten Wirkung und führten über das
+    # Soll, die mit 100 % brachten das Gerechnete. Der Versuch trennt die Öffnung von allem
+    # anderen, bevor das Ladegesetz des Modells geändert wird. Er widerspricht an den
+    # Versuchstagen den Öffnungskosten (kühler Rücklauf). Ablaufkriterium: `versuch_bis`
+    # (letzter Tag, Ortszeit), früher bei fünf gewerteten Pulsen je Arm. Kennzahl: Abschnitt
+    # „Versuch“ im Bericht der eigenen Pulse.
+    versuch_warm_k: float = 8.0
+    versuch_raeume: tuple[str, ...] = ("WZ",)
+    versuch_bis: str = "2026-12-21"
     # Wie das Minutenraster einen ausgelösten Puls zeigt (gemessen an 54 Pulsen vom 09. und
     # 10.12.): Das Thermostat meldet das Heizen im Median 3,6 s nach dem Auslösen, das Skript
     # schließt rund 1,3 s nach der befohlenen Dauer. Im Raster ist ein Puls deshalb im Median
@@ -143,6 +159,7 @@ class Entscheidung:
     plaene: int = 0  # Zahl der gerechneten Pläne
     verlauf: list[float] = field(default_factory=list)  # vorhergesagter Fühlerwert je Minute
     kandidaten: list[dict] = field(default_factory=list)  # die besten Pläne
+    versuch: str = ""  # Arm des Versuchs auf warmem Heizkörper: "voll", "teil" oder leer
 
     def als_dict(self) -> dict:
         d = dataclasses.asdict(self)
@@ -187,6 +204,24 @@ def untergrenze(d: RaumDaten, m: Modell, v: Vorgaben) -> tuple[float, float]:
     roh = max(v.oeffnung_min, u0 + (v.abstand_frisch if frisch else v.abstand))
     stufen = math.ceil(round(roh / v.oeffnung_schritt, 6))
     return min(stufen * v.oeffnung_schritt, 1.0), u0
+
+
+def versuchsarm(raum: str, m: Modell, zustand: np.ndarray, jetzt: pd.Timestamp,
+                v: Vorgaben) -> str:
+    """Arm des Versuchs „Folgepuls auf warmem Heizkörper“ für diese Entscheidung: "voll" (nur
+    volle Öffnung), "teil" (planen wie sonst) oder leer (kein Versuch: ausgeschaltet, anderer
+    Raum, abgelaufen, Modell ohne Heizkörper oder Heizkörper nicht warm). `zustand`: Zustand
+    des Filters jetzt. Gerade Tage des Jahres sind „voll“, ungerade „teil“ – ohne Gedächtnis,
+    damit ein Neustart des Dienstes nichts verschiebt."""
+    s = m.struktur
+    if v.versuch_warm_k <= 0 or raum not in v.versuch_raeume or "h" not in s.zustaende:
+        return ""
+    tag = jetzt.tz_convert(TZ)
+    if tag.date() > date.fromisoformat(v.versuch_bis):
+        return ""
+    if float(zustand[s.zustaende.index("h")] - zustand[s.luft]) < v.versuch_warm_k:
+        return ""
+    return "voll" if tag.day_of_year % 2 == 0 else "teil"
 
 
 def oeffnungskosten(oeffnung: np.ndarray, dauer_s: np.ndarray, v: Vorgaben) -> np.ndarray:
@@ -299,6 +334,7 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
                                   messung_fest=v.gehalten_immer)
         (_ll, _n, xs, ps, _i, _sv), a_arr = m.lauf(ext, keine, True)
     temperatur = float(xs[s, ia])
+    arm = versuchsarm(d.kuerzel, m, xs[s], ende, v)
 
     # wirksame Öffnung der Vergangenheit (wirkt über die Totzeit noch nach), danach 0
     tz = m.werte["totzeit"] if "totzeit" in m.struktur.parameter else 0.0
@@ -353,7 +389,8 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
     abw0 = mu0[0, :v.start_max_min + 1] - ziel
     kosten_nichts = float((np.where(abw0 > 0, v.gewicht_ueber, 1.0) * abw0 * abw0).mean())
     erg = Entscheidung("warten", "", soll, temperatur, ohne_puls=ohne,
-                       kosten_nichts=kosten_nichts, verlauf=[float(x) for x in mu0[0, :90]])
+                       kosten_nichts=kosten_nichts, verlauf=[float(x) for x in mu0[0, :90]],
+                       versuch=arm)
     auskuehlen = temperatur <= soll - v.auskuehlschutz
     if not math.isfinite(soll) or not math.isfinite(temperatur):
         erg.grund = "kein Soll oder kein Zustand"
@@ -373,6 +410,8 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
 
     # alle Paare (Beginn, Öffnung); je Paar die Dauer per Dreiteilungssuche auf dem 5-s-Raster
     oeffnungen = np.arange(u_min, 1.0 + 1e-9, v.oeffnung_schritt).round(4)
+    if arm == "voll":  # Versuch: nur die volle Öffnung, die Dauer wählt der Planer wie sonst
+        oeffnungen = np.array([1.0])
     beginne = np.arange(0, v.start_max_min + 1, v.start_schritt_min)
     p_beginn = np.repeat(beginne, len(oeffnungen))
     p_oeffnung = np.tile(oeffnungen, len(beginne))
@@ -381,8 +420,11 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
 
     def bewerte(nr: np.ndarray):
         mu, oben = rechne(p_beginn, p_oeffnung, alle_dauern[nr])
+        # im Arm „voll“ ohne Öffnungskosten: Sie hingen dort nur an der Dauer und zögen den
+        # Puls kürzer, als es die Temperatur verlangt
+        zusatz = 0.0 if arm == "voll" else oeffnungskosten(p_oeffnung, alle_dauern[nr], v)
         return (mu, *zyklus_kosten(mu, oben, p_beginn + spalte_jetzt, ziel, grenze, v, mu0[0],
-                                   oeffnungskosten(p_oeffnung, alle_dauern[nr], v)))
+                                   zusatz))
 
     lo, hi = np.zeros(n, dtype=np.int64), np.full(n, len(alle_dauern) - 1, dtype=np.int64)
     while int((hi - lo).max()) > 2:
@@ -424,4 +466,4 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
         oeffnung, dauer, 0, float(spitze[i]), int(k_spitze[i]), float(hoechste[i]), ohne,
         float(kosten[i]), kosten_nichts,
         verlauf=[float(x) for x in mu[i, :max(int(zyklus[i]) + 15, 60)]],
-        kandidaten=erg.kandidaten))
+        kandidaten=erg.kandidaten, versuch=arm))

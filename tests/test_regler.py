@@ -1097,3 +1097,73 @@ def test_hoeheres_soll_hebt_die_sperre_nach_einem_puls_auf(monkeypatch, tmp_path
     ha.zustaende[n.puls["WZ"]]["state"] = "on"
     runde(4)
     assert len(pulse()) == 2
+
+
+def _warmer_heizkoerper(tage: int = 0) -> tuple[RaumDaten, Modell]:
+    """Raum nach einem langen Aufheizen, das 12 min vor dem Ende der Daten endete: Der
+    Heizkörper des Modells ist noch warm. Die Fühlerwerte stammen vom Modell selbst. `tage`:
+    Daten um so viele Tage verschoben (der Arm des Versuchs hängt am Tag des Jahres)."""
+    import dataclasses
+
+    from heizung_mpc.modell import diagnose as dg
+
+    d = _daten(18.0)
+    u = np.zeros(len(d.u))
+    u[860:888] = 0.8
+    df = d.df.assign(ventil=100.0 * u, heizt=pd.array(u > 0, dtype="boolean"))
+    d = dataclasses.replace(d, u=u, df=df)
+    m = _modell()
+    ruhig = Modell(m.struktur, m.werte | {"q_h": 0.0, "q_a": 0.0, "q_w": 0.0})
+    d = dg.simulierte_daten(d, ruhig, 0)
+    if tage:
+        idx = d.index + pd.Timedelta(days=tage)
+        d = dataclasses.replace(d, index=idx, df=d.df.set_axis(idx))
+    return d, m
+
+
+def test_versuch_auf_warmem_heizkoerper_plant_an_geraden_tagen_mit_voller_oeffnung() -> None:
+    """Versuch (PLAN.md): Ist der Heizkörper im Modell noch warm, plant der Regler an geraden
+    Tagen des Jahres nur mit 100 %, an ungeraden wie sonst. Ausgeschaltet ändert sich nichts."""
+    import dataclasses
+
+    an = planer.Vorgaben(versuch_warm_k=5.0, versuch_bis="2030-01-31")
+    ungerade, m = _warmer_heizkoerper()  # 07.01.: Tag 7
+    gerade, _ = _warmer_heizkoerper(1)  # 08.01.: Tag 8
+    soll = float(ungerade.fuehler[-1]) + 0.3
+    zustand = m.lauf(ungerade, np.zeros(len(ungerade.u), bool), True)[0][2][-1]
+    assert zustand[m.struktur.zustaende.index("h")] - zustand[m.struktur.luft] > 5.0
+    jetzt = ungerade.index[-1]
+    assert planer.versuchsarm("WZ", m, zustand, jetzt, an) == "teil"
+    assert planer.versuchsarm("WZ", m, zustand, gerade.index[-1], an) == "voll"
+    # kein Versuch: ausgeschaltet, anderer Raum, Heizkörper nicht warm, abgelaufen
+    aus = dataclasses.replace(an, versuch_warm_k=0.0)
+    assert planer.versuchsarm("WZ", m, zustand, jetzt, aus) == ""
+    # Standard: eingeschaltet mit 8 K im Wohnzimmer, bis zum 21.12.2026 – danach wie sonst
+    standard = planer.Vorgaben()
+    assert standard.versuch_warm_k == 8.0 and standard.versuch_raeume == ("WZ",)
+    assert standard.versuch_bis == "2026-12-21"
+    assert planer.versuchsarm("WZ", m, zustand, jetzt, standard) == ""  # 2030: abgelaufen
+    im_versuch = pd.Timestamp("2026-12-14 14:00", tz="Europe/Berlin")  # Tag 348, gerade
+    assert planer.versuchsarm("WZ", m, zustand, im_versuch, standard) == "voll"
+    assert planer.versuchsarm("WZ", m, zustand, im_versuch + pd.Timedelta(days=7), standard) == "teil"
+    assert planer.versuchsarm("WZ", m, zustand, im_versuch + pd.Timedelta(days=8), standard) == ""
+    assert planer.versuchsarm("SZ", m, zustand, jetzt, an) == ""
+    assert planer.versuchsarm("WZ", m, zustand, jetzt, dataclasses.replace(an, versuch_warm_k=40.0)) == ""
+    assert planer.versuchsarm("WZ", m, zustand, jetzt, dataclasses.replace(an, versuch_bis="2030-01-06")) == ""
+    assert planer.versuchsarm("WZ", m, zustand, jetzt, dataclasses.replace(an, versuch_bis="2030-01-07")) == "teil"
+
+    aus_u, aus_g = planer.plane(ungerade, m, C, soll, aus), planer.plane(gerade, m, C, soll, aus)
+    teil, voll = planer.plane(ungerade, m, C, soll, an), planer.plane(gerade, m, C, soll, an)
+    assert aus_u.art == aus_g.art == teil.art == voll.art == "puls"
+    assert aus_u.versuch == aus_g.versuch == "" and teil.versuch == "teil" and voll.versuch == "voll"
+    # ausgeschaltet hängt nichts am Tag; der Arm „teil“ plant genau wie ohne Versuch
+    assert (aus_u.oeffnung, aus_u.dauer_s) == (aus_g.oeffnung, aus_g.dauer_s)
+    assert (teil.oeffnung, teil.dauer_s, teil.spitze) == (aus_u.oeffnung, aus_u.dauer_s, aus_u.spitze)
+    # der Arm „voll“: 100 %, kürzer, mit derselben vorhergesagten Spitze – trotz Öffnungskosten
+    assert aus_u.oeffnung < 100 and voll.oeffnung == 100 and voll.dauer_s < teil.dauer_s
+    assert voll.spitze == pytest.approx(teil.spitze, abs=0.1)
+    assert all(k["oeffnung"] == 100 for k in voll.kandidaten)
+    assert voll.als_dict()["versuch"] == "voll"
+    # in einem anderen Raum bleibt es an beiden Tagen beim üblichen Plan
+    sz = planer.plane(dataclasses.replace(gerade, kuerzel="SZ"), m, C, soll, an)
+    assert sz.versuch == "" and (sz.oeffnung, sz.dauer_s) == (aus_g.oeffnung, aus_g.dauer_s)

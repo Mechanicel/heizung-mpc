@@ -138,3 +138,24 @@ def test_bericht_schreibt_datei(tmp_path, monkeypatch) -> None:
     assert f"| WZ | {ep.REZEPTE[1]} | über 70 % | 1 |" in text
     leer = ep.bericht(ep.werte_alle(pd.DataFrame(columns=["raum", "beginn", *ep.FELDER]), {}))
     assert "kein ausgelöster Puls" in leer.read_text(encoding="utf-8")
+
+
+def test_versuch_steht_getrennt_nach_arm_im_bericht(tmp_path, monkeypatch) -> None:
+    """Pulse des Versuchs „Folgepuls auf warmem Heizkörper“ stehen im Bericht je Arm; andere
+    Angaben im Protokoll (auch alte Pulse ohne das Feld) zählen nicht zum Versuch."""
+    monkeypatch.setattr(ep, "ordner", lambda: tmp_path)
+    m = raster()
+    m.iloc[42:70, m.columns.get_loc("fuehler_korr")] = 17.2
+    ohne = ep.werte_alle(pd.DataFrame([puls(30), puls(150)]), {"WZ": m})
+    assert list(ohne["versuch"]) == ["", ""]
+    assert "Noch kein Puls im Versuch." in ep.bericht(ohne).read_text(encoding="utf-8")
+    pulse = pd.DataFrame([puls(30, versuch="teil"), puls(150, versuch="voll", oeffnung=100),
+                          puls(200, versuch="irgendwas"), puls(280)])
+    alle = ep.werte_alle(pulse, {"WZ": m})
+    assert list(alle["versuch"]) == ["teil", "voll", "", ""]
+    text = ep.bericht(alle).read_text(encoding="utf-8")
+    assert "## Versuch: Folgepuls auf warmem Heizkörper" in text
+    assert "Noch kein Puls im Versuch." not in text
+    # „voll“ steht vor „teil“; je Arm ein gewerteter Puls
+    assert text.index("| WZ | voll | 1 |") < text.index("| WZ | teil | 1 |")
+    assert "| WZ | 07.01. | voll | 1 |" in text
