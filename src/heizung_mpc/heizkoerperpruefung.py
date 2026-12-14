@@ -89,6 +89,7 @@ class Baustein:
     wasser: bool = False  # Heizkörper mit Wasserspeicher (Struktur …2)
     fuehler: bool = False  # Trägheit des Fühlers (Struktur …s)
     vorlauf: bool = False  # Vorlauftemperatur als Zustand (Struktur …v)
+    reihe: bool = False  # Heizkörper aus drei Abschnitten in Reihe (Struktur …3)
     neue: tuple[str, ...] = ()  # neue Größen (für die Profile)
     gemeinsam: tuple[str, ...] = ()  # Größen mit einem Wert für alle Räume (z. B. tau_s)
     # feste Werte nur in einzelnen Räumen (z. B. „Lüften erkannt“ statt Fensterkontakt)
@@ -139,7 +140,7 @@ def kombiniere(namen: list[str]) -> Baustein:
         fest={k: v for b in teile for k, v in b.fest.items()},
         struktur={k: v for b in teile for k, v in b.struktur.items()},
         wasser=any(b.wasser for b in teile), fuehler=any(b.fuehler for b in teile),
-        vorlauf=any(b.vorlauf for b in teile),
+        vorlauf=any(b.vorlauf for b in teile), reihe=any(b.reihe for b in teile),
         neue=tuple(dict.fromkeys(z for b in teile for z in b.neue)))
 
 
@@ -290,7 +291,8 @@ def schaetze_baustein(name: str, kerne: int = 4, ausgabe=print) -> dict:
         raise RuntimeError(f"Erst „{basis}“ schätzen (Schritt map).")
     raeume = list(vor["fits"])
     strukturen = {k: rm.struktur_name(b.struktur.get(vor["strukturen"][k], vor["strukturen"][k]),
-                                      wasser=b.wasser, fuehler=b.fuehler, vorlauf=b.vorlauf)
+                                      wasser=b.wasser, fuehler=b.fuehler, vorlauf=b.vorlauf,
+                                      reihe=b.reihe)
                   for k in raeume}
     tot_art = vor.get("totbereich_art", {}) | b.tot_art
     zusatz = {k: tuple(dict.fromkeys(

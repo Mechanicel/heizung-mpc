@@ -129,6 +129,9 @@ _TEILE: dict[str, dict] = {
     # Abklingzeit je Raum, „M1“ einen Satz für alle Räume (eine Hausheizung).
     "M1r": _M1,
     "M1": _M1 | {"gemeinsam": ("a_schub", "tau_schub")},
+    # Heizkörper aus drei Abschnitten in Reihe (Strukturen …3): Das heiße Wasser läuft als
+    # Front durch; keine neue Größe.
+    "R3": {"reihe": True},
 }
 # Bausteine mit einem gemeinsamen Wert für alle Räume → derselbe Baustein mit einem Wert je
 # Raum, auf dem die gemeinsame Schätzung aufbaut (`_baustein`)
@@ -148,7 +151,8 @@ _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus de
          "N13": "Heizkörper gibt mit ΔT^1,3 ab",
          "N124": "Heizkörper gibt mit ΔT^1,24 ab",
          "M1r": "Morgen-Schub der Hausheizung (je Raum)",
-         "M1": "Morgen-Schub der Hausheizung (ein Satz für alle Räume)"}
+         "M1": "Morgen-Schub der Hausheizung (ein Satz für alle Räume)",
+         "R3": "Heizkörper aus drei Abschnitten in Reihe"}
 
 
 def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
@@ -168,6 +172,7 @@ def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
         wasser=any(x.get("wasser", False) for x in t),
         fuehler=any(x.get("fuehler", False) for x in t),
         vorlauf=any(x.get("vorlauf", False) for x in t),
+        reihe=any(x.get("reihe", False) for x in t),
         neue=tuple(dict.fromkeys(z for x in t for z in x.get("neue", ()))),
         gemeinsam=tuple(dict.fromkeys(z for x in t for z in x.get("gemeinsam", ()))),
         fest_raum={k: v for x in t for k, v in x.get("fest_raum", {}).items()},
@@ -201,7 +206,7 @@ def _kombinationen() -> dict[str, tuple[str, ...]]:
     # Raum und gemeinsam, dazu die Zwischenstufen, auf denen die gemeinsamen Schätzungen
     # aufbauen (Zeitkonstante der Fühler und Steigung je Raum)
     for teile in HEIZKURVE_AUF:
-        for kurve in ("A1r", "A1", "M1r", "M1"):
+        for kurve in ("A1r", "A1", "M1r", "M1", "R3"):
             voll = (*teile, kurve)
             erg["+".join(("E1", *voll))] = voll
             vorstufe = tuple(_JE_RAUM.get(n, n) for n in voll)

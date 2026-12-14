@@ -218,9 +218,13 @@ STRUKTUREN: dict[str, Struktur] = {
                   "q_h", "q_a", "q_w"), None),
     )
 }
+REIHE = ("h2", "h3")  # weitere Abschnitte des Heizkörpers in Reihe hinter „h“ (Strukturen …3)
+
+
 def struktur_name(basis: str, wasser: bool = False, fuehler: bool = False, stoer: str = "",
-                  vorlauf: bool = False) -> str:
-    """Name der Struktur mit den Anhängen: 2 = Wasserspeicher, s = Trägheit des Fühlers,
+                  vorlauf: bool = False, reihe: bool = False) -> str:
+    """Name der Struktur mit den Anhängen: 2 = Wasserspeicher, 3 = Heizkörper aus drei
+    Abschnitten in Reihe, s = Trägheit des Fühlers,
     d/dr = Störgrößen-Zustand, v = Vorlauftemperatur als Zustand. `basis` darf selbst schon
     Anhänge tragen."""
     kern_name = basis
@@ -233,9 +237,12 @@ def struktur_name(basis: str, wasser: bool = False, fuehler: bool = False, stoer
             break
     if kern_name.endswith("s") and kern_name[:-1] in STRUKTUREN:
         fuehler, kern_name = True, kern_name[:-1]
+    if kern_name.endswith("3") and kern_name[:-1] in STRUKTUREN:
+        reihe, kern_name = True, kern_name[:-1]
     if kern_name.endswith("2") and kern_name[:-1] in STRUKTUREN:
         wasser, kern_name = True, kern_name[:-1]
-    return (kern_name + ("2" if wasser else "") + ("s" if fuehler else "") + stoer
+    return (kern_name + ("2" if wasser else "") + ("3" if reihe else "")
+            + ("s" if fuehler else "") + stoer
             + ("v" if vorlauf else ""))
 
 
@@ -275,6 +282,22 @@ for _name, _b in list(STRUKTUREN.items()):
         STRUKTUREN[_name + "v"] = Struktur(
             _name + "v", _b.text + ", Vorlauftemperatur als Zustand",
             (*_b.zustaende, "v"), (*_b.parameter, "q_vor", "tau_vor"), _name)
+# Heizkörper aus drei Abschnitten in Reihe (Anhang 3): Das heiße Wasser läuft als Front durch
+# den Heizkörper. Solange sie den Auslauf nicht erreicht hat, bleibt seine ganze Wärme im
+# Heizkörper (sie wächst mit Durchfluss mal Zeit); danach kommt nichts mehr dazu. Ein einzelner
+# durchmischter Speicher flacht dagegen von Anfang an ab. Keine neue Größe: Ladezeit,
+# Abkühlzeit und Kapazität gelten für den ganzen Heizkörper und werden auf die Abschnitte
+# verteilt. Mit trägem Fühler sind es sechs Zustände (so viele rechnet der feste Kern).
+for _basis in ("LHW", "LHWT"):
+    _b = STRUKTUREN[_basis]
+    for _fuehler in (False, True):
+        _name = _basis + "3" + ("s" if _fuehler else "")
+        STRUKTUREN[_name] = Struktur(
+            _name, f"wie {_basis}, Heizkörper aus drei Abschnitten in Reihe"
+            + (", Trägheit des Fühlers" if _fuehler else ""),
+            (*_b.zustaende, *REIHE, *(("s",) if _fuehler else ())),
+            (*_b.parameter, *(("tau_s",) if _fuehler else ())),
+            _basis + ("s" if _fuehler else ""))
 # Hinweis: L ist der Grenzfall von LH mit unendlich schnellem Heizkörper (Randlage);
 # der χ²-Test ist dort nur näherungsweise gültig. Gleiches gilt für Parameter am Rand.
 
@@ -424,8 +447,17 @@ def matrizen(s: Struktur, w: dict[str, float]) -> tuple[np.ndarray, np.ndarray, 
         ih = s.zustaende.index("h")
         k_lade, k_hl = 1.0 / w["tau_lade"], 1.0 / w["tau_hk"]
         k_lh = k_hl * w["r_h"]
-        a0[ih, ih] = -k_hl
-        a0[ih, ia] = k_hl
+        # Heizkörper aus Abschnitten in Reihe (Strukturen …3): Das Wasser läuft von „h“ durch
+        # die weiteren Abschnitte. Jeder hat denselben Anteil an Speicher und Fläche; ein
+        # Abschnitt allein ist der durchmischte Heizkörper wie bisher.
+        kette = [ih, *(s.zustaende.index(z) for z in REIHE if z in s.zustaende)]
+        n_el = len(kette)
+        for i in kette:
+            a0[i, i] = -k_hl
+            a0[i, ia] = k_hl
+        for vorher, i in itertools.pairwise(kette):
+            a1[i, vorher] = n_el * k_lade
+            a1[i, i] = -n_el * k_lade
         # geladen wird das Wasser (zwei Speicher) oder der Heizkörper selbst
         i_lade = s.zustaende.index("x") if "x" in s.zustaende else ih
         if "x" in s.zustaende:
@@ -437,12 +469,12 @@ def matrizen(s: Struktur, w: dict[str, float]) -> tuple[np.ndarray, np.ndarray, 
             a0[ix, ih] = k_xh
             a0[ih, ix] = k_hx
             a0[ih, ih] -= k_hx
-        a1[i_lade, i_lade] = -k_lade
+        a1[i_lade, i_lade] = -n_el * k_lade
         if "v" in s.zustaende:
             # Vorlauftemperatur als Zustand: v · k_lade · (T_Vorlauf − T_Speicher), der
             # Vorlauf kehrt mit tau_vor zum Mittel T_VOR zurück (Eingang 3 ist konstant 1)
             iv = s.zustaende.index("v")
-            a1[i_lade, iv] = k_lade
+            a1[i_lade, iv] = n_el * k_lade
             a0[iv, iv] = -1.0 / w["tau_vor"]
             b[iv, 3] = T_VOR / w["tau_vor"]
             if "s_vor" in w:
@@ -456,9 +488,10 @@ def matrizen(s: Struktur, w: dict[str, float]) -> tuple[np.ndarray, np.ndarray, 
                 b[iv, 3] += w["s_vor"] * T_AUSSEN_BEZUG / w["tau_vor"]
                 b[iv, 5] = -w["s_vor"] / w["tau_vor"]
         else:
-            b[i_lade, 4] = k_lade * T_VOR
-        a0[ia, ih] = k_lh
-        a0[ia, ia] -= k_lh
+            b[i_lade, 4] = n_el * k_lade * T_VOR
+        for i in kette:
+            a0[ia, i] = k_lh / n_el
+            a0[ia, ia] -= k_lh / n_el
     else:
         b[ia, 4] = w["p_heiz"]
     if "w" in s.zustaende:
@@ -531,7 +564,7 @@ def rauschen(s: Struktur, w: dict[str, float]) -> np.ndarray:
     hat keines (seine Unsicherheit ist das Messrauschen)."""
     return np.array([0.0 if z == "s" else
                      w[{"h": "q_h", "a": "q_a", "w": "q_w", "d": "q_d", "x": "q_h",
-                        "v": "q_vor"}[z]]
+                        "h2": "q_h", "h3": "q_h", "v": "q_vor"}[z]]
                      for z in s.zustaende])
 
 
@@ -543,7 +576,7 @@ VAR_VOR0 = 7.0 ** 2
 
 def anfangs_kovarianz(s: Struktur) -> np.ndarray:
     return np.diag([{"h": 25.0, "a": 0.25, "w": 4.0, "d": VAR_D0, "x": 25.0, "s": 0.25,
-                     "v": VAR_VOR0}[z] for z in s.zustaende])
+                     "h2": 25.0, "h3": 25.0, "v": VAR_VOR0}[z] for z in s.zustaende])
 
 
 def anfangszustand(s: Struktur, t0: float) -> np.ndarray:

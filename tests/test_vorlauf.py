@@ -285,3 +285,80 @@ def test_baustein_morgen_schub_in_den_kombinationen() -> None:
     assert gemeinsam.basis == "E1+E3u+H0b+M1r"
     assert set(gemeinsam.gemeinsam) == {"tau_s", "a_schub", "tau_schub"}
     assert hp.BAUSTEINE["E1+M1"].basis == "E1+M1r"
+
+
+# ---------------------------------------------------------------- Heizkörper in Reihe (…3)
+
+
+def test_heizkoerper_in_reihe_strukturen_und_matrizen() -> None:
+    """Drei Abschnitte in Reihe: gleiche Größen wie der durchmischte Heizkörper. Sind alle
+    Abschnitte gleich warm, ändert sich die Luft genau wie dort; die Wärme im Heizkörper
+    insgesamt wächst wie dort, solange der Auslauf noch kalt ist."""
+    s3, s1 = rm.STRUKTUREN["LHWT3s"], rm.STRUKTUREN["LHWTs"]
+    assert s3.zustaende == ("h", "a", "w", "h2", "h3", "s") and s3.parameter == s1.parameter
+    assert s3.vorgaenger == "LHWTs" and s3.mess == 5 and s3.luft == 1
+    assert rm.struktur_name("LHWTs", reihe=True) == "LHWT3s"
+    assert rm.struktur_name("LHWT3", fuehler=True) == "LHWT3s"
+    assert rm.struktur_name("LHW", reihe=True) == "LHW3" and rm.struktur_name("LHWT3s") == "LHWT3s"
+    w = _werte(tau_lade=6.0, tau_hk=40.0, r_h=0.2)
+    a0, a1, b = rm.matrizen(s1, w)
+    c0, c1, d = rm.matrizen(s3, w)
+    kette = [s3.zustaende.index(z) for z in ("h", "h2", "h3")]
+    rest1 = [s1.zustaende.index(z) for z in ("a", "w", "s")]
+    rest3 = [s3.zustaende.index(z) for z in ("a", "w", "s")]
+    v = 0.7
+    ein = np.array([2.0, 0.1, 0.8, 1.0, v, 18.0])
+    # alle Abschnitte auf derselben Temperatur: Luft, Wand, Fühler wie im Modell mit einem
+    x1 = np.array([32.0, 19.0, 18.5, 18.9])  # h, a, w, s
+    x3 = np.array([32.0, 19.0, 18.5, 32.0, 32.0, 18.9])
+    dx1 = (a0 + v * a1) @ x1 + b @ ein
+    dx3 = (c0 + v * c1) @ x3 + d @ ein
+    np.testing.assert_allclose(dx3[rest3], dx1[rest1], rtol=0, atol=1e-12)
+    # … und die mittlere Heizkörpertemperatur ändert sich wie dort
+    assert dx3[kette].mean() == pytest.approx(dx1[0], abs=1e-12)
+    # Front: Nur der erste Abschnitt bekommt Vorlauf, die folgenden das Wasser des vorigen
+    kalt = np.array([18.0, 18.0, 18.0, 18.0, 18.0, 18.0])
+    lade = (c0 + v * c1) @ kalt + d @ ein
+    assert lade[kette[0]] == pytest.approx(3 * v * (rm.T_VOR - 18.0) / 6.0)
+    assert lade[kette[1]] == pytest.approx(0.0, abs=1e-12) and lade[kette[2]] == 0.0
+    assert rm.rauschen(s3, w)[kette[2]] == w["q_h"] and rm.anfangs_kovarianz(s3)[3, 3] == 25.0
+    # die bisherigen Strukturen rechnen unverändert (ein Abschnitt)
+    assert rm.matrizen(s1, w)[1][0, 0] == -1.0 / 6.0
+    assert rm.matrizen(s1, w)[2][0, 4] == pytest.approx(rm.T_VOR / 6.0, rel=1e-15)
+
+
+def test_heizkoerper_in_reihe_laedt_erst_gleichmaessig_dann_gar_nicht() -> None:
+    """Dauerhaft offenes Ventil ohne Abgabe an die Luft: Die Wärme im Heizkörper wächst erst
+    gleichmäßig mit der Zeit und ist nach einer Füllzeit bei gut drei Vierteln; der durchmischte
+    Heizkörper flacht von Anfang an ab und ist nach derselben Zeit erst bei 63 %."""
+    from scipy.linalg import expm
+
+    w = _werte(tau_lade=6.0, tau_hk=1e9, r_h=0.2)
+    anteil = {}
+    for name in ("LHWT", "LHWT3"):
+        s = rm.STRUKTUREN[name]
+        a0, a1, b = rm.matrizen(s, w)
+        n = len(s.zustaende)
+        kette = [s.zustaende.index(z) for z in ("h", "h2", "h3") if z in s.zustaende]
+        ein = np.array([18.0, 0.0, 0.0, 1.0, 1.0, 18.0])
+        voll = np.zeros((n + 1, n + 1))  # Zustand und konstanter Eingang in einer Matrix
+        voll[:n, :n] = a0 + a1
+        voll[:n, n] = b @ ein
+        x0 = np.r_[np.full(n, 18.0), 1.0]
+        anteil[name] = [float(((expm(voll * t) @ x0)[kette].mean() - 18.0) / (rm.T_VOR - 18.0))
+                        for t in (1.5, 3.0, 6.0, 12.0)]
+    einer, reihe = anteil["LHWT"], anteil["LHWT3"]
+    assert einer[2] == pytest.approx(1 - np.exp(-1.0), abs=1e-6)
+    assert reihe[0] == pytest.approx(0.25, abs=0.03) and reihe[1] == pytest.approx(0.5, abs=0.06)
+    assert reihe[2] > 0.75 > einer[2] and reihe[3] > 0.95
+    assert reihe[1] > einer[1] + 0.05
+
+
+def test_baustein_heizkoerper_in_reihe() -> None:
+    for name in ("E1+R3", "E1+E3b+R3", "E1+H0b+R3", "E1+H0bg+R3", "E1+E3u+H0b+R3",
+                 "E1+E3u+H0bg+R3"):
+        assert name in kd.KOMBINATIONEN, name
+    b = hp.BAUSTEINE["E1+E3u+H0bg+R3"]
+    assert b.reihe and b.fuehler and not b.vorlauf and b.basis == "E1+E3u+H0b+R3"
+    assert hp.BAUSTEINE["E1+R3"].basis == "E1" and not hp.BAUSTEINE["E1+R3"].neue
+    assert not hp.BAUSTEINE["E1+E3u+H0bg"].reihe
