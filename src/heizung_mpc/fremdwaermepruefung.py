@@ -54,6 +54,8 @@ V_BASIS = hp.V_BASIS
 TEXT = {
     "Basis+K1": "Ventilkennlinie mit Sättigung statt u^γ",
     "Basis+K2": "γ mit gemeinsamem Prior für alle Räume",
+    "Basis+K1f": "Arbeitszimmer: Kennlinie mit Sättigung, u_s fest auf dem Wert aus allen Tagen",
+    "Basis+K1m": "Arbeitszimmer: Kennlinie mit Sättigung, u_s fest auf dem Median des Walk-Forward",
     "Basis+W1": "Tagesprofil der Fremdwärme je Raum (Fourier-Terme und konstante Zusatzwärme)",
     "Basis+W1e": "wie W1, eigenes Profil am Wochenende",
     "Basis+W2": "Störzustand mit Rückkehr zu 0 (OU), Rauschen der Wand fest",
@@ -63,6 +65,10 @@ VARIANTEN = tuple(TEXT)
 # um höchstens rund 0,1 K je Stunde (0,01 K je √min entspricht 0,08 K in einer Stunde und
 # 0,4 K an einem Tag).
 Q_W_FEST = 0.01
+# K1 mit festem `u_s` (nur die genannten Räume, die anderen wie „Basis“): Werte vom 14.12. –
+# „K1f“ aus der Schätzung auf allen Tagen (enthält die Testtage, also kein unabhängiger Test),
+# „K1m“ der Median der zehn Testtage des Walk-Forward (dort fast linear).
+K1_FEST = {"Basis+K1f": {"AZ": 0.39}, "Basis+K1m": {"AZ": 2.46}}
 Q_D_START, TAU_D_START = 3e-4, 240.0
 ERWARTUNG_TAU_HK = (20.0, 45.0)  # min, wie in der Modelltabelle
 RAUSCHEN = ("q_h", "q_a", "q_w")
@@ -99,6 +105,10 @@ def rezepte(name: str) -> dict[str, Rezept]:
             neu = dataclasses.replace(r, zusatz=(*r.zusatz, "u_s"),
                                       start=r.start | {"u_s": 0.5, "gamma": 1.0},
                                       fest=(*r.fest, "gamma"))
+        elif name in K1_FEST:
+            neu = r if k not in K1_FEST[name] else dataclasses.replace(
+                r, start=r.start | {"u_s": K1_FEST[name][k], "gamma": 1.0},
+                fest=(*r.fest, "gamma", "u_s"))
         elif name == "Basis+K2":
             neu = dataclasses.replace(r, start=r.start | {"prior_gamma_gem": mitte})
         elif name in ("Basis+W1", "Basis+W1e"):

@@ -257,3 +257,19 @@ def test_bericht_aus_abgelegten_werten_und_pulsen(tmp_path, monkeypatch) -> None
     assert "| Basis | alle | bis 40 % | 3 | -0,25 K |" in text
     assert f"| {fp.V_RASTER} | WZ | bis 40 % | 1 | -0,40 K | – |" in text
     assert text.index(fp.V_RASTER + " | alle") < text.index("| Basis | alle")
+
+
+def test_k1_mit_festem_u_s_nur_im_genannten_raum() -> None:
+    """„K1f“/„K1m“: sättigende Kennlinie mit festem `u_s` nur im Arbeitszimmer, die anderen
+    Räume rechnen wie „Basis“ (nur der Name der Variante ist ein anderer)."""
+    basis = fp.rezepte(fp.V_BASIS)
+    for name, werte in fp.K1_FEST.items():
+        rz = fp.rezepte(name)
+        assert {r.name for r in rz.values()} == {name}
+        for k, r in rz.items():
+            if k in werte:
+                assert r.start["u_s"] == werte[k] and r.start["gamma"] == 1.0
+                assert {"gamma", "u_s"} <= set(r.fest) and "u_s" not in r.zusatz
+            else:
+                assert "u_s" not in r.start and r.fest == basis[k].fest
+                assert r.start == basis[k].start and r.struktur == basis[k].struktur
