@@ -273,6 +273,53 @@ def test_heizkoerper_exponent_wirkt_auch_mit_traegem_fuehler() -> None:
     assert np.isfinite(ll_nl) and ll_nl != ll_lin
 
 
+def test_heizkoerper_exponent_ablage_aendert_keine_zahl() -> None:
+    """Bei geschlossenem Ventil kommen F, G aus einer Ablage je Stufe von m. Gegenprobe: der
+    freie Lauf Minute für Minute ohne Ablage gerechnet ergibt dieselbe Vorhersage."""
+    from heizung_mpc.modell.kalman import diskretisiere
+    from heizung_mpc.modell.raumdaten import RaumDaten
+    from heizung_mpc.modell.schaetzung import Modell
+
+    idx = pd.date_range("2030-01-01 10:00", periods=500, freq="min", tz="Europe/Berlin")
+    n = len(idx)
+    u = np.zeros(n)
+    u[100:130] = 0.8
+    u[200:204] = 0.4
+    y = np.full(n, np.nan)
+    y[:100:20] = 18.0
+    d = RaumDaten("WZ", idx, u, np.full(n, 2.0), np.zeros(n),
+                  (idx.hour * 60 + idx.minute).to_numpy(float), y, np.full(n, 0.07),
+                  np.ones(n, bool), np.full(n, 18.0), pd.DataFrame(index=idx), np.zeros(n),
+                  np.full(n, 18.0))
+    s = rm.STRUKTUREN["LHWs"]
+    w = rm.startwerte() | {"tau_hk": 30.0, "r_h": 0.1, "tau_s": 2.0, "hk_exp": 1.3}
+    m = Modell(s, w)
+    start, hmax = 95, 300
+    mu, _ = m.vorhersage(d, np.array([start]), False, np.arange(1, hmax + 1))
+    (_ll, _n, xs, _ps, _i, _sv), a_arr = m.lauf(d, np.zeros(n, bool), True)
+    a0, a1, b = m.kern()
+    v = rm.stellgroesse(w["gamma"], m.u(d), a_arr)
+    a_st, ta, il, ih = m.a_steig(d, a_arr), m.t_aussen(d), s.luft, 0
+    x = xs[start].copy()
+    soll = []
+    for k in range(hmax):
+        i = start + k
+        dt = max(abs(x[ih] - x[il]), rm.DT_MIN)
+        faktor = np.round((dt / rm.DT_REF) ** 0.3 * rm.M_STUFEN) / rm.M_STUFEN
+        a = a0 + v[i] * a1
+        k_hl, k_lh = a0[ih, il], a0[il, ih]
+        a[ih, ih] -= (faktor - 1.0) * k_hl
+        a[ih, il] += (faktor - 1.0) * k_hl
+        a[il, ih] += (faktor - 1.0) * k_lh
+        a[il, il] -= (faktor - 1.0) * k_lh
+        f, g = diskretisiere(a)
+        ein = np.array([ta[i], d.sonne[i], a_st[i], 1.0, v[i], m.nachbarn(d)[start]])
+        x = f @ x + g @ (b @ ein)
+        soll.append(x[s.mess])
+    np.testing.assert_allclose(mu[0], np.array(soll), rtol=0, atol=1e-9)
+    assert (np.array(soll)[40:] != np.array(soll)[39:-1]).all()  # der Lauf steht nicht still
+
+
 @njit
 def _a_ohne_abkuerzung(minute_tag, p_start, p_ende, tau_ab, tau_an, c1, s1, c2, s2):
     """a(t) genau nach der Beschreibung von `hausheizung_verlauf`: jede Minute mit allen

@@ -874,10 +874,34 @@ def _kopplung(x, ia, hk_exp):
     return np.round((dt / DT_REF) ** (hk_exp - 1.0) * M_STUFEN) / M_STUFEN
 
 
+# Bei geschlossenem Ventil (v = 0, die allermeisten Minuten) hängen F, G nur noch von der Stufe
+# von m ab. Sie werden je Aufruf eines Kerns einmal je Stufe gerechnet und dann abgelegt –
+# dieselben Zahlen wie ohne Ablage, aber ohne ein Matrix-Exponential je Minute, während der
+# Heizkörper abkühlt. Stufen jenseits der Ablage (m ≥ M_ABLAGE / M_STUFEN) werden wie bisher
+# jedes Mal gerechnet.
+M_ABLAGE = 512
+
+
 @njit(cache=True, nogil=True)
-def _fg_nl(a0, a1, v, m, ia, a_eff, f, g):
-    """F, G für A₀ + v·A₁ mit um m skalierter Kopplung Heizkörper ↔ Luft (ohne Stützstellen)."""
+def _cache_zu(nz, nl):
+    """Leere Ablage für F, G bei geschlossenem Ventil je Stufe von m (ohne Exponent: leer)."""
+    k = M_ABLAGE if nl else 1
+    return (np.zeros((k, nz, nz)), np.zeros((k, nz, nz)), np.zeros(k, dtype=np.bool_))
+
+
+@njit(cache=True, nogil=True)
+def _fg_nl(a0, a1, v, m, ia, a_eff, f, g, zu):
+    """F, G für A₀ + v·A₁ mit um m skalierter Kopplung Heizkörper ↔ Luft (ohne Stützstellen
+    über v; bei v = 0 aus der Ablage `zu` je Stufe von m)."""
     nz = a0.shape[0]
+    f_zu, g_zu, ok = zu
+    stufe = int(np.round(m * M_STUFEN)) if v == 0.0 else -1
+    if 0 <= stufe < ok.shape[0] and ok[stufe]:
+        for r in range(nz):
+            for c in range(nz):
+                f[r, c] = f_zu[stufe, r, c]
+                g[r, c] = g_zu[stufe, r, c]
+        return
     for r in range(nz):
         for c in range(nz):
             a_eff[r, c] = a0[r, c] + v * a1[r, c]
@@ -892,6 +916,12 @@ def _fg_nl(a0, a1, v, m, ia, a_eff, f, g):
         for c in range(nz):
             f[r, c] = fi[r, c]
             g[r, c] = gi[r, c]
+    if 0 <= stufe < ok.shape[0]:
+        for r in range(nz):
+            for c in range(nz):
+                f_zu[stufe, r, c] = fi[r, c]
+                g_zu[stufe, r, c] = gi[r, c]
+        ok[stufe] = True
 
 
 @njit(cache=True, nogil=True)
@@ -940,6 +970,7 @@ def kalman_lauf(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, y, 
     v_alt = np.nan
     ja = ia if il < 0 else il  # Zustand der Luft (mit trägem Fühler nicht der gemessene)
     nl = hk_exp != 1.0 and ja > 0  # nichtlinearer Heizkörper (nur mit Zustand „h“)
+    zu = _cache_zu(nz, nl)
     m_alt = np.nan
     a_eff = np.empty((nz, nz))
     ll = 0.0
@@ -949,7 +980,7 @@ def kalman_lauf(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, y, 
             if nl:
                 m_k = _kopplung(x, ja, hk_exp)
                 if v[i - 1] != v_alt or m_k != m_alt:
-                    _fg_nl(a0, a1, v[i - 1], m_k, ja, a_eff, f, g)
+                    _fg_nl(a0, a1, v[i - 1], m_k, ja, a_eff, f, g, zu)
                     v_alt = v[i - 1]
                     m_alt = m_k
             elif v[i - 1] != v_alt:
@@ -1026,6 +1057,7 @@ def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t
     eigen = v_eigen.shape[0] > 0
     ja = ia if il < 0 else il
     nl = hk_exp != 1.0 and ja > 0
+    zu = _cache_zu(nz, nl)
     m_alt = np.nan
     a_eff = np.empty((nz, nz))
     for j in range(starts.shape[0]):
@@ -1043,7 +1075,7 @@ def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t
             if nl:
                 m_k = _kopplung(x, ja, hk_exp)
                 if vi != v_alt or m_k != m_alt:
-                    _fg_nl(a0, a1, vi, m_k, ja, a_eff, f, g)
+                    _fg_nl(a0, a1, vi, m_k, ja, a_eff, f, g, zu)
                     v_alt = vi
                     m_alt = m_k
             elif vi != v_alt:
@@ -1121,11 +1153,12 @@ def simuliere_rauschen(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_
     luft = np.empty(n)
     ja = ia if il < 0 else il
     nl = hk_exp != 1.0 and ja > 0
+    zu = _cache_zu(nz, nl)
     a_eff = np.empty((nz, nz))
     for i in range(n):
         luft[i] = x[ia]
         if nl:
-            _fg_nl(a0, a1, v[i], _kopplung(x, ja, hk_exp), ja, a_eff, f, g)
+            _fg_nl(a0, a1, v[i], _kopplung(x, ja, hk_exp), ja, a_eff, f, g, zu)
         else:
             _fg_in(a0, a1, v[i], cache, f, g)
         ein[0] = t_aussen[i]
