@@ -56,6 +56,9 @@ SD_GAMMA = math.log(1.3)
 SD_UM_NULL = {"g_sonne": 0.5 / 60, "k_steig": 1.0 / 60, "k_fest": 0.5 / 60, "k_nw": 0.5 / 60,
               # Lüften: bei 15 K Unterschied etwa 0,1 K/min Abfall → um 0,007 je Minute
               "k_fenster": 0.01,
+              # Heizkurve: übliche Heizkurven heben den Vorlauf um 1 bis 2 K je Kelvin
+              # kälter; ohne Information aus den Daten bleibt es bei 0 (fester Vorlauf)
+              "s_vor": 2.0,
               # Tagesprofil der Fremdwärme: je Fourier-Term bis etwa 0,5 K/h
               **{n: 0.5 / 60 for n in (*rm.FREMD, *rm.FREMD_WE)}}
 

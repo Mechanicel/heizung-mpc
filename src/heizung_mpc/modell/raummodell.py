@@ -52,6 +52,9 @@ from .kalman import (
 )
 
 T_VOR = 50.0  # °C, fest: legt nur den Maßstab von T_h fest
+# Heizkurve (`s_vor`): Bei dieser Außentemperatur steht der Vorlauf auf T_VOR. Der Wert legt nur
+# fest, bei welchem Wetter die übrigen Größen gelten (Mittel der Daten seit Ende November: +1 °C).
+T_AUSSEN_BEZUG = 1.0
 MAX_ABSCHNITTE = 12  # Kalibrier-Abschnitte je Raum mit eigenem Totbereich
 # Annahme (nicht geschätzt): Die Totbereiche der Abschnitte streuen um den Raumwert mit dieser
 # Standardabweichung (5 Prozentpunkte). Nach einer neuen Kalibrierung gilt der Raumwert.
@@ -149,6 +152,10 @@ PARAMETER: tuple[Param, ...] = (
     # Vorlauftemperatur einzelner Aufheiz-Episoden im Wohnzimmer auseinander.
     Param("q_vor", 1e-3, 3.0, True, 0.37, "K/√min", "Rauschen Vorlauftemperatur"),
     Param("tau_vor", 30.0, 1e4, True, 720.0, "min", "Rückkehr der Vorlauftemperatur zum Mittel"),
+    # Heizkurve (nur in den Strukturen …v, nur wenn ausdrücklich geschätzt): Das Mittel, zu dem
+    # der Vorlauf zurückkehrt, folgt der Außentemperatur – T_VOR + s_vor · (T_AUSSEN_BEZUG −
+    # T_außen). 0 = fest T_VOR wie bisher. In Kelvin des Modell-Vorlaufs je Kelvin kälter.
+    Param("s_vor", -2.0, 6.0, False, 0.0, "K/K", "Heizkurve: Vorlauf je Kelvin kälter draußen"),
 )
 NAMEN = tuple(p.name for p in PARAMETER)
 _NR = {n: i for i, n in enumerate(NAMEN)}  # Stelle jedes Parameters in PARAMETER
@@ -277,7 +284,7 @@ GRENZEN_WEIT: dict[str, tuple[float, float]] = {
     "k_nb": (0.0, 0.3), "k_nw": (0.0, 0.2), "k_fest": (0.0, 0.05),
     "q_h": (1e-4, 10.0), "q_a": (1e-4, 1.0), "q_w": (1e-6, 1.0),
     "q_d": (1e-7, 0.05), "tau_d": (5.0, 1e5), "k_fenster": (0.0, 0.2),
-    "q_vor": (1e-4, 10.0), "tau_vor": (10.0, 1e5),
+    "q_vor": (1e-4, 10.0), "tau_vor": (10.0, 1e5), "s_vor": (-5.0, 15.0),
     "tau_wk": (0.1, 600.0), "r_x": (0.005, 200.0), "s_n": (0.2, 20.0), "s_m": (0.005, 200.0),
     "tz_fluss": (0.0, 30.0), "tau_s": (0.1, 240.0), "u_s": (0.02, 20.0),
     **{n: (-0.05, 0.05) for n in (*FREMD, *FREMD_WE)},
@@ -374,7 +381,7 @@ def ableitung_wert_nach_z(name: str, wert: float) -> float:
 # nur vorhanden, wenn ausdrücklich geschätzt
 OPTIONAL = ("steig_verz", "tau_steig", *(f"u0_d{j}" for j in range(MAX_ABSCHNITTE)),
             "q_d", "tau_d", "kal_dauer", "k_fenster", "f_lw", "tau_wk", "r_x", "f_str", "s_n",
-            "s_m", "tz_fluss", "tau_s", "u_s", *FREMD, *FREMD_WE, "q_vor", "tau_vor")
+            "s_m", "tz_fluss", "tau_s", "u_s", *FREMD, *FREMD_WE, "q_vor", "tau_vor", "s_vor")
 
 
 def startwerte() -> dict[str, float]:
@@ -431,6 +438,16 @@ def matrizen(s: Struktur, w: dict[str, float]) -> tuple[np.ndarray, np.ndarray, 
             a1[i_lade, iv] = k_lade
             a0[iv, iv] = -1.0 / w["tau_vor"]
             b[iv, 3] = T_VOR / w["tau_vor"]
+            if "s_vor" in w:
+                # Heizkurve: Das Mittel folgt der Außentemperatur. Sie kommt über Eingang 5
+                # (sonst die Nachbarräume, `Modell.nachbarn`): Eingang 0 trägt beim Lüften
+                # und mit Fremdwärme-Profil eine veränderte Außentemperatur und würde den
+                # Vorlauf bei jedem Lüften verstellen.
+                if k_nb:
+                    raise ValueError("Heizkurve (s_vor) und Nachbarkopplung (k_nb) teilen "
+                                     "sich einen Eingang – nur eines von beiden.")
+                b[iv, 3] += w["s_vor"] * T_AUSSEN_BEZUG / w["tau_vor"]
+                b[iv, 5] = -w["s_vor"] / w["tau_vor"]
         else:
             b[i_lade, 4] = k_lade * T_VOR
         a0[ia, ih] = k_lh

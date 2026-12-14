@@ -90,7 +90,7 @@ def simuliere(d: RaumDaten, m: Modell, soll: np.ndarray, seed: int) -> RaumDaten
     luft = np.empty(n)
     fuehler = np.empty(n)
     heizt = False
-    nb = d.nachbarn()
+    nb = m.nachbarn(d)
     for i in range(n):
         luft[i] = x[ia]
         fuehler[i] = np.round(x[ia] / 0.2) * 0.2

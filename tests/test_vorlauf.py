@@ -2,6 +2,8 @@
 auf seinem Mittel steht; der Filter lernt eine andere Vorlauftemperatur aus den Pulsen
 (synthetische Daten)."""
 
+import dataclasses
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -133,3 +135,109 @@ def test_baustein_v1_in_den_kombinationen() -> None:
     assert "q_vor" not in v2.neue and "q_vor" not in v2.start
     assert hp.BAUSTEINE["E1+E3u+H0bg+V2"].basis == "E1+E3u+H0b+V2"
     assert not hp.BAUSTEINE["E1+E3u+H0b+V1"].fest
+
+
+# ---------------------------------------------------------------- Heizkurve (s_vor)
+
+
+def test_heizkurve_vorlauf_folgt_der_aussentemperatur() -> None:
+    """Mit `s_vor` kehrt der Vorlauf zu T_VOR + s_vor · (Bezug − außen) zurück. Die
+    Außentemperatur kommt über Eingang 5; alles andere im Modell bleibt, wie es ist."""
+    s = rm.STRUKTUREN["LHWTsv"]
+    w = _werte(tau_vor=180.0, s_vor=1.5)
+    a0, a1, b = rm.matrizen(s, w)
+    o0, o1, ob = rm.matrizen(s, _werte(tau_vor=180.0))
+    iv = s.zustaende.index("v")
+    assert np.array_equal(a0, o0) and np.array_equal(a1, o1)
+    assert np.array_equal(np.delete(b, iv, axis=0), np.delete(ob, iv, axis=0))
+    # Eingang 0 trägt beim Lüften eine veränderte Außentemperatur: nicht für den Vorlauf
+    assert b[iv, 0] == 0.0 and b[iv, 5] == pytest.approx(-1.5 / 180.0)
+    x = np.r_[np.full(len(s.zustaende) - 1, 19.0), rm.T_VOR]
+
+    def aenderung(aussen: float) -> float:
+        ein = np.array([aussen, 0.0, 1.0, 1.0, 0.5, aussen])
+        return float(((a0 + 0.5 * a1) @ x + b @ ein)[iv])
+
+    assert abs(aenderung(rm.T_AUSSEN_BEZUG)) < 1e-12  # beim Bezug: Vorlauf bleibt auf T_VOR
+    assert aenderung(rm.T_AUSSEN_BEZUG - 4.0) == pytest.approx(1.5 * 4.0 / 180.0)
+    assert aenderung(rm.T_AUSSEN_BEZUG + 4.0) == pytest.approx(-1.5 * 4.0 / 180.0)
+    # die Nachbarkopplung nutzt denselben Eingang: beides zusammen gibt es nicht
+    with pytest.raises(ValueError, match="s_vor"):
+        rm.matrizen(s, w | {"k_nb": 0.002})
+    assert "s_vor" in rm.OPTIONAL and "s_vor" not in rm.startwerte()
+    assert rm.grenzen("s_vor")[0] < 0.0 < rm.grenzen("s_vor")[1]
+
+
+def _kalt(aussen: float, fenster: tuple[int, int] | None = None) -> RaumDaten:
+    d = _daten()
+    df = d.df
+    if fenster:
+        offen = np.zeros(N, bool)
+        offen[fenster[0]:fenster[1]] = True
+        df = df.assign(fenster_offen=pd.array(offen, dtype="boolean"))
+    return dataclasses.replace(d, t_aussen=np.full(N, aussen), df=df)
+
+
+def test_heizkurve_eingang_ist_die_unveraenderte_aussentemperatur() -> None:
+    """Der Vorlauf läuft auf den Wert der Heizkurve und bleibt dort, auch wenn gelüftet wird
+    (über Eingang 0 würde ein Lüften den Vorlauf um viele Kelvin verstellen)."""
+    s = rm.STRUKTUREN["LHWTv"]
+    w = _werte(tau_vor=180.0, q_vor=1e-3, s_vor=1.5, k_fenster=0.02)
+    d = _kalt(-1.0, fenster=(500, 506))
+    m = Modell(s, w)
+    assert m.heizkurve() and m.nachbarn(d) is d.t_aussen
+    assert not Modell(s, _werte()).heizkurve()
+    assert Modell(s, _werte()).nachbarn(d) is not d.t_aussen
+    assert not Modell(rm.STRUKTUREN["LHWT"], w).heizkurve()  # ohne Vorlauf-Zustand wirkungslos
+    assert np.abs(m.t_aussen(d)[500:506] - d.t_aussen[500:506]).min() > 50.0  # Lüften-Eingang
+    xs = m.lauf(d, np.zeros(N, bool), True)[0][2]
+    iv = s.zustaende.index("v")
+    ziel = rm.T_VOR + 1.5 * (rm.T_AUSSEN_BEZUG + 1.0)
+    # kein Sprung beim Lüften: Über Eingang 0 wären es rund 10 K je Minute; was bleibt, ist
+    # die Korrektur des Filters aus den Meldungen (hier 0,2 K)
+    assert np.abs(np.diff(xs[495:515, iv])).max() < 0.5
+    assert abs(xs[-1, iv] - ziel) < 0.3
+
+
+def test_heizkurve_kaelter_draussen_heizt_staerker_und_die_schaetzung_sieht_es() -> None:
+    """Strecke mit Heizkurve bei −5 °C: Derselbe Puls bringt mehr als mit festem Vorlauf, und
+    die Likelihood zieht das Modell mit Heizkurve dem ohne vor."""
+    s = rm.STRUKTUREN["LHWTv"]
+    w = _werte(tau_lade=4.0, tau_hk=30.0, r_h=0.12, tau_la=600.0, tau_lw=40.0, r_w=6.0,
+               totzeit=2.0, q_h=0.05, q_a=0.02, q_w=0.02, tau_vor=180.0, q_vor=1e-3)
+    still = {"q_h": 0.0, "q_a": 0.0, "q_w": 0.0, "q_vor": 0.0}
+    kalt = _kalt(-5.0)
+    mit = dg.simulierte_daten(kalt, Modell(s, w | still | {"s_vor": 2.0}), 0)
+    ohne = dg.simulierte_daten(kalt, Modell(s, w | still | {"s_vor": 0.0}), 0)
+    # langer Puls ab Minute 700: Vorlauf dann rund 16 K über T_VOR
+    hub = lambda d: np.nanmax(d.fuehler[700:760]) - d.fuehler[699]
+    assert hub(mit) > hub(ohne) + 0.4
+    # beim Bezug ändert die Heizkurve nichts
+    bezug = _kalt(rm.T_AUSSEN_BEZUG)
+    gleich = [dg.simulierte_daten(bezug, Modell(s, w | still | {"s_vor": sv}), 0).fuehler
+              for sv in (0.0, 2.0)]
+    np.testing.assert_array_equal(gleich[0], gleich[1])
+    alle = np.ones(N, bool)
+    ll = {sv: Modell(s, w | {"s_vor": sv}).log_likelihood(mit, alle) for sv in (0.0, 2.0)}
+    assert ll[2.0] > ll[0.0] + 5.0
+
+
+def test_baustein_heizkurve_in_den_kombinationen() -> None:
+    for name in ("E1+A1r", "E1+A1", "E1+E3b+A1r", "E1+E3b+A1", "E1+H0b+A1r", "E1+H0bg+A1r",
+                 "E1+H0bg+A1", "E1+E3u+H0b+A1r", "E1+E3u+H0bg+A1r", "E1+E3u+H0bg+A1"):
+        assert name in kd.KOMBINATIONEN, name
+    je_raum = hp.BAUSTEINE["E1+E3u+H0b+A1r"]
+    assert je_raum.vorlauf and je_raum.fuehler and je_raum.basis == "E1"
+    assert je_raum.zusatz == ("k_fenster", "s_vor") and "s_vor" in je_raum.neue
+    assert je_raum.fest == {"q_vor": kd.Q_HEIZKURVE, "tau_vor": kd.TAU_HEIZKURVE}
+    assert "s_vor" not in je_raum.gemeinsam
+    # gemeinsame Größen bauen auf der Schätzung je Raum auf
+    assert hp.BAUSTEINE["E1+E3u+H0bg+A1r"].basis == "E1+E3u+H0b+A1r"
+    gemeinsam = hp.BAUSTEINE["E1+E3u+H0bg+A1"]
+    assert gemeinsam.basis == "E1+E3u+H0b+A1r" and set(gemeinsam.gemeinsam) == {"tau_s", "s_vor"}
+    assert hp.BAUSTEINE["E1+A1"].basis == "E1+A1r" and hp.BAUSTEINE["E1+A1r"].basis == "E1"
+    assert hp.BAUSTEINE["E1+E3b+A1"].basis == "E1+E3b+A1r"
+    # die bisherigen Kombinationen bleiben, wie sie waren
+    assert hp.BAUSTEINE["E1+E3u+H0bg"].basis == "E1+E3u+H0b"
+    assert not hp.BAUSTEINE["E1+E3u+H0bg"].vorlauf and not hp.BAUSTEINE["E1+E3u+H0b+V1"].fest
+    assert kd.zaehlt("E1+E3u+H0bg+A1", "WZ") and not kd.zaehlt("E1+E3u+H0bg+A1", "SZ")

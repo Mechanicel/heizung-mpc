@@ -353,7 +353,7 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
     gamma = m.werte["gamma"]
     a0, a1, b = m.kern()
     q = rm.rauschen(m.struktur, m.werte)
-    feste = (m.a_steig(ext, a_arr), m.t_aussen(ext), ext.sonne, ext.nachbarn())
+    feste = (m.a_steig(ext, a_arr), m.t_aussen(ext), ext.sonne, m.nachbarn(ext))
     gerechnet = [0]
 
     def rechne(beginn: np.ndarray, oeffnung: np.ndarray, dauer: np.ndarray):

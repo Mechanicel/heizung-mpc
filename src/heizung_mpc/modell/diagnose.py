@@ -162,7 +162,7 @@ def simulierte_daten(d: RaumDaten, m: Modell, seed: int) -> RaumDaten:
         luft = _simuliere_mit_fenster(d, m, a0, a1, b, a_arr, q, rausch)
     else:
         luft = rm.simuliere_rauschen(a0, a1, b, s.mess, m.werte["gamma"], m.u(d), a_arr,
-                                     m.a_steig(d, a_arr), m.t_aussen(d), d.sonne, d.nachbarn(),
+                                     m.a_steig(d, a_arr), m.t_aussen(d), d.sonne, m.nachbarn(d),
                                      rm.anfangszustand(s, d.t0), q, rausch, m.hk_exp)
     # Meldung liegt an der Stufengrenze: steigend um den Versatz zu hoch gemeldet (Rundung)
     fuehler = pd.Series(np.round(luft / 0.2) * 0.2, index=d.index)
@@ -182,7 +182,7 @@ def _simuliere_mit_fenster(d: RaumDaten, m: Modell, a0, a1, b, a_arr, q, rausch)
     s = m.struktur
     a0_o, b_o = rm.matrizen_offen(s, m.werte, a0, b)
     v = rm.stellgroesse(m.werte["gamma"], m.u(d), a_arr)
-    a_st, nb, offen = m.a_steig(d, a_arr), d.nachbarn(), m.fenster(d)
+    a_st, nb, offen = m.a_steig(d, a_arr), m.nachbarn(d), m.fenster(d)
     ta_zu, ta_offen = m.t_aussen(d), m.t_aussen_offen(d, b_o)
     x = rm.anfangszustand(s, d.t0)
     luft = np.empty(len(d.u))

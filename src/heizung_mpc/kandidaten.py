@@ -76,6 +76,14 @@ NUR_OHNE_KONTAKT = ("E3r", "E3u", "E3s", "E3su")
 # die Luft um rund 1 K mehr oder weniger fallen, als das Modell erwartet. Das Ergebnis hängt
 # kaum am Wert (geprüft von 0,5 bis 2 K/√min), deshalb fest und nicht geschätzt.
 Q_FENSTER = 1.0
+# Heizkurve (A1, A1r), fest und nicht geschätzt: Der Vorlauf folgt der Außentemperatur mit
+# drei Stunden Verzögerung (ANNAHME: Heizungsregler rechnen mit einer gedämpften
+# Außentemperatur; sie ändert sich ohnehin nur langsam) und ohne eigenes Rauschen (kleinster
+# zulässiger Wert: im Gleichgewicht rund 0,01 K Streuung).
+TAU_HEIZKURVE = 180.0
+Q_HEIZKURVE = 1e-3
+_A1 = {"vorlauf": True, "zusatz": ("s_vor",), "start": {"s_vor": 0.5}, "neue": ("s_vor",),
+       "fest": {"q_vor": Q_HEIZKURVE, "tau_vor": TAU_HEIZKURVE}}
 _TEILE: dict[str, dict] = {
     "E3": _E3,
     "E3r": _E3 | {"fest_raum": {k: {"lueften_erkannt": 1.0} for k in OHNE_KONTAKT}},
@@ -101,7 +109,17 @@ _TEILE: dict[str, dict] = {
     # Die freie Schätzung (V1) macht aus dem Zustand sonst ein schnelles Rauschen, das von
     # einem Puls zum nächsten nichts behält.
     "V2": {"vorlauf": True, "fest": {"q_vor": 0.37, "tau_vor": 720.0}},
+    # Heizkurve: Die Vorlauftemperatur folgt der Außentemperatur (`s_vor`, Kelvin Vorlauf je
+    # Kelvin kälter). Der Vorlauf-Zustand ist hier kein lernender Zustand, sondern folgt nur
+    # der Heizkurve: kleinstes Rauschen, Verzögerung fest. „A1r“ schätzt die Steigung je Raum
+    # (zeigt, ob die Räume dasselbe sehen), „A1“ einen Wert für alle Räume (ein Haus, eine
+    # Heizkurve).
+    "A1r": _A1,
+    "A1": _A1 | {"gemeinsam": ("s_vor",)},
 }
+# Bausteine mit einem gemeinsamen Wert für alle Räume → derselbe Baustein mit einem Wert je
+# Raum, auf dem die gemeinsame Schätzung aufbaut (`_baustein`)
+_JE_RAUM = {"H0bg": "H0b", "A1": "A1r"}
 _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus dem Fühler erkannt)",
          "E3u": "Lüften (WZ und AZ: unsicherer Luftverlust)",
          "E3s": "Lüften (WZ und AZ: „alle Fenster offen“ bis Schlafzimmer zu)",
@@ -111,17 +129,20 @@ _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus de
          "H1": "Wasserspeicher", "H0b": "Trägheit des Fühlers",
          "H0bg": "Trägheit des Fühlers (eine Zeitkonstante für alle Räume)",
          "V1": "Vorlauftemperatur als Zustand",
-         "V2": "Vorlauftemperatur als Zustand (langsam, fest vorgegeben)"}
+         "V2": "Vorlauftemperatur als Zustand (langsam, fest vorgegeben)",
+         "A1r": "Heizkurve: Vorlauf folgt der Außentemperatur (Steigung je Raum)",
+         "A1": "Heizkurve: Vorlauf folgt der Außentemperatur (eine Steigung für alle Räume)"}
 
 
 def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
     """Kombination auf „E1“: alle genannten Teile zusammen. Mit der gemeinsamen
     Zeitkonstante der Fühler („H0bg“) baut sie auf derselben Kombination mit einer
     Zeitkonstante je Raum auf: Die Schätzung wechselt zwischen gemeinsamen Werten und Räumen
-    ab und bliebe sonst bei „kein träger Fühler“ hängen."""
+    ab und bliebe sonst bei „kein träger Fühler“ hängen. Ebenso die gemeinsame Steigung der
+    Heizkurve („A1“) auf der Steigung je Raum („A1r“)."""
     t = [_TEILE[n] for n in teile]
-    basis = ("+".join(("E1", *("H0b" if n == "H0bg" else n for n in teile)))
-             if "H0bg" in teile else "E1")
+    basis = ("+".join(("E1", *(_JE_RAUM.get(n, n) for n in teile)))
+             if set(_JE_RAUM) & set(teile) else "E1")
     return hp.Baustein(
         basis, "E1 + " + ", ".join(_TEXT[n] for n in teile),
         zusatz=tuple(dict.fromkeys(z for x in t for z in x.get("zusatz", ()))),
@@ -134,6 +155,10 @@ def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
         gemeinsam=tuple(dict.fromkeys(z for x in t for z in x.get("gemeinsam", ()))),
         fest_raum={k: v for x in t for k, v in x.get("fest_raum", {}).items()},
         zusatz_raum={k: v for x in t for k, v in x.get("zusatz_raum", {}).items()})
+
+
+# Rezepte von Prod ohne „E1“ (WZ, SZ, KU, AZ), auf denen die Heizkurve geprüft wird
+HEIZKURVE_AUF = (("E3u", "H0bg"), ("E3b",), (), ("H0bg",))
 
 
 def _kombinationen() -> dict[str, tuple[str, ...]]:
@@ -152,6 +177,15 @@ def _kombinationen() -> dict[str, tuple[str, ...]]:
             if "H1" not in dyn and not ("H0bg" in teile and lueften not in ((), ("E3",), *neu)):
                 for vor in ("V1", "V2"):
                     erg["+".join(("E1", *teile, vor))] = (*teile, vor)
+    # Heizkurve nur auf den Rezepten, die in Prod aktiv sind (je Raum eines): Steigung je
+    # Raum und gemeinsam, dazu die Zwischenstufen, auf denen die gemeinsamen Schätzungen
+    # aufbauen (Zeitkonstante der Fühler und Steigung je Raum)
+    for teile in HEIZKURVE_AUF:
+        for kurve in ("A1r", "A1"):
+            voll = (*teile, kurve)
+            erg["+".join(("E1", *voll))] = voll
+            vorstufe = tuple(_JE_RAUM.get(n, n) for n in voll)
+            erg.setdefault("+".join(("E1", *vorstufe)), vorstufe)
     return erg
 
 

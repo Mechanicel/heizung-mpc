@@ -183,6 +183,17 @@ class Modell:
             return d.t_aussen
         return d.t_aussen + fremd / b_offen[self.struktur.luft, 0]
 
+    def heizkurve(self) -> bool:
+        """Folgt die Vorlauftemperatur der Außentemperatur (`s_vor` in einer Struktur …v)?"""
+        return "s_vor" in self.werte and "v" in self.struktur.zustaende
+
+    def nachbarn(self, d: RaumDaten) -> np.ndarray:
+        """Eingang 5 des Modells: die Temperatur der Nachbarräume – oder, mit Heizkurve, die
+        unveränderte Außentemperatur (`rm.matrizen`; die Nachbarkopplung gibt es dann nicht).
+        In einer Vorhersage mit Annahmen über die Zukunft (`rm.vorhersagen_mehrere`, so plant
+        der Regler) gilt dieser Eingang ab dem Start als gleichbleibend."""
+        return d.t_aussen if self.heizkurve() else d.nachbarn()
+
     def _u_schluessel(self, d: RaumDaten | None = None) -> tuple:
         w = self.werte
         tz = w["totzeit"] if "totzeit" in self.struktur.parameter else None
@@ -340,7 +351,7 @@ class Modell:
         filterlauf, _ = kern.kerne(nz)
         ll, n_mess = filterlauf(
             a0, a1, b, a0_o, b_o, art, s.mess, v, self.a_steig(d, a_arr), ta, ta_o, d.sonne,
-            d.nachbarn(), self.y(d), self.sigma(d), maske, x0, p0, q, q_o,
+            self.nachbarn(d), self.y(d), self.sigma(d), maske, x0, p0, q, q_o,
             cache[0], cache[1], cache[2], cache_o[0], cache_o[1], cache_o[2],
             verlauf or fuer_vorhersage, xs, ps, verlauf, innov, svar, fuer_vorhersage, fk, dk,
             starts, horizonte, mittel, varianz)
@@ -359,7 +370,7 @@ class Modell:
             x0 = rm.anfangszustand(s, d.t0)
             erg = rm.kalman_lauf(a0, a1, b, s.mess, self.werte["gamma"], self.u(d), a_arr,
                                  self.a_steig(d, a_arr), self.t_aussen(d), d.sonne,
-                                 d.nachbarn(), self.y(d), self.sigma(d), maske, x0,
+                                 self.nachbarn(d), self.y(d), self.sigma(d), maske, x0,
                                  rm.anfangs_kovarianz(s),
                                  rm.rauschen(s, self.werte), speichern, self.hk_exp)
             return erg, a_arr
@@ -435,10 +446,12 @@ class Modell:
         der freie Lauf mit einer Annahme ohne den Fensterzustand im Vorhersageweg."""
         a0, a1, b = self.kern()
         s = self.struktur
-        if zukunft == "echt" and self._schnell() and not b[:, 5].any():
+        # Mit Heizkurve trägt Eingang 5 die Außentemperatur: Sie ist wie Eingang 0 auch nach
+        # dem Start bekannt, der schnelle Weg rechnet mit ihrem tatsächlichen Verlauf.
+        if zukunft == "echt" and self._schnell() and (self.heizkurve() or not b[:, 5].any()):
             return self._vorhersage_schnell(d, starts, mit_varianz, horizonte, a0, a1, b)
         (_ll, _n, xs, ps, _i, _s), a_arr = self.lauf(d, np.zeros(len(d.u), bool), True)
-        u, a_st, nb = self.u(d), self.a_steig(d, a_arr), d.nachbarn()
+        u, a_st, nb = self.u(d), self.a_steig(d, a_arr), self.nachbarn(d)
         q = rm.rauschen(s, self.werte)
         v_eigen = (np.empty((0, 0)) if zukunft == "echt" else
                    self.stellgroesse_zukunft(d, starts, int(np.max(horizonte)), zukunft, a_arr))
