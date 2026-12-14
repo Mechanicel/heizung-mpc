@@ -273,3 +273,17 @@ def test_k1_mit_festem_u_s_nur_im_genannten_raum() -> None:
             else:
                 assert "u_s" not in r.start and r.fest == basis[k].fest
                 assert r.start == basis[k].start and r.struktur == basis[k].struktur
+
+
+def test_ladezeit_fest_und_vorlauf_auf_den_aktiven_rezepten() -> None:
+    """„L1“ hält nur die Ladezeit im Nachtraining fest; „V1“ hängt den Vorlauf-Zustand an die
+    Struktur des aktiven Rezepts und schätzt Rauschen und Rückkehrzeit."""
+    basis = fp.rezepte(fp.V_BASIS)
+    l1, v1 = fp.rezepte("Basis+L1"), fp.rezepte("Basis+V1")
+    for k, r in basis.items():
+        assert l1[k].nachtraining_fest == (*r.nachtraining_fest, "tau_lade")
+        assert l1[k].struktur == r.struktur and l1[k].start == r.start and l1[k].fest == r.fest
+        assert v1[k].struktur == r.struktur + "v" and v1[k].struktur in rm.STRUKTUREN
+        assert {"q_vor", "tau_vor"} <= set(v1[k].zusatz)
+        assert v1[k].start["tau_vor"] == fp.TAU_VOR_START and v1[k].start["q_vor"] == fp.Q_VOR_START
+        assert v1[k].nachtraining_fest == r.nachtraining_fest

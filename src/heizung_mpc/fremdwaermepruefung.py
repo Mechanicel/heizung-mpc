@@ -56,6 +56,8 @@ TEXT = {
     "Basis+K2": "γ mit gemeinsamem Prior für alle Räume",
     "Basis+K1f": "Arbeitszimmer: Kennlinie mit Sättigung, u_s fest auf dem Wert aus allen Tagen",
     "Basis+K1m": "Arbeitszimmer: Kennlinie mit Sättigung, u_s fest auf dem Median des Walk-Forward",
+    "Basis+L1": "Ladezeit des Heizkörpers im Nachtraining festgehalten (Wert der Schätzung davor)",
+    "Basis+V1": "Vorlauftemperatur als Zustand je Raum auf dem aktiven Rezept",
     "Basis+W1": "Tagesprofil der Fremdwärme je Raum (Fourier-Terme und konstante Zusatzwärme)",
     "Basis+W1e": "wie W1, eigenes Profil am Wochenende",
     "Basis+W2": "Störzustand mit Rückkehr zu 0 (OU), Rauschen der Wand fest",
@@ -69,6 +71,9 @@ Q_W_FEST = 0.01
 # „K1f“ aus der Schätzung auf allen Tagen (enthält die Testtage, also kein unabhängiger Test),
 # „K1m“ der Median der zehn Testtage des Walk-Forward (dort fast linear).
 K1_FEST = {"Basis+K1f": {"AZ": 0.39}, "Basis+K1m": {"AZ": 2.46}}
+# V1 auf den aktiven Rezepten: Startwerte des Vorlauf-Zustands wie beim Baustein „V1“ der
+# Kandidaten (Rückkehr in 12 h, Rauschen 0,37 K/√min)
+Q_VOR_START, TAU_VOR_START = 0.37, 720.0
 Q_D_START, TAU_D_START = 3e-4, 240.0
 ERWARTUNG_TAU_HK = (20.0, 45.0)  # min, wie in der Modelltabelle
 RAUSCHEN = ("q_h", "q_a", "q_w")
@@ -109,6 +114,13 @@ def rezepte(name: str) -> dict[str, Rezept]:
             neu = r if k not in K1_FEST[name] else dataclasses.replace(
                 r, start=r.start | {"u_s": K1_FEST[name][k], "gamma": 1.0},
                 fest=(*r.fest, "gamma", "u_s"))
+        elif name == "Basis+L1":
+            neu = dataclasses.replace(r, nachtraining_fest=(*r.nachtraining_fest, "tau_lade"))
+        elif name == "Basis+V1":
+            neu = dataclasses.replace(
+                r, struktur=rm.struktur_name(r.struktur, vorlauf=True),
+                zusatz=(*r.zusatz, "q_vor", "tau_vor"),
+                start=r.start | {"q_vor": Q_VOR_START, "tau_vor": TAU_VOR_START})
         elif name == "Basis+K2":
             neu = dataclasses.replace(r, start=r.start | {"prior_gamma_gem": mitte})
         elif name in ("Basis+W1", "Basis+W1e"):
