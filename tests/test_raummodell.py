@@ -237,6 +237,42 @@ def test_heizkoerper_exponent_aendert_nur_die_nachwaerme() -> None:
     assert np.isfinite(Modell(s, w | {"hk_exp": 1.3}).log_likelihood(d, maske))
 
 
+def test_heizkoerper_exponent_wirkt_auch_mit_traegem_fuehler() -> None:
+    """Mit trägem Fühler (Strukturen …s) ist der gemessene Zustand nicht die Luft. Der
+    Exponent hängt an Heizkörper − Luft: Er muss dort genauso wirken wie ohne Fühler-Zustand
+    (vorher nahm der Kern den Fühler statt der Luft, und der Exponent blieb wirkungslos)."""
+    from heizung_mpc.modell.raumdaten import RaumDaten
+    from heizung_mpc.modell.schaetzung import Modell
+
+    idx = pd.date_range("2030-01-01 10:00", periods=500, freq="min", tz="Europe/Berlin")
+    n = len(idx)
+    u = np.zeros(n)
+    u[100:130] = 0.8
+    y = np.full(n, np.nan)
+    y[:100:20] = 18.0
+    d = RaumDaten("WZ", idx, u, np.full(n, 2.0), np.zeros(n),
+                  (idx.hour * 60 + idx.minute).to_numpy(float), y, np.full(n, 0.07),
+                  np.ones(n, bool), np.full(n, 18.0), pd.DataFrame(index=idx), np.zeros(n),
+                  np.full(n, 18.0))
+    w = rm.startwerte() | {"tau_hk": 30.0, "r_h": 0.1, "tau_s": 2.0}
+    ohne, mit = rm.STRUKTUREN["LHW"], rm.STRUKTUREN["LHWs"]
+    h = np.arange(10, 381, 10)
+    start = np.array([95])
+    lin, _ = Modell(mit, w).vorhersage(d, start, False, h)
+    nl, _ = Modell(mit, w | {"hk_exp": 1.3}).vorhersage(d, start, False, h)
+    assert np.abs(nl - lin).max() > 0.02 and np.isfinite(nl).all()
+    # der Unterschied durch den Exponenten ist mit und ohne Fühler-Zustand derselbe (der
+    # Fühler folgt der Luft nur um 2 min verzögert)
+    lin0, _ = Modell(ohne, w).vorhersage(d, start, False, h)
+    nl0, _ = Modell(ohne, w | {"hk_exp": 1.3}).vorhersage(d, start, False, h)
+    np.testing.assert_allclose(nl - lin, nl0 - lin0, atol=0.03)
+    # Filter und Likelihood rechnen ebenfalls mit der Luft
+    maske = np.ones(n, bool)
+    ll_lin = Modell(mit, w).log_likelihood(d, maske)
+    ll_nl = Modell(mit, w | {"hk_exp": 1.3}).log_likelihood(d, maske)
+    assert np.isfinite(ll_nl) and ll_nl != ll_lin
+
+
 @njit
 def _a_ohne_abkuerzung(minute_tag, p_start, p_ende, tau_ab, tau_an, c1, s1, c2, s2):
     """a(t) genau nach der Beschreibung von `hausheizung_verlauf`: jede Minute mit allen

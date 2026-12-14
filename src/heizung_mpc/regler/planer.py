@@ -374,7 +374,7 @@ def plane(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
         mu, var = rm.vorhersagen_mehrere(
             a0, a1, b, ia, gamma, ext.u, a_arr, *feste,
             np.full(len(beginn), s, dtype=np.int64), xs, ps, q, hor, True,
-            np.ascontiguousarray(stell), m.hk_exp)
+            np.ascontiguousarray(stell), m.hk_exp, m.struktur.luft)
         gerechnet[0] += len(beginn)
         return mu, mu + v.anteil_oben * faktor[None, :] * np.sqrt(var + VAR_STUFE)
 

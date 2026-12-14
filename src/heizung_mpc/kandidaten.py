@@ -116,6 +116,12 @@ _TEILE: dict[str, dict] = {
     # Heizkurve).
     "A1r": _A1,
     "A1": _A1 | {"gemeinsam": ("s_vor",)},
+    # Wärmeabgabe des Heizkörpers ∝ ΔT^n statt linear (`hk_exp`, fest und nicht geschätzt):
+    # 1,3 nach EN 442 für Plattenheizkörper, 1,24 als Gegenprobe (Voreinstellung der
+    # Modelica-Buildings-Bibliothek). Rechnet im allgemeinen Kern, deshalb nicht mit den
+    # Lüften-Formen des festen Kerns (E3u, E3b, E3c).
+    "N13": {"fest": {"hk_exp": 1.3}},
+    "N124": {"fest": {"hk_exp": 1.24}},
 }
 # Bausteine mit einem gemeinsamen Wert für alle Räume → derselbe Baustein mit einem Wert je
 # Raum, auf dem die gemeinsame Schätzung aufbaut (`_baustein`)
@@ -131,7 +137,9 @@ _TEXT = {"E3": "Lüften (Fensterkontakt)", "E3r": "Lüften (WZ und AZ nur aus de
          "V1": "Vorlauftemperatur als Zustand",
          "V2": "Vorlauftemperatur als Zustand (langsam, fest vorgegeben)",
          "A1r": "Heizkurve: Vorlauf folgt der Außentemperatur (Steigung je Raum)",
-         "A1": "Heizkurve: Vorlauf folgt der Außentemperatur (eine Steigung für alle Räume)"}
+         "A1": "Heizkurve: Vorlauf folgt der Außentemperatur (eine Steigung für alle Räume)",
+         "N13": "Heizkörper gibt mit ΔT^1,3 ab",
+         "N124": "Heizkörper gibt mit ΔT^1,24 ab"}
 
 
 def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
@@ -159,6 +167,9 @@ def _baustein(teile: tuple[str, ...]) -> hp.Baustein:
 
 # Rezepte von Prod ohne „E1“ (WZ, SZ, KU, AZ), auf denen die Heizkurve geprüft wird
 HEIZKURVE_AUF = (("E3u", "H0bg"), ("E3b",), (), ("H0bg",))
+# Heizkörperexponent: auf „E1“ und auf dem Rezept des WZ mit dem Lüften-Baustein des
+# allgemeinen Kerns (E3 statt E3u); 1,24 nur auf dem zweiten
+EXPONENT_AUF = ((("E3", "H0bg"), ("N13", "N124")), ((), ("N13",)))
 
 
 def _kombinationen() -> dict[str, tuple[str, ...]]:
@@ -183,6 +194,12 @@ def _kombinationen() -> dict[str, tuple[str, ...]]:
     for teile in HEIZKURVE_AUF:
         for kurve in ("A1r", "A1"):
             voll = (*teile, kurve)
+            erg["+".join(("E1", *voll))] = voll
+            vorstufe = tuple(_JE_RAUM.get(n, n) for n in voll)
+            erg.setdefault("+".join(("E1", *vorstufe)), vorstufe)
+    for teile, exponenten in EXPONENT_AUF:
+        for exp in exponenten:
+            voll = (*teile, exp)
             erg["+".join(("E1", *voll))] = voll
             vorstufe = tuple(_JE_RAUM.get(n, n) for n in voll)
             erg.setdefault("+".join(("E1", *vorstufe)), vorstufe)

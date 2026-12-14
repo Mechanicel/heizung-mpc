@@ -372,7 +372,7 @@ class Modell:
                                  self.a_steig(d, a_arr), self.t_aussen(d), d.sonne,
                                  self.nachbarn(d), self.y(d), self.sigma(d), maske, x0,
                                  rm.anfangs_kovarianz(s),
-                                 rm.rauschen(s, self.werte), speichern, self.hk_exp)
+                                 rm.rauschen(s, self.werte), speichern, self.hk_exp, s.luft)
             return erg, a_arr
         sp = d.speicher if d.speicher.leihen() else None
         try:
@@ -462,7 +462,7 @@ class Modell:
                                           ps,
                                           q, horizonte, mit_varianz,
                                           v_eigen[sel] if len(v_eigen) else v_eigen,
-                                          self.hk_exp)
+                                          self.hk_exp, s.luft)
 
         return _in_stuecken(teil, len(starts))
 

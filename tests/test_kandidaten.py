@@ -468,3 +468,19 @@ def test_seite_zeigt_basis_zuerst_und_markiert_die_wahl(monkeypatch) -> None:
     assert zeilen[1]["spitze"] == "ja (beste)" and zeilen[1]["groessen"] == "11"
     assert zeilen[2]["spitze"] == "–" and zeilen[2]["gegen_beste"].startswith("+0,070 [")
     assert ks.raum_zeilen(kd.stand(), "Bad") == []
+
+
+def test_baustein_heizkoerperexponent() -> None:
+    """Fester Exponent der Wärmeabgabe: auf „E1“ und auf dem Rezept des WZ mit dem
+    Lüften-Baustein des allgemeinen Kerns."""
+    for name in ("E1+N13", "E1+E3+H0b+N13", "E1+E3+H0bg+N13", "E1+E3+H0b+N124",
+                 "E1+E3+H0bg+N124"):
+        assert name in kd.KOMBINATIONEN, name
+    b = hp.BAUSTEINE["E1+E3+H0bg+N13"]
+    assert b.fest == {"hk_exp": 1.3} and b.fuehler and b.basis == "E1+E3+H0b+N13"
+    assert hp.BAUSTEINE["E1+E3+H0b+N13"].basis == "E1" and hp.BAUSTEINE["E1+N13"].basis == "E1"
+    assert hp.BAUSTEINE["E1+E3+H0bg+N124"].fest == {"hk_exp": 1.24}
+    assert "hk_exp" not in hp.BAUSTEINE["E1+N13"].zusatz  # fest, nicht geschätzt
+    # nicht mit den Lüften-Formen, die nur der feste Kern rechnet
+    assert not any({"N13", "N124"} & set(n.split("+")) and {"E3u", "E3b", "E3c"} & set(n.split("+"))
+                   for n in kd.KOMBINATIONEN)

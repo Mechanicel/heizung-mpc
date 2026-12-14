@@ -901,7 +901,7 @@ def _eingang(b, t_aussen, sonne, a, v, t_nb):
 
 @njit(cache=True, nogil=True)
 def kalman_lauf(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, y, sigma, ll_maske,
-                x0, p0, qdiag, speichern, hk_exp=1.0):
+                x0, p0, qdiag, speichern, hk_exp=1.0, il=-1):
     """Kalman-Filter über alle Minuten. Index i = Zeitpunkt t_i (Minutenbeginn).
 
     Vorhersage von t_{i-1} nach t_i mit den Eingängen der Minute i-1, dann Messupdate
@@ -938,7 +938,8 @@ def kalman_lauf(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, y, 
     t2 = np.empty((nz, nz))
     ikh = np.empty((nz, nz))
     v_alt = np.nan
-    nl = hk_exp != 1.0 and ia > 0  # nichtlinearer Heizkörper (nur mit Zustand „h“)
+    ja = ia if il < 0 else il  # Zustand der Luft (mit trägem Fühler nicht der gemessene)
+    nl = hk_exp != 1.0 and ja > 0  # nichtlinearer Heizkörper (nur mit Zustand „h“)
     m_alt = np.nan
     a_eff = np.empty((nz, nz))
     ll = 0.0
@@ -946,9 +947,9 @@ def kalman_lauf(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, y, 
     for i in range(n):
         if i > 0:
             if nl:
-                m_k = _kopplung(x, ia, hk_exp)
+                m_k = _kopplung(x, ja, hk_exp)
                 if v[i - 1] != v_alt or m_k != m_alt:
-                    _fg_nl(a0, a1, v[i - 1], m_k, ia, a_eff, f, g)
+                    _fg_nl(a0, a1, v[i - 1], m_k, ja, a_eff, f, g)
                     v_alt = v[i - 1]
                     m_alt = m_k
             elif v[i - 1] != v_alt:
@@ -997,7 +998,7 @@ def simuliere(a0, a1, b, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, start, x0
 
 @njit(cache=True, nogil=True)
 def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, starts, xs,
-                        ps, qdiag, horizonte, mit_varianz, v_eigen, hk_exp=1.0):
+                        ps, qdiag, horizonte, mit_varianz, v_eigen, hk_exp=1.0, il=-1):
     """Vorhersage der Luft für mehrere Horizonte (aufsteigend) ab jedem Start, freier Lauf
     ab dem gefilterten Zustand xs[start]. Mit Varianz (P ← F P Fᵀ + Q, ab ps[start]), wenn
     gewünscht. Die Nachbartemperatur bleibt auf ihrem Wert beim Start (Zukunft unbekannt).
@@ -1023,7 +1024,8 @@ def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t
     p = np.zeros((nz, nz))
     v_alt = np.nan
     eigen = v_eigen.shape[0] > 0
-    nl = hk_exp != 1.0 and ia > 0
+    ja = ia if il < 0 else il
+    nl = hk_exp != 1.0 and ja > 0
     m_alt = np.nan
     a_eff = np.empty((nz, nz))
     for j in range(starts.shape[0]):
@@ -1039,9 +1041,9 @@ def vorhersagen_mehrere(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t
                 break
             vi = v_eigen[j, k - 1] if eigen else v[i]
             if nl:
-                m_k = _kopplung(x, ia, hk_exp)
+                m_k = _kopplung(x, ja, hk_exp)
                 if vi != v_alt or m_k != m_alt:
-                    _fg_nl(a0, a1, vi, m_k, ia, a_eff, f, g)
+                    _fg_nl(a0, a1, vi, m_k, ja, a_eff, f, g)
                     v_alt = vi
                     m_alt = m_k
             elif vi != v_alt:
@@ -1098,7 +1100,7 @@ def simuliere_rauschen_zustand(a0, a1, b, v, a_st, t_aussen, sonne, t_nb, x0, qd
 
 @njit(cache=True, nogil=True)
 def simuliere_rauschen(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_nb, x0, qdiag,
-                       rausch, hk_exp=1.0):
+                       rausch, hk_exp=1.0, il=-1):
     """Luft-Temperatur eines Laufs, in dem das Modell exakt stimmt: freier Lauf mit den
     gegebenen Eingängen plus Prozessrauschen (`rausch`: Standardnormal, Form (n, Zustände)).
     Für die Referenz der Residuendiagnose."""
@@ -1117,12 +1119,13 @@ def simuliere_rauschen(a0, a1, b, ia, gamma, u, a_arr, a_st, t_aussen, sonne, t_
     p = np.zeros((nz, nz))
     x = x0.copy()
     luft = np.empty(n)
-    nl = hk_exp != 1.0 and ia > 0
+    ja = ia if il < 0 else il
+    nl = hk_exp != 1.0 and ja > 0
     a_eff = np.empty((nz, nz))
     for i in range(n):
         luft[i] = x[ia]
         if nl:
-            _fg_nl(a0, a1, v[i], _kopplung(x, ia, hk_exp), ia, a_eff, f, g)
+            _fg_nl(a0, a1, v[i], _kopplung(x, ja, hk_exp), ja, a_eff, f, g)
         else:
             _fg_in(a0, a1, v[i], cache, f, g)
         ein[0] = t_aussen[i]
