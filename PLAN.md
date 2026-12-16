@@ -445,6 +445,14 @@ Nur Labor (`heizung-mpc folgepuls-pruefung`, Modul `folgepulspruefung.py`); der 
 - **Protokoll:** Jede Entscheidung wird festgehalten (Zustand, Kandidaten, Wahl, vorhergesagter Verlauf); im Minutenraster steht, wer gesteuert hat. Das Nachtraining lernt weiter aus allen Daten.
 - **Datenschutz:** Namen der Helfer und des Skripts, der HA-Entwurf und die Protokolle liegen nur in der privaten Konfiguration, unter `privat/` bzw. in der Datenbank; Tests mit neutralen Namen.
 
+### Einmess-Tag für das Badezimmer – Entscheidung des Nutzers vom 16.12., festgehalten vor dem ersten Puls
+- **Zweck:** Das Bad bekommt ein eigenes Thermostat und hat noch keinen Verlauf. Statt Wochen zu warten, fährt es einen Tag lang feste Pulse mit Pausen; Öffnung, Dauer und Uhrzeit wählt dabei kein Modell. Danach wird das erste Raummodell geschätzt (Priors und Hausheizprofil wie in den anderen Räumen).
+- **Programm:** `heizung-mpc einmessen` (`regler/einmessen.py`), getrennt vom Dienst der vier Räume, ohne Modell und ohne Datenbank. Es nutzt dasselbe Puls-Skript und dieselbe Erlaubnisliste und pulst nur bei eingeschaltetem Schalter „Modell steuert“ des Bads. Das Bad steht noch nicht in `entitaeten.RAEUME`; das folgt mit dem ersten Modell.
+- **Tabelle** (D = Dauer, mit der ein Puls bei 100 % etwa 0,8 K bringt, aus dem Maßpuls): 0) Vorpuls 100 %/240 s im Anlauf der Hausheizung, legt nichts fest; 1) Maßpuls 100 %/240 s; 2) 50 %/D; 3) 100 %/0,4 D; 4) 30 %/D; 5) 100 %/D; 6) 20 %/2 D; 7) 70 %/D; 8) 100 %/2,5 D; Prüfpulse 9) 40 %/2 D, 10) 50 %/D, 11) 15 min danach noch einmal 50 %/D.
+- **Regeln:** Pulse von 04:00 bis 21:30. Nach jedem Puls warten, bis der Fühler von der Spitze eine Stufe gefallen ist, mindestens 60, höchstens 120 min. Kein Puls, der den Raum voraussichtlich über 23 °C bringt; erreicht der Fühler im Puls 23 °C, geht der Schalter aus. Kein Puls bei offenem Fenster (und 30 min danach) oder beim Duschen (Feuchte steigt in 30 min um 5 Punkte).
+- **Soll am Thermostat 25 °C:** Das TRVZB heizt nur, wenn der externe Wert mindestens 0,2 K unter dem Soll liegt; das Puls-Skript sendet Raum − 0,3 K. Geöffnet ist das Ventil trotzdem nur im Puls.
+- **Abnahme:** Mit den Pulsen 0 bis 8 schätzen, die Spitzen der Prüfpulse vorhersagen. Liegen sie innerhalb ±0,3 K, mit allen Daten neu schätzen, Probe im geschlossenen Kreis, dann Übernahme nach dem OK des Nutzers.
+
 ## 5. Oberfläche
 - Vorschlag: NiceGUI (läuft auf FastAPI, Live-Kurven möglich, dieselbe App kann später als Dienst laufen). Alternativen kurz abwägen und dem Nutzer vorschlagen.
 - Ansichten: Daten je Raum und Tag, Modellparameter, Vorhersage-Test, Vergleich mit dem heutigen Modell; später Live-Zustand und geplante Pulse.

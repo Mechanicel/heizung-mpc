@@ -36,9 +36,9 @@ class Namen:
         return [*self.schalter.values(), *self.puls.values(), *self.soll.values()]
 
 
-def lade(datei: Path | None = None) -> Namen | None:
+def lade(datei: Path | None = None, raeume: dict[str, str] = RAEUME) -> Namen | None:
     """Namen aus der privaten Konfiguration; None, wenn die Datei fehlt (dann gibt es keine
-    Modell-Steuerung)."""
+    Modell-Steuerung). `raeume`: Kürzel → Raumname, sonst die Räume des Dienstes."""
     datei = datei or KONFIG_ORDNER / DATEI
     if not datei.exists():
         return None
@@ -49,5 +49,5 @@ def lade(datei: Path | None = None) -> Namen | None:
             raise ValueError(f"{datei.name}: `{schluessel}` muss eine {domaene}-Entität sein")
         if schluessel in JE_RAUM and "{raum}" not in wert:
             raise ValueError(f"{datei.name}: `{schluessel}` braucht den Platzhalter {{raum}}")
-    je_raum = {s: {k: daten[s].format(raum=r) for k, r in RAEUME.items()} for s in JE_RAUM}
+    je_raum = {s: {k: daten[s].format(raum=r) for k, r in raeume.items()} for s in JE_RAUM}
     return Namen(daten["puls_skript"], daten["lebenszeichen"], **je_raum)

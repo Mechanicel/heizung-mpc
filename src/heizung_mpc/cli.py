@@ -346,6 +346,36 @@ def _regler(args) -> int:
     return 0
 
 
+def _einmessen(args) -> int:
+    """Einen neuen Raum einmessen: feste Pulstabelle statt Planer (PLAN.md „Einmess-Tag“)."""
+    import pandas as pd
+
+    from .daten.ha import HaClient, fehlertext
+    from .konfig import TZ
+    from .regler import einmessen, namen
+    from .regler.schreiben import Schreiber
+
+    raeume = einmessen.RAEUME_NEU
+    n = namen.lade(raeume=raeume)
+    if n is None:
+        print("Ohne private Konfiguration der Helfer (regler.toml) kein Einmessen.",
+              file=sys.stderr)
+        return 1
+    schreiber = None if args.probe else Schreiber(n, raeume=raeume)
+    with HaClient() as ha:
+        try:
+            einmessen.lauf(ha, schreiber, n, args.raum, pd.Timestamp(args.tag, tz=TZ),
+                           args.von, args.bis, args.obergrenze, ausgabe=_ausgabe)
+        except Exception as e:
+            meldung, abgelehnt = fehlertext(e)
+            if not abgelehnt:
+                raise
+            # kein Neustart in der Schleife: Wiederholte Fehlversuche sperren die Adresse
+            print(f"Home Assistant lehnt den Zugang ab ({meldung}) – Einmessen beendet.",
+                  file=sys.stderr)
+    return 0
+
+
 def _regler_probe(args) -> int:
     """Planer im geschlossenen Kreis auf den bisherigen Tagen (ohne Home Assistant)."""
     from .regler import probe
@@ -685,6 +715,15 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--probe", action="store_true",
                    help="nur planen und protokollieren, nichts nach Home Assistant schreiben")
     p.add_argument("--runden", type=int, default=None, help="nach so vielen Runden enden")
+    p = befehl("einmessen", _einmessen, "neuen Raum einmessen: einen Tag lang feste Pulse nach "
+               "Tabelle, nur bei eingeschaltetem Schalter des Raums")
+    p.add_argument("--raum", default="BD", choices=["BD"])
+    p.add_argument("--tag", required=True, help="Einmess-Tag, JJJJ-MM-TT")
+    p.add_argument("--von", default="04:00", help="frühester Puls (HH:MM)")
+    p.add_argument("--bis", default="21:30", help="spätester Puls (HH:MM)")
+    p.add_argument("--obergrenze", type=float, default=23.0, help="höchste Raumtemperatur in °C")
+    p.add_argument("--probe", action="store_true",
+                   help="einmal lesen und planen, nichts nach Home Assistant schreiben")
     p = befehl("regler-probe", _regler_probe, "Planer im geschlossenen Kreis auf den "
                "bisherigen Tagen (Strecke = aktives Modell), Bericht mit Vergleich")
     p.add_argument("--tage", type=int, default=3)

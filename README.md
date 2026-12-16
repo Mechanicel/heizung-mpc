@@ -174,6 +174,7 @@ src/heizung_mpc/
                       „Steigt ohne Puls“
     schreiben.py      die einzigen Aufrufe, die in Home Assistant etwas ändern (Erlaubnisliste)
     namen.py          Namen der Helfer und des Puls-Skripts aus der privaten Konfiguration
+    einmessen.py      neuen Raum einmessen: feste Pulstabelle statt Planer, eigener Befehl
     probe.py          Probe des Planers im geschlossenen Kreis (Strecke = aktives Modell)
   ui/               Oberfläche (NiceGUI + Plotly, optionales Extra „ui“)
     neu/              neue Oberfläche unter `/neu`: Jetzt, Räume, Modell, Betrieb, im Labor

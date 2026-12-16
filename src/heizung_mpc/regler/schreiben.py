@@ -24,8 +24,10 @@ class NichtErlaubt(RuntimeError):
 
 
 class Schreiber:
-    def __init__(self, namen: Namen, client: httpx.Client | None = None) -> None:
+    def __init__(self, namen: Namen, client: httpx.Client | None = None,
+                 raeume: dict[str, str] = RAEUME) -> None:
         self.namen = namen
+        self.raeume = raeume
         if client is None:
             konfig = lade_konfig(HA)
             client = httpx.Client(base_url=konfig.ha_url, timeout=15.0,
@@ -55,7 +57,7 @@ class Schreiber:
         if not (10 <= int(oeffnung) <= 100 and 5 <= int(dauer_s) <= 1800):
             raise NichtErlaubt(f"Puls außerhalb der Grenzen: {oeffnung} %, {dauer_s} s")
         self._rufe("script", "turn_on", self.namen.puls_skript, {"variables": {
-            "raum": RAEUME[kuerzel], "oeffnung": int(oeffnung), "dauer": int(dauer_s)}})
+            "raum": self.raeume[kuerzel], "oeffnung": int(oeffnung), "dauer": int(dauer_s)}})
 
     def lebenszeichen(self) -> None:
         self._rufe("input_button", "press", self.namen.lebenszeichen)
