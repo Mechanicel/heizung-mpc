@@ -27,10 +27,13 @@ RAUMNAMEN: dict[str, str] = {
     "AZ": "Arbeitszimmer",
 }
 
-# Fenster je Raum. WZ/AZ haben keinen eigenen Kontakt: alle_fenster_offen ist eine Gruppe
-# aus den Kontakten von SZ, KU und Bad und nur an, wenn alle drei gleichzeitig offen sind
-# (grober Hinweis, siehe lueften_vermutet). Kommen eigene Kontakte dazu, stehen sie in der
-# privaten Konfiguration (`eigene_fensterkontakte`) und gelten ab ihrer ersten Meldung.
+# Fenster je Raum: der Eingang, der gilt, solange ein Raum keinen eigenen Kontakt hat. Für
+# WZ/AZ war das bis zum 16.12.2026 alle_fenster_offen – eine Gruppe aus den Kontakten von SZ,
+# KU und Bad, nur an, wenn alle drei gleichzeitig offen waren (grober Hinweis, siehe
+# lueften_vermutet). Eigene Kontakte stehen in der privaten Konfiguration
+# (`eigene_fensterkontakte`) und gelten ab ihrer ersten Meldung; WZ und AZ haben seit dem
+# 16.12. je einen. Seitdem gehören deren Kontakte auch zur Gruppe (an erst, wenn alle fünf
+# offen sind) – für die Zeit danach taugt sie nicht mehr als Ersatz.
 FENSTER: dict[str, str] = {
     "WZ": "binary_sensor.alle_fenster_offen",
     "AZ": "binary_sensor.alle_fenster_offen",

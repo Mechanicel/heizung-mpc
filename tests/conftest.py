@@ -5,6 +5,14 @@ import os
 
 import pytest
 
+from heizung_mpc import entitaeten
+
+# Die Tests kennen nur die fest eingetragenen Fensterkontakte (SZ, KU). Liegt lokal eine echte
+# `fenster.toml` in der privaten Konfiguration, darf sie nichts ändern – auch nicht beim Import
+# (`kandidaten.MIT_KONTAKT` wird dabei festgelegt). Tests zu eigenen Kontakten geben die Datei
+# oder die Kontakte selbst vor.
+entitaeten.FENSTER_DATEI = "fenster.nur-im-test-nicht-vorhanden.toml"
+
 
 @pytest.fixture(scope="session")
 def test_db_url():

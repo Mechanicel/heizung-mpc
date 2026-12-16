@@ -409,7 +409,7 @@ def bereite_raum_auf(
 
     df["modell_steuert"] = steuert_verlauf(roh, kuerzel, gitter)
 
-    # Fenster (WZ/AZ: ohne eigenen Kontakt ist alle_fenster_offen nur ein grober Hinweis)
+    # Fenster (WZ/AZ: vor dem eigenen Kontakt ist alle_fenster_offen nur ein grober Hinweis)
     df["fenster_offen"] = fenster_verlauf(roh, kuerzel, gitter)
     stark = abfall_ohne_heizen(
         df["fuehler_korr"], df["heizt"], regeln.lueften_abfall_stark, regeln.lueften_fenster_min
