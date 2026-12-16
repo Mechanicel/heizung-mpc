@@ -56,6 +56,17 @@ class Regel:
 
 
 STANDARD = Regel()
+RUNDUNG = 1e-6  # K: 19,6 − 19,5 ist für den Rechner etwas mehr als 0,1
+
+
+def zustand(fuehler, soll, regel: Regel = STANDARD) -> np.ndarray:
+    """Die eine Definition von „am Soll“: 0, wenn der Fühler höchstens `toleranz` neben dem Soll
+    liegt (er meldet die dem Soll nächste Stufe), +1 darüber, −1 darunter, NaN ohne Wert. Sie
+    gilt für die Kennzahlen hier und für die Wörter der Oberfläche („passt“, „0,2 K über Soll“)."""
+    d = np.asarray(fuehler, dtype=float) - np.asarray(soll, dtype=float)
+    with np.errstate(invalid="ignore"):
+        return np.where(np.isnan(d), np.nan,
+                        np.where(np.abs(d) <= regel.toleranz + RUNDUNG, 0.0, np.sign(d)))
 
 
 def _bool(df: pd.DataFrame, name: str) -> np.ndarray:
@@ -140,9 +151,9 @@ def aufheizen(df: pd.DataFrame, regel: Regel = STANDARD) -> pd.DataFrame:
             continue
         if s[i0] - s[i0 - 1] < regel.sprung_min:
             continue
-        if np.isnan(f[i0]) or f[i0] >= s[i0] - regel.toleranz:  # liegt schon am Soll
+        if np.isnan(f[i0]) or f[i0] >= s[i0] - regel.toleranz - RUNDUNG:  # liegt schon am Soll
             continue
-        da = np.flatnonzero(f[i0:i1] >= s[i0] - regel.toleranz)
+        da = np.flatnonzero(f[i0:i1] >= s[i0] - regel.toleranz - RUNDUNG)
         erreicht = len(da) > 0
         r = i0 + int(da[0]) if erreicht else i1
         offen = np.flatnonzero(np.nan_to_num(u[i0:r]) > 0)
@@ -174,12 +185,11 @@ def je_minute(df: pd.DataFrame, regel: Regel = STANDARD) -> pd.DataFrame:
     x = _felder(df)
     f, s, u = x["fuehler"], x["soll"], x["u"]
     n = len(df)
-    zustand = np.full(n, np.nan)
     ok = x["gueltig"]
-    zustand[ok] = np.sign(np.where(np.abs(f[ok] - s[ok]) <= regel.toleranz, 0.0, f[ok] - s[ok]))
+    lage = np.where(ok, zustand(f, s, regel), np.nan)
     halten = np.zeros(n, dtype=bool)
     for i0, i1 in _grenzen(x["abschnitt"]):
-        da = np.flatnonzero(zustand[i0:i1] == 0)
+        da = np.flatnonzero(lage[i0:i1] == 0)
         if len(da):
             halten[i0 + da[0]:i1] = True
     halten &= ok & ~x["gestoert"]
@@ -193,7 +203,7 @@ def je_minute(df: pd.DataFrame, regel: Regel = STANDARD) -> pd.DataFrame:
         seit[i] = i - letzte
     bew = _bewegungen(u)
     return pd.DataFrame({
-        "halten": halten, "zustand": zustand, "eigen": seit <= regel.nachwirkung_min,
+        "halten": halten, "zustand": lage, "eigen": seit <= regel.nachwirkung_min,
         "pause": x["pause"], "kochen": _bool(df, "kochen"), "abschnitt": x["abschnitt"],
         "fuehler": f, "stellung": u, **bew}, index=df.index)
 
@@ -264,7 +274,8 @@ def kennzahlen(df: pd.DataFrame, regel: Regel = STANDARD) -> dict:
         "verzug_median": float(sauber["verzug_min"].median()) if len(sauber) else np.nan,
         "spitze_median": float(fertig["spitze_ueber_soll"].median()) if len(fertig) else np.nan,
         "spitze_max": float(fertig["spitze_ueber_soll"].max()) if len(fertig) else np.nan,
-        "aufheizen_mit_ueberschwingen": int((fertig["spitze_ueber_soll"] > regel.toleranz).sum()),
+        "aufheizen_mit_ueberschwingen": int(
+            (fertig["spitze_ueber_soll"] > regel.toleranz + RUNDUNG).sum()),
         "aufheizen_sauber": len(fertig),
         "pendeln_je_h": wechsel / stunden, "stufen_je_h": stufen / stunden,
         "bewegungen_je_tag": float(m["bewegung"].sum()) / tage,

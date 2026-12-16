@@ -385,8 +385,9 @@ def _modell(eng: Engine, raum: str, quelle: str, versuch: bool = False) -> dict 
 
 def _vorheriges(eng: Engine, raum: str, modell_id: int, quelle: str,
                 versuch: bool = False) -> dict | None:
-    """Vergleichsmodell: beim Versuch das aktive, sonst das zuvor gebaute Endmodell."""
-    bedingung = "aktiv" if versuch else "id < :i"
+    """Vergleichsmodell: beim Versuch das aktive, sonst das Endmodell, das davor aktiv war
+    (Versuche und beim Nachtraining abgelehnte Modelle zählen nicht)."""
+    bedingung = "aktiv" if versuch else "id < :i AND NOT (coalesce(zusatz, '{}') ? 'versuch')"
     with eng.connect() as c:
         z = c.execute(text(
             "SELECT struktur, werte, zusatz FROM modelle WHERE raum = :r AND stufe = 'final' "
