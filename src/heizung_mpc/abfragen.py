@@ -47,11 +47,15 @@ def uebersicht(eng: Engine) -> dict:
     }
 
 
-def letzte_laeufe(eng: Engine, anzahl: int = 8) -> pd.DataFrame:
+def letzte_laeufe(eng: Engine, anzahl: int = 8, naechtlich: bool = False) -> pd.DataFrame:
+    """Letzte Datenläufe. `naechtlich`: ohne die Abrufe und Aufbereitungen, die der Regler
+    jede Minute startet (sonst stünde nur das in der Liste) – außer sie sind gescheitert."""
+    bedingung = ("WHERE art NOT IN ('export', 'aufbereiten') OR status = 'fehler' "
+                 if naechtlich else "")
     with eng.connect() as c:
         df = pd.read_sql(text(
-            "SELECT id, art, start, ende, status, meldung FROM laeufe ORDER BY id DESC LIMIT :n"),
-            c, params={"n": anzahl})
+            "SELECT id, art, start, ende, status, meldung FROM laeufe " + bedingung
+            + "ORDER BY id DESC LIMIT :n"), c, params={"n": anzahl})
     for spalte in ("start", "ende"):
         df[spalte] = pd.to_datetime(df[spalte], utc=True).dt.tz_convert(TZ)
     return df
@@ -61,9 +65,11 @@ TAEGLICH = ("export", "aufbereiten", "bewerten", "nachtraining")
 TAEGLICH_MAX_ALTER_H = 26
 
 
-def taeglicher_lauf(eng: Engine, jetzt: pd.Timestamp | None = None) -> list[str]:
-    """Probleme des täglichen Laufs der Prod-Instanz (leer = alles in Ordnung): ein Schritt
-    ist zuletzt fehlgeschlagen oder der letzte erfolgreiche Abruf ist älter als 26 Stunden."""
+def lauf_probleme(eng: Engine, jetzt: pd.Timestamp | None = None) -> list[dict]:
+    """Was beim täglichen Lauf gerade nicht stimmt (je Schritt zählt nur der jüngste Lauf):
+    problem = „fehler“ (gescheitert), „haengt“ (seit über 6 h nicht fertig), „alt“ (letzter
+    erfolgreicher Abruf älter als 26 h, oder noch keiner) oder „hinweis“ (Nachtraining: Modell
+    nicht aktiviert oder Größe gesprungen); dazu art, start, meldung."""
     jetzt = jetzt or pd.Timestamp.now(tz=TZ)
     with eng.connect() as c:
         zeilen = c.execute(text(
@@ -71,26 +77,62 @@ def taeglicher_lauf(eng: Engine, jetzt: pd.Timestamp | None = None) -> list[str]
             "WHERE art = ANY(:a) ORDER BY art, id DESC"), {"a": list(TAEGLICH)}).all()
         letzter_ok = c.execute(text(
             "SELECT max(start) FROM laeufe WHERE art = 'export' AND status = 'ok'")).scalar()
-    probleme = []
+    erg = []
     for z in zeilen:
         start = pd.Timestamp(z.start).tz_convert(TZ)
+        eintrag = {"art": z.art, "start": start, "meldung": z.meldung or ""}
         if z.art == "nachtraining" and z.status == "ok" and any(
                 marke in (z.meldung or "") for marke in ("nicht aktiviert", "Sprünge")):
             # Sicherung beim Nachtraining: abgelehntes Modell oder Sprung einer Größe
-            probleme.append(f"Nachtraining am {start:%d.%m. %H:%M}: {(z.meldung or '')[:400]}")
+            erg.append(eintrag | {"problem": "hinweis"})
         if z.status == "fehler":
-            probleme.append(f"{z.art} am {start:%d.%m. %H:%M} fehlgeschlagen: "
-                            f"{(z.meldung or '')[:160]}")
+            erg.append(eintrag | {"problem": "fehler"})
         elif z.status != "ok" and jetzt - start > pd.Timedelta(hours=6):
-            probleme.append(f"{z.art} seit {start:%d.%m. %H:%M} nicht abgeschlossen")
-    if letzter_ok is None:
-        probleme.append("noch kein erfolgreicher Abruf aus Home Assistant")
-    else:
-        alter = jetzt - pd.Timestamp(letzter_ok).tz_convert(TZ)
-        if alter > pd.Timedelta(hours=TAEGLICH_MAX_ALTER_H):
-            probleme.append(f"letzter erfolgreicher Abruf vor {alter.total_seconds() / 3600:.0f} "
-                            f"Stunden (erwartet: täglich)")
+            erg.append(eintrag | {"problem": "haengt"})
+    letzter = None if letzter_ok is None else pd.Timestamp(letzter_ok).tz_convert(TZ)
+    if letzter is None or jetzt - letzter > pd.Timedelta(hours=TAEGLICH_MAX_ALTER_H):
+        erg.append({"art": "export", "start": letzter, "meldung": "", "problem": "alt"})
+    return erg
+
+
+def taeglicher_lauf(eng: Engine, jetzt: pd.Timestamp | None = None) -> list[str]:
+    """Probleme des täglichen Laufs der Prod-Instanz als Text (leer = alles in Ordnung)."""
+    jetzt = jetzt or pd.Timestamp.now(tz=TZ)
+    probleme = []
+    for p in lauf_probleme(eng, jetzt):
+        start, art = p["start"], p["art"]
+        if p["problem"] == "hinweis":
+            probleme.append(f"Nachtraining am {start:%d.%m. %H:%M}: {p['meldung'][:400]}")
+        elif p["problem"] == "fehler":
+            probleme.append(f"{art} am {start:%d.%m. %H:%M} fehlgeschlagen: {p['meldung'][:160]}")
+        elif p["problem"] == "haengt":
+            probleme.append(f"{art} seit {start:%d.%m. %H:%M} nicht abgeschlossen")
+        elif start is None:
+            probleme.append("noch kein erfolgreicher Abruf aus Home Assistant")
+        else:
+            stunden = (jetzt - start).total_seconds() / 3600
+            probleme.append(f"letzter erfolgreicher Abruf vor {stunden:.0f} Stunden "
+                            "(erwartet: täglich)")
     return probleme
+
+
+def deploy_eintraege(datei, anzahl: int = 60) -> list[dict]:
+    """Deploy-Protokoll, neueste zuerst: zeit, commit (kurz), ergebnis, meldung."""
+    import json
+
+    if datei is None or not datei.exists():
+        return []
+    erg = []
+    for z in datei.read_text(encoding="utf-8").splitlines()[-anzahl:]:
+        try:
+            e = json.loads(z)
+            zeit = pd.Timestamp(e["zeit"]).tz_convert(TZ)
+        except (ValueError, KeyError, TypeError):
+            continue
+        erg.append({"zeit": zeit, "commit": str(e.get("commit", ""))[:7],
+                    "ergebnis": str(e.get("ergebnis", "")),
+                    "meldung": str(e.get("meldung", ""))[:300]})
+    return erg[::-1]
 
 
 def letzter_zeitpunkt(eng: Engine) -> pd.Timestamp | None:
@@ -281,6 +323,26 @@ def puls_vorhersage(d, m, c, s: int, horizont: int, oeffnung: float, dauer_s: fl
             "spitze_min": k + 1, "steigt_am_ende": bool(gueltig.any() and k == horizont - 1)}
 
 
+def blueprint_verlauf(d, raum: str, s: int, horizont: int):
+    """Vorhersage des Blueprints je Minute nach der Minute `s`, mit den tatsächlichen
+    Befehlen; über das Datenende hinaus bleiben Restwärme und Faktor, wie sie sind."""
+    import numpy as np
+
+    from .modell import blueprint as bp
+
+    df = d.df
+    v17, vpg = bp.lade_verlust(raum)
+    te = bp.te_verlauf(d.fuehler, df["restwaerme"].to_numpy(float),
+                       df["nachheiz_faktor"].to_numpy(float), df["ventil"].to_numpy(float),
+                       v17, vpg)
+    zu = horizont + 2 if s + horizont >= len(d.index) - 1 else 0
+    rest = np.pad(df["restwaerme"].to_numpy(float), (0, zu), mode="edge")
+    faktor = np.pad(df["nachheiz_faktor"].to_numpy(float), (0, zu), mode="edge")
+    return bp.vorhersage(np.pad(te, (0, zu), mode="edge"), rest, faktor, v17, vpg,
+                         np.array([s], dtype=np.int64),
+                         np.arange(1, horizont + 1, dtype=np.int64))[0]
+
+
 def vorhersage_verlauf(eng: Engine, raum: str, zeitpunkt: pd.Timestamp,
                        vorher_min: int = 120, horizont: int = 60,
                        puls: tuple[float, float] | None = None) -> dict | None:
@@ -296,7 +358,6 @@ def vorhersage_verlauf(eng: Engine, raum: str, zeitpunkt: pd.Timestamp,
     import numpy as np
 
     from .bewertung.bewerten import aktives_modell
-    from .modell import blueprint as bp
     from .modell.mehrschritt import situationen
     from .modell.raumdaten import VAR_STUFE
 
@@ -318,15 +379,7 @@ def vorhersage_verlauf(eng: Engine, raum: str, zeitpunkt: pd.Timestamp,
     faktoren = c[klasse] if isinstance(c, dict) else c
     halb = np.sqrt(var[0] + VAR_STUFE) * np.interp(h, [30, 60], faktoren[:2])
     df = d.df
-    v17, vpg = bp.lade_verlust(raum)
-    te = bp.te_verlauf(d.fuehler, df["restwaerme"].to_numpy(float),
-                       df["nachheiz_faktor"].to_numpy(float), df["ventil"].to_numpy(float),
-                       v17, vpg)
-    zu = horizont + 2 if ueber_ende else 0  # Restwärme/Faktor fortschreiben (nichts Neues)
-    rest = np.pad(df["restwaerme"].to_numpy(float), (0, zu), mode="edge")
-    faktor = np.pad(df["nachheiz_faktor"].to_numpy(float), (0, zu), mode="edge")
-    bpv = bp.vorhersage(np.pad(te, (0, zu), mode="edge"), rest, faktor, v17, vpg,
-                        np.array([s], dtype=np.int64), h)[0]
+    bpv = blueprint_verlauf(d, raum, s, horizont)
     zeiten = d.index[s] + pd.to_timedelta(h, unit="min")
     verlauf = pd.DataFrame({"modell": mu[0], "unten": mu[0] - halb, "oben": mu[0] + halb,
                             "blueprint": bpv, "bleibt": d.fuehler[s]}, index=zeiten)
@@ -369,6 +422,44 @@ def regler_takt() -> dict:
         return {}
 
 
+def letzter_puls(eng: Engine, raum: str, bis: pd.Timestamp) -> dict | None:
+    """Letzter (auch nur geplanter) Puls eines Raums, der vor `bis` ausgelöst wurde."""
+    with eng.connect() as c:
+        z = c.execute(text(
+            "SELECT ts, steuert, daten FROM regler_protokoll WHERE raum = :r AND art = 'puls' "
+            "AND ts < :b ORDER BY ts DESC LIMIT 1"),
+            {"r": raum, "b": bis.tz_convert("UTC").to_pydatetime()}).first()
+    return None if z is None else {"ts": pd.Timestamp(z.ts).tz_convert(TZ),
+                                   "steuert": bool(z.steuert), "daten": z.daten}
+
+
+def offene_rueckgaben(eng: Engine, takt: dict | None = None) -> dict[str, dict]:
+    """Je Raum die letzte Rückgabe an den Blueprint, nach der das Modell den Raum nicht wieder
+    gesteuert hat (laut Protokoll und letztem Takt): ts, grund."""
+    with eng.connect() as c:
+        zeilen = c.execute(text(
+            "SELECT DISTINCT ON (z.raum) z.raum, z.ts, z.daten FROM regler_protokoll z "
+            "WHERE z.art = 'zurueck' AND NOT EXISTS (SELECT 1 FROM regler_protokoll p "
+            "WHERE p.raum = z.raum AND p.id > z.id AND p.steuert AND p.art <> 'zurueck') "
+            "ORDER BY z.raum, z.id DESC")).all()
+    wieder = {k for k, r in ((takt or {}).get("raeume") or {}).items()
+              if r.get("steuert") and r.get("art") != "zurueck"}
+    erg = {z.raum: {"ts": pd.Timestamp(z.ts).tz_convert(TZ),
+                    "grund": str((z.daten or {}).get("grund", ""))}
+           for z in zeilen if z.raum not in wieder}
+    return {k: erg[k] for k in RAEUME if k in erg}
+
+
+def entscheidungen(eng: Engine, raum: str, anzahl: int = 12) -> list[dict]:
+    """Die letzten Einträge des Reglers zu einem Raum (ohne die Kontrollen des Ventils)."""
+    with eng.connect() as c:
+        zeilen = c.execute(text(
+            "SELECT ts, art, steuert, daten FROM regler_protokoll WHERE raum = :r "
+            "AND art <> 'kontrolle' ORDER BY id DESC LIMIT :n"), {"r": raum, "n": anzahl}).all()
+    return [{"ts": pd.Timestamp(z.ts).tz_convert(TZ), "art": z.art, "steuert": bool(z.steuert),
+             "daten": z.daten or {}} for z in zeilen]
+
+
 def regler_stand(eng: Engine) -> dict | None:
     """Stand der direkten Steuerung je Raum aus dem Protokoll des Reglers: letzter Eintrag,
     letzter (geplanter) Puls mit Vorhersage und Messung seither, letzte Rückschaltung, Zahlen
@@ -389,7 +480,9 @@ def regler_stand(eng: Engine) -> dict | None:
         erg: dict = {}
         for k in RAEUME:
             s = {"letzter": letzter(k), "puls": letzter(k, "AND art = 'puls'"),
-                 "zurueck": letzter(k, "AND art = 'zurueck'")}
+                 "zurueck": letzter(k, "AND art = 'zurueck'"),
+                 "hinweis": letzter(k, "AND art = 'hinweis'"),
+                 "ausnahme": letzter(k, "AND art = 'ausnahme'")}
             if s["letzter"] is None:
                 continue
             z = c.execute(text(

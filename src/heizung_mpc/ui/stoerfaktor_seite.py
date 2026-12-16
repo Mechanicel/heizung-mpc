@@ -41,7 +41,7 @@ def sichtbar(eng: Engine) -> bool:
 
 
 def _plotly(fig) -> None:
-    ui.plotly(json.loads(fig.to_json())).classes("w-full")
+    ui.plotly(json.loads(fig.to_json()) | {"config": {"displayModeBar": False}}).classes("w-full")
 
 
 def _z(v, stellen: int = 2, vz: bool = True) -> str:
@@ -65,10 +65,10 @@ def raum_daten(alle: pd.DataFrame, minuten: pd.DataFrame, ohne: bool) -> dict:
             "soll": m["soll"].to_numpy(dtype=float)}
 
 
-def einrichten(eng: Engine, kopf: Callable[[str], None]) -> None:
-    @ui.page(PFAD)
+def einrichten(eng: Engine, kopf: Callable[[str], None], pfad: str = PFAD) -> None:
+    @ui.page(pfad)
     def stoerfaktor_seite(raum: str = "WZ", datum: str = "") -> None:
-        kopf(PFAD)
+        kopf(pfad)
         if not sichtbar(eng):
             ui.label("Noch kein Störfaktor gerechnet.").classes("p-6 text-slate-600")
             return

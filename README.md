@@ -153,22 +153,37 @@ src/heizung_mpc/
     eigene_pulse.py   Pulse des Modell-Reglers: Vorhersage aus seinem Protokoll gegen die
                       Messung, je Raum, Öffnung, Dauer und Lage zum Soll
     bericht.py        Markdown-Bericht zu Modellbau und Vorhersagetest
+  ansicht/          was die neue Oberfläche zeigt, ohne Oberfläche (daher prüfbar)
+    worte.py          Wörter und Zahlen; ein Wort hat eine Bedeutung („passt“ = ± 0,1 K)
+    stoerungen.py     Störungen und wann sie verschwinden
+    raum.py           ein Raum zu einem Zeitpunkt: Vorhersage und Urteil mit dem Planer
+    zeitleiste.py     Bereich „Räume“ als Diagrammdaten
+    jetzt.py          Bereich „Jetzt“
+    modell.py         Bereich „Modell“: Änderungen, Auffälliges, Parameter, Bewertung
+    betrieb.py        Bereich „Betrieb“: Nachtraining, Läufe, Deploy
+    diagramm.py       Bausteine der Diagrammdaten (Treppen, Bänder, Pulse, Achsen)
+    daten.py          Raumdaten aller Räume, einmal je Datenstand geladen
   regler/           direkte Steuerung mit dem Modell
     dienst.py         der Dienst: jede Minute Daten holen, je Raum planen, Puls auslösen,
                       Abbruch-Kriterien prüfen, alles protokollieren
     planer.py         Wahl des Heizpulses (Öffnung, Dauer) aus der Vorhersage des aktiven
-                      Modells; rein rechnerisch
+                      Modells; rein rechnerisch. `beurteile` prüft einen vorgegebenen Puls
+                      mit denselben Regeln („Puls durchrechnen“)
+    sperre.py         Warten nach einem Puls bis zur Spitze (Dienst und Oberfläche)
     abbruch.py        Abbruch-Kriterien (Raum zurück an den Blueprint) und der Hinweis
                       „Steigt ohne Puls“
     schreiben.py      die einzigen Aufrufe, die in Home Assistant etwas ändern (Erlaubnisliste)
     namen.py          Namen der Helfer und des Puls-Skripts aus der privaten Konfiguration
     probe.py          Probe des Planers im geschlossenen Kreis (Strecke = aktives Modell)
   ui/               Oberfläche (NiceGUI + Plotly, optionales Extra „ui“)
-    app.py            Seiten, Anmeldung, „Daten aktualisieren“
+    neu/              neue Oberfläche unter `/neu`: Jetzt, Räume, Modell, Betrieb, im Labor
+                      zusätzlich „Labor“ (`diagramm.js` zeichnet, `stil.css` enthält die Farben)
+    app.py            bisherige Seiten, Anmeldung, „Daten aktualisieren“
     anmeldung.py      Passwort-Hash (scrypt), Sitzungs-Cookie, Sperre nach Fehlversuchen
     abbildungen.py    Plotly-Diagramme
     regler_seite.py   Seite „Regler“: Stand der direkten Steuerung je Raum
     kandidaten_seite.py   Seite „Kandidaten“ (nur Labor): laufende Bewertung der Kombinationen
+    labor_auswertungen.py  Berichte und Identifizierbarkeit (nur Entwicklung und Labor)
     stoerfaktor_seite.py  Seite „Störfaktor“ (nur mit Passwort und vorhandenen Werten)
 ```
 
@@ -191,6 +206,19 @@ uv run heizung-mpc passwort-zuruecksetzen --loeschen   # beim nächsten Aufruf n
 
 Beim ersten Aufruf wird ein Passwort festgelegt (mindestens 10 Zeichen); gespeichert wird nur
 ein scrypt-Hash in der Datenbank. Nach 5 Fehlversuchen ist die Anmeldung 5 Minuten gesperrt.
+
+**Neue Oberfläche (`/neu`, parallel zu den bisherigen Seiten):** vier Bereiche für Handy und PC, nur
+lesend. Was sie zeigt und welche alte Anzeige wohin gewandert ist, steht in
+[docs/ui-bestand.md](docs/ui-bestand.md). Ohne Datenbank ansehen, mit erfundenen Daten:
+
+```powershell
+python scripts/ui_demo.py 8099            # wie im Labor; mit „prod“ oder „stoerung“ als 2. Argument
+```
+
+Die Schrift Barlow (SIL Open Font License) wird nur benutzt, wenn ihre Dateien unter
+`src/heizung_mpc/ui/neu/schrift/` liegen; die Oberfläche fragt nie einen fremden Server.
+
+**Bisherige Seiten:**
 
 - **Übersicht:** je Raum Temperatur, Soll, Ventil, Fenster, Stand der Daten; optional live aus
   Home Assistant (nur lesend); Knopf „Daten aktualisieren“ (export → aufbereiten → bewerten).

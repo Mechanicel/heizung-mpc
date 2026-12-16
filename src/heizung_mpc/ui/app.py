@@ -12,7 +12,6 @@ import json
 import math
 import threading
 from datetime import date, timedelta
-from pathlib import Path
 
 import pandas as pd
 from fastapi import Form, Request
@@ -28,16 +27,13 @@ from ..konfig import DB, TZ, UI, Konfig, lade_konfig
 from ..modelltabelle import modelltabelle
 from . import anmeldung as anm
 from .abbildungen import (
-    acf_figur,
-    profil2d_figur,
-    profil_figur,
     tag_figur,
     tagesgang_figur,
     verlauf_figur,
     vorhersage_figur,
 )
 
-OFFENE_PFADE = ("/login", "/setup", "/healthz", "/_nicegui", "/favicon")
+OFFENE_PFADE = ("/login", "/setup", "/healthz", "/_nicegui", "/favicon", "/schrift/")
 SEITEN = (("/", "Übersicht"), ("/tag", "Tag ansehen"), ("/bewertung", "Bewertung"),
           ("/vorhersage", "Vorhersage"), ("/modell", "Modell"),
           ("/identifizierbarkeit", "Identifizierbarkeit"))
@@ -55,7 +51,17 @@ border-radius:6px;background:#1f5fbf;color:#fff;font-size:1rem;cursor:pointer}
 """
 
 
-def _formular(titel: str, felder: str, fehler: str = "", hinweis: str = "") -> HTMLResponse:
+def _neu(request: Request) -> bool:
+    """Kommt die Anfrage von der neuen Oberfläche? (`?ziel=neu`, sonst nichts erlaubt)"""
+    return request.query_params.get("ziel") == "neu"
+
+
+def _formular(titel: str, felder: str, fehler: str = "", hinweis: str = "",
+              neu: bool = False) -> HTMLResponse:
+    if neu:
+        from .neu.anmeldung import formular
+
+        return HTMLResponse(formular(titel, felder, fehler, hinweis))
     f = f'<p class="fehler">{html.escape(fehler)}</p>' if fehler else ""
     h = f'<p class="hinweis">{html.escape(hinweis)}</p>' if hinweis else ""
     return HTMLResponse(
@@ -73,17 +79,18 @@ def _anmeldung_einrichten(eng: Engine, konfig: Konfig) -> None:
         async def dispatch(self, request: Request, call_next):
             if request.url.path.startswith(OFFENE_PFADE):
                 return await call_next(request)
+            ziel = "?ziel=neu" if request.url.path.startswith("/neu") else ""
             if not anm.ist_eingerichtet(eng):
-                return RedirectResponse("/setup", status_code=303)
+                return RedirectResponse("/setup" + ziel, status_code=303)
             if not anm.cookie_gueltig(geheim, anm.generation(eng),
                                       request.cookies.get(anm.COOKIE)):
-                return RedirectResponse("/login", status_code=303)
+                return RedirectResponse("/login" + ziel, status_code=303)
             return await call_next(request)
 
     app.add_middleware(AnmeldungPflicht)
 
-    def angemeldet() -> RedirectResponse:
-        antwort = RedirectResponse("/", status_code=303)
+    def angemeldet(request: Request) -> RedirectResponse:
+        antwort = RedirectResponse("/neu" if _neu(request) else "/", status_code=303)
         antwort.set_cookie(anm.COOKIE, anm.erzeuge_cookie(geheim, anm.generation(eng)),
                            max_age=anm.SITZUNG_S, httponly=True, samesite="lax",
                            secure=konfig.ui_cookie_secure)
@@ -98,46 +105,51 @@ def _anmeldung_einrichten(eng: Engine, konfig: Konfig) -> None:
         return PlainTextResponse("ok")
 
     @app.get("/setup")
-    def setup_seite():
+    def setup_seite(request: Request):
         if anm.ist_eingerichtet(eng):
-            return RedirectResponse("/login", status_code=303)
+            return RedirectResponse("/login" + ("?ziel=neu" if _neu(request) else ""),
+                                    status_code=303)
         return _formular("Passwort festlegen", _setup_felder(),
-                         hinweis=f"Erster Start: mindestens {anm.MIN_LAENGE} Zeichen.")
+                         hinweis=f"Erster Start: mindestens {anm.MIN_LAENGE} Zeichen.",
+                         neu=_neu(request))
 
     @app.post("/setup")
-    def setup(passwort: str = Form(...), wiederholung: str = Form(...)):
+    def setup(request: Request, passwort: str = Form(...), wiederholung: str = Form(...)):
         if anm.ist_eingerichtet(eng):  # nur beim allerersten Start möglich
-            return RedirectResponse("/login", status_code=303)
+            return RedirectResponse("/login" + ("?ziel=neu" if _neu(request) else ""),
+                                    status_code=303)
         if passwort != wiederholung:
             return _formular("Passwort festlegen", _setup_felder(),
-                             "Die Passwörter stimmen nicht überein.")
+                             "Die Passwörter stimmen nicht überein.", neu=_neu(request))
         try:
             anm.setze_passwort(eng, passwort)
         except ValueError as e:
-            return _formular("Passwort festlegen", _setup_felder(), str(e))
-        return angemeldet()
+            return _formular("Passwort festlegen", _setup_felder(), str(e), neu=_neu(request))
+        return angemeldet(request)
 
     @app.get("/login")
-    def login_seite():
+    def login_seite(request: Request):
         if not anm.ist_eingerichtet(eng):
-            return RedirectResponse("/setup", status_code=303)
-        return _formular("Anmelden", pw_feld)
+            return RedirectResponse("/setup" + ("?ziel=neu" if _neu(request) else ""),
+                                    status_code=303)
+        return _formular("Anmelden", pw_feld, neu=_neu(request))
 
     @app.post("/login")
     def login(request: Request, passwort: str = Form(...)):
         ip = request.client.host if request.client else "?"
         if fehlversuche.gesperrt(ip):
             return _formular("Anmelden", pw_feld, "Zu viele Fehlversuche – bitte in einigen "
-                                                  "Minuten erneut versuchen.")
+                                                  "Minuten erneut versuchen.", neu=_neu(request))
         if anm.passwort_richtig(eng, passwort):
             fehlversuche.erfolgreich(ip)
-            return angemeldet()
+            return angemeldet(request)
         fehlversuche.fehlgeschlagen(ip)
-        return _formular("Anmelden", pw_feld, "Passwort falsch.")
+        return _formular("Anmelden", pw_feld, "Passwort falsch.", neu=_neu(request))
 
     @app.get("/logout")
-    def logout():
-        antwort = RedirectResponse("/login", status_code=303)
+    def logout(request: Request):
+        antwort = RedirectResponse("/login" + ("?ziel=neu" if _neu(request) else ""),
+                                    status_code=303)
         antwort.delete_cookie(anm.COOKIE)
         return antwort
 
@@ -183,48 +195,6 @@ def _seiten() -> tuple[tuple[str, str], ...]:
     if konfig.deploy_protokoll is not None:
         seiten += (("/deploy", "Deploy"),)
     return seiten
-
-
-def _berichte_seite() -> None:
-    """Berichte aus dem Datenordner (Markdown, mit ihren Abbildungen) in der Oberfläche lesen –
-    nur Entwicklung/Labor. Die Abbildungen liegen neben dem Bericht und werden über
-    /berichte-dateien ausgeliefert (wie alle Seiten nur nach Anmeldung)."""
-    import re
-    from urllib.parse import quote
-
-    ordner = lade_konfig().data_dir / "modell"
-    ordner.mkdir(parents=True, exist_ok=True)
-    app.add_static_files("/berichte-dateien", str(ordner))
-
-    def mit_bildern(p: Path) -> str:
-        rel = p.parent.relative_to(ordner).as_posix()
-        basis = "/berichte-dateien" + ("" if rel == "." else "/" + quote(rel))
-        stand = int(p.stat().st_mtime)
-        return re.sub(r"!\[([^\]]*)\]\((?!https?:|/)([^)\s]+)\)",
-                      lambda m: f"![{m[1]}]({basis}/{quote(m[2])}?v={stand})",
-                      p.read_text(encoding="utf-8"))
-
-    @ui.page("/berichte")
-    def berichte_seite() -> None:
-        _kopf("/berichte")
-        ui.add_head_html("<style>.bericht img{max-width:100%;height:auto}</style>")
-        dateien = sorted(ordner.rglob("*.md"), key=lambda p: p.stat().st_mtime,
-                         reverse=True) if ordner.exists() else []
-        with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-3"):
-            if not dateien:
-                ui.label("Noch keine Berichte.")
-                return
-            namen = {str(p): f"{p.relative_to(ordner)}  ·  "
-                             f"{pd.Timestamp(p.stat().st_mtime, unit='s', tz='UTC').tz_convert(TZ):%d.%m. %H:%M}"
-                     for p in dateien}
-            wahl = ui.select(namen, value=str(dateien[0]), label="Bericht").classes("w-full")
-
-            @ui.refreshable
-            def inhalt() -> None:
-                ui.markdown(mit_bildern(Path(wahl.value))).classes("text-sm bericht")
-
-            wahl.on_value_change(lambda _e: inhalt.refresh())
-            inhalt()
 
 
 def _deploy_seite(konfig: Konfig) -> None:
@@ -775,64 +745,6 @@ def _auswertungsseiten_einrichten(eng: Engine) -> None:
                         "text-sm")
 
 
-_PROFIL_GROESSEN = (
-    ("tau_la", "Verlustzeit Luft → außen (k_verlust = 1/τ)", 1.0, "min", True),
-    ("verlust_tag", "Gesamtverlust bei 17 °C, Hausheizung an", 1.0, "K/h", False),
-    ("k_steig", "Steigleitung", 60.0, "K/h", False),
-    ("g_sonne", "Sonne bei voller Einstrahlung", 60.0, "K/h", False),
-    ("gamma", "Ventilkennlinie γ", 1.0, "", False),
-    ("totzeit", "Totzeit Ventil → Heizkörper", 1.0, "min", False),
-    ("r_h", "Heizkörper/Luft-Kapazität (Ersatz für Luftkapazität)", 1.0, "", True),
-    ("tau_lw", "Kopplungszeit Luft ↔ Wand", 1.0, "min", True),
-    ("r_w", "Massenverhältnis Wand/Luft", 1.0, "", True),
-    ("tau_wand", "Einschwingzeit Wand (τ_lw · r_w)", 1.0, "h", False),
-)
-
-
-def _identifizierbarkeit_seite(eng: Engine) -> None:
-    @ui.page("/identifizierbarkeit")
-    async def identifizierbarkeit_seite() -> None:
-        _kopf("/identifizierbarkeit")
-        await ui.context.client.connected()
-        prof = {}
-        diag = {}
-        for k in RAEUME:
-            if (p := await run.io_bound(dbm.lade_diagnose, eng, k, "profil")):
-                prof[k] = p
-            if (dd := await run.io_bound(dbm.lade_diagnose, eng, k, "diagnose")):
-                diag[k] = dd
-        with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-3"):
-            ui.markdown("Profil-Likelihood der aktiven Modelle (Training): ein Parameter wird "
-                        "festgehalten, der Rest neu optimiert. **Kurve über der gestrichelten "
-                        "95-%-Linie auf beiden Seiten = identifizierbar**; auf einer Seite offen "
-                        "= praktisch nicht identifizierbar; flach = strukturell nicht "
-                        "identifizierbar. Rauten = Schätzwert. Erzeugt mit "
-                        "`heizung-mpc diagnose`.")
-            if not prof:
-                ui.label("Noch keine Profile in der Datenbank – `heizung-mpc diagnose`.")
-            else:
-                with ui.grid(columns=2).classes("w-full"):
-                    for name, titel, faktor, einheit, logx in _PROFIL_GROESSEN:
-                        if any(name in (v["parameter"] | v["abgeleitet"]) for v in prof.values()):
-                            with ui.card().classes("p-1"):
-                                _plotly(profil_figur(prof, name, titel, faktor, einheit, logx))
-                for k, v in prof.items():
-                    if "2d_verlust_steig" in v:
-                        _plotly(profil2d_figur(v, k))
-            if diag:
-                ui.label("Residuen (Bacher & Madsen)").classes("text-lg mt-4")
-                phase = ui.select(["alle", "Ventil offen", "Ventil zu", "Sonne", "Nacht",
-                                   "Pause Hausheizung", "Rampe Hausheizung"], value="alle",
-                                  label="Phase")
-
-                @ui.refreshable
-                def acf() -> None:
-                    _plotly(acf_figur(diag, phase.value))
-
-                phase.on_value_change(lambda _e: acf.refresh())
-                acf()
-
-
 _TABELLEN_STIL = """<style>
 table.mt{border-collapse:collapse;width:100%;font-size:.85rem}
 table.mt th,table.mt td{border-bottom:1px solid #e3e6ec;padding:.3rem .5rem;text-align:left;
@@ -945,13 +857,17 @@ def starte(eng: Engine | None = None) -> None:
     regler_einrichten(eng, _kopf)
     _auswertungsseiten_einrichten(eng)
     if konfig.app_mode != "prod":
+        from . import labor_auswertungen
         from .kandidaten_seite import einrichten as kandidaten_einrichten
 
-        _identifizierbarkeit_seite(eng)
+        labor_auswertungen.identifizierbarkeit(eng, _kopf)
         kandidaten_einrichten(_kopf)
-        _berichte_seite()
+        labor_auswertungen.berichte(_kopf)
     if konfig.deploy_protokoll is not None:
         _deploy_seite(konfig)
+    from . import neu
+
+    neu.einrichten(eng, konfig)
     print(f"Oberfläche: http://{konfig.ui_host}:{konfig.ui_port} ({konfig.app_mode})",
           flush=True)
     # hinter einem HTTPS-Reverse-Proxy: X-Forwarded-Header auswerten (Schema, Client-Adresse)

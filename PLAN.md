@@ -450,3 +450,9 @@ Die beiden ursprünglich geplanten Schritte gibt es so nicht mehr. Seit dem 09.1
 - **Schalter je Raum und Wächter:** Geschrieben wird nur in Räumen mit eingeschaltetem Schalter „Modell steuert“; bleibt das Lebenszeichen des Dienstes 5 min aus, gibt der Wächter in Home Assistant alle Räume an den Blueprint zurück.
 - **Geplante Pulse müssen zuverlässig heizen:** Der TRVZB heizt nur, wenn der externe Wert ≤ Soll − 0,2 K ist. Das übernimmt das Puls-Skript in Home Assistant: Es stellt Ventil, Thermostat und externen Temperaturwert für die Dauer des Pulses und schließt selbst. Der Dienst prüft danach die Rückmeldung des Ventilmotors.
 - **Betrieb:** auf dem eigenen Server als systemd-Unit (`deploy/README.md`).
+
+## Neue Oberfläche (Auftrag des Nutzers vom 16.12.2026)
+- **Ziel:** Die neue Oberfläche ersetzt die bisherigen Seiten am Handy und am PC. Sie zeigt nur an; ein- und ausgeschaltet wird weiter in Home Assistant. Bestand, Entscheidungen je Zeile, Wörter, Störungen und Regeln für Beschriftungen: `docs/ui-bestand.md`.
+- **Stand:** Gebaut unter `/neu`, parallel zu den alten Seiten. Erst nach dem OK des Nutzers wird sie Standard (`ui/neu/rahmen.BASIS`), dann fallen die alten Seiten und der Code weg, den nichts mehr braucht.
+- **Keine zweite Berechnung:** Schätzung, Vorhersage und „Puls durchrechnen“ benutzen `regler.planer.Rechnung`, also denselben Filter, dasselbe aktive Modell und dieselben Grenzen wie der Regler. Dafür wurde der Planer aufgeteilt, ohne eine Zahl zu ändern: 84 erfundene und 240 echte Entscheidungspunkte im Labor gaben vorher und nachher dieselbe Entscheidung. „% am Soll“ kommt aus `bewertung/regelguete.py`, die Kriterien aus `bewertung/vorhersagetest.py`.
+- **Folge für die Regelgüte:** „Am Soll“ gilt jetzt auch bei halben Soll-Graden zuverlässig (Toleranz 0,1 K plus Rundung). Bei solchen Solls können frühere Berichte etwas niedrigere Anteile „am Soll“ zeigen.

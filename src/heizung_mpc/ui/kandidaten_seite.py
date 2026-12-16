@@ -73,10 +73,10 @@ SPALTEN = (("name", "Kombination"), ("haupt", "ohne gestörte Starts (K)"),
            ("alle", "mit Änderung, alle Starts (K)"), ("starts", "Starts"))
 
 
-def einrichten(kopf: Callable[[str], None]) -> None:
-    @ui.page(PFAD)
+def einrichten(kopf: Callable[[str], None], pfad: str = PFAD) -> None:
+    @ui.page(pfad)
     def kandidaten_seite() -> None:
-        kopf(PFAD)
+        kopf(pfad)
         stand = abfragen.kandidaten_stand()
         if stand is None:
             ui.label("Noch keine Kandidaten bewertet.").classes("p-6 text-slate-600")
