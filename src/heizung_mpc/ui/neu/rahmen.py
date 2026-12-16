@@ -13,7 +13,7 @@ from ...konfig import Konfig
 
 BASIS = "/neu"  # nach dem Umschalten: ""
 ORDNER = Path(__file__).parent
-SCHRIFT_ORDNER = ORDNER / "schrift"  # Barlow als woff2, optional (sonst Systemschrift)
+SCHRIFT_ORDNER = ORDNER / "schrift"  # Barlow als woff2 mit Lizenz (OFL.txt)
 SCHRIFT_PFAD = "/schrift"
 AUSSEHEN = {"auto": None, "hell": False, "dunkel": True}
 COOKIE_AUSSEHEN = "hz_aussehen"

@@ -215,8 +215,9 @@ lesend. Was sie zeigt und welche alte Anzeige wohin gewandert ist, steht in
 python scripts/ui_demo.py 8099            # wie im Labor; mit „prod“ oder „stoerung“ als 2. Argument
 ```
 
-Die Schrift Barlow (SIL Open Font License) wird nur benutzt, wenn ihre Dateien unter
-`src/heizung_mpc/ui/neu/schrift/` liegen; die Oberfläche fragt nie einen fremden Server.
+Die Schrift Barlow (SIL Open Font License, Text in `ui/neu/schrift/OFL.txt`) wird mitgeliefert, als
+lateinischer Teilsatz von Google Fonts; die Oberfläche fragt nie einen fremden Server. Zeichen, die
+ihr fehlen (√, ≤, →, griechische Buchstaben), kommen aus der Ausweichschrift in `stil.css`.
 
 **Bisherige Seiten:**
 

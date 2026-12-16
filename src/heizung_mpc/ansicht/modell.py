@@ -16,10 +16,10 @@ AENDERUNG_AB = 0.02  # relativ: kleinere Änderungen zählen nicht als „geänd
 WENIG = 0.15  # relativ: Bleibt jede Größe darunter, hat sich „wenig geändert“
 NICHT_VERGLEICHEN = ("sonnenstunden", "p_start", "p_ende")
 KRITERIEN = (
-    ("① Trefferquote", f"mindestens 80{NBSP}% auf ±0,2{NBSP}K"),
-    (f"② Intervall (95{NBSP}%) trifft", f"in 90 bis 97{NBSP}% der Fälle"),
-    (f"③ Intervall (95{NBSP}%) schmal", f"höchstens ±0,4{NBSP}K"),
-    ("④ Besser als „bleibt wie jetzt“ und als der Blueprint",
+    ("1. Trefferquote", f"mindestens 80{NBSP}% auf ±0,2{NBSP}K"),
+    (f"2. Intervall (95{NBSP}%) trifft", f"in 90 bis 97{NBSP}% der Fälle"),
+    (f"3. Intervall (95{NBSP}%) schmal", f"höchstens ±0,4{NBSP}K"),
+    ("4. Besser als „bleibt wie jetzt“ und als der Blueprint",
      (f"Abweichung höchstens 80{NBSP}% des besseren der beiden und Quote mindestens 10 Punkte "
      "höher")),
 )

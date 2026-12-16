@@ -121,7 +121,7 @@ def quoten_html(b: dict) -> str:
             'stroke="var(--tinte2)" stroke-width="2"></circle>'
             f'<circle cx="{x(r["quote"])}" cy="12" r="8" fill="{farbe}" stroke="var(--grund)" '
             'stroke-width="2"></circle></svg></div>')
-    return (f'<div class="hz-quote"><div class="hz-ziel" style="left:{x(0.8)}"><span>① Ziel '
+    return (f'<div class="hz-quote"><div class="hz-ziel" style="left:{x(0.8)}"><span>Ziel '
             f'80 %</span></div>{raeume}<div style="display:flex;justify-content:space-between" '
             'class="hz-klein"><span>40 %</span><span>100 %</span></div></div>'
             '<div class="hz-legende"><span><svg width="14" height="14"><circle cx="7" cy="7" r="6.500" '
@@ -216,8 +216,9 @@ def einrichten(eng: Engine) -> None:
                 return
             roh(kopf_html(p, pd.Timestamp.now(tz=TZ)))
             roh('<h2 class="hz-zwischen" style="margin:24px 0 4px">Alle Parameter</h2>'
-                '<p class="hz-klein">Antippen erklärt eine Größe. ± ist 1σ und steht nur, wo der '
-                "Wert aus der Schätzung stammt. Strich: erlaubter Bereich, dunkel der erwartete."
+                '<p class="hz-klein">Antippen erklärt eine Größe. ± ist eine Standardabweichung und '
+                "steht nur, wo der Wert aus der Schätzung stammt. Strich: erlaubter Bereich, dunkel "
+                "der erwartete."
                 "</p>")
             with ui.element("div").classes("hz-nur-schmal").style("margin:8px 0"):
                 wahl(KURZNAMEN, "WZ", lambda k: tafel.classes(

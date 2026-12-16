@@ -324,6 +324,16 @@ def test_kriterien_kommen_aus_der_bewertung() -> None:
     assert "80" in mo.KRITERIEN[3][1] and "10 Punkte" in mo.KRITERIEN[3][1]
 
 
+def test_schrift_liegt_bei_und_beschriftungen_kommen_ohne_fremde_zeichen_aus() -> None:
+    """Barlow hat weder ①–④ noch σ; am Handy sähen sie aus wie eine fremde Schrift."""
+    from heizung_mpc.ui.neu.rahmen import SCHRIFT_ORDNER, schriften_css
+
+    css = schriften_css()
+    assert css.count("@font-face") == 7 and "http" not in css
+    assert "SIL Open Font License" in (SCHRIFT_ORDNER / "OFL.txt").read_text(encoding="utf-8")
+    assert not set("①②③④σ") & set("".join(a + b for a, b in mo.KRITERIEN))
+
+
 def test_parameter_aenderungen_rand_und_verluste_getrennt() -> None:
     from heizung_mpc.modelltabelle import baue_tabelle
 

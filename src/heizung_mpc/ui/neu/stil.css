@@ -5,8 +5,10 @@
   --petrol: #0b5a52; --auf-petrol: #ffffff; --wahl: #10302c; --auf-wahl: #ffffff; --leise: #dce8e5;
   --glut: #c77700; --rot: #c0283c;
   --wz: #2a7de1; --sz: #157a2b; --ku: #b92c6c; --az: #7e37b8;
-  --schmal: "Barlow Semi Condensed", "Bahnschrift SemiCondensed", "Roboto Condensed", "Arial Narrow", system-ui, sans-serif;
-  --text: "Barlow", "Bahnschrift", "Segoe UI", Roboto, system-ui, sans-serif;
+  /* Barlow liegt unter schrift/ (lateinischer Teilsatz, OFL). Ihr fehlen √ ≤ ≥ ≈ → und griechische
+     Buchstaben: Die kommen bewusst aus Segoe UI (Windows), Roboto (Android) oder Helvetica (Apple). */
+  --schmal: "Barlow Semi Condensed", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --text: "Barlow", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 body.body--dark.hz { color-scheme: dark; }
 body.body--dark {
@@ -15,7 +17,7 @@ body.body--dark {
   --glut: #f6a821; --rot: #ff7d8a;
   --wz: #2f8bea; --sz: #1fa838; --ku: #e24d8b; --az: #b07ce8;
 }
-body.hz { color-scheme: light; background: var(--grund); color: var(--tinte); font: 400 16px/1.4 var(--text); }
+body.hz { color-scheme: light; background: var(--grund); color: var(--tinte); font: 400 16px/1.4 var(--text); font-variant-numeric: tabular-nums; }
 body.hz .nicegui-content { padding: 0; gap: 0; display: block; width: 100%; }
 body.hz .hz-roh { display: contents; }
 
@@ -222,5 +224,5 @@ body.hz-labor .hz-leiste { position: fixed; left: 0; }
   body.hz-labor .nicegui-content { padding: 12px 12px 92px; }
 }
 .hz-par table { table-layout: fixed; }
-.hz-par thead th:first-child { width: 34%; }
+.hz-par thead th:first-child { width: 34%; white-space: normal; padding-right: 8px; }
 .hz-par td small { overflow-wrap: anywhere; }
