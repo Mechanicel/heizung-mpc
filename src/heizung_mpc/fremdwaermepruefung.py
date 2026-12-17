@@ -36,10 +36,11 @@ import pandas as pd
 from . import db
 from . import heizkoerperpruefung as hp
 from . import kandidaten as kd
-from .aktive_modelle import lade_rezepte, trainingsende
+from .aktive_modelle import lade_rezepte_mit_verlauf as lade_rezepte
+from .aktive_modelle import trainingsende
 from .bewertung import eigene_pulse as ep
 from .bewertung import walkforward as wf
-from .entitaeten import RAEUME
+from .entitaeten import RAEUME_MIT_VERLAUF as RAEUME
 from .konfig import modell_ordner
 from .modell import blueprint as bp
 from .modell import raummodell as rm

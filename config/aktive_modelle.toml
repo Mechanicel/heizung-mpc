@@ -191,3 +191,46 @@ u0 = 0.15985
 u0_d0 = -0.00444091
 u0_d1 = 0.00399331
 u_s = 0.39
+
+[BD]
+variante = "Einmess-LHWT"
+struktur = "LHWT"
+zusatz = ["fuehler_versatz"]
+totbereich = "0"
+nachtraining_fest = ["fuehler_versatz", "k_nw", "tau_lade"]
+herkunft_modell = 0
+prior = true
+fest = ["g_sonne", "k_steig"]
+
+[BD.start]
+a_c1 = 0.0474
+a_c2 = 0.0778029
+a_s1 = -0.0547812
+a_s2 = -0.12841
+f_fenster = 0.5
+fuehler_versatz = 0.0381944
+g_sonne = 0.00167232
+gamma = 0.189979
+k_fest = 0.0
+k_nb = 0.0
+k_nw = 0.0
+k_steig = 0.0
+p_ende = 3.5646
+p_heiz = 0.0565136
+p_start = 23.5246
+prior_skala_hk = 5.0009
+prior_skala_verlust = 0.000759882
+q_a = 0.00363826
+q_h = 0.159472
+q_w = 0.0230939
+r_h = 0.318638
+r_w = 28.811
+tau_ab = 29.9272
+tau_an = 23.23
+tau_hk = 32.0998
+tau_la = 1953.11
+tau_lade = 11.6737
+tau_lw = 93.2705
+tau_wa = 20000.0
+totzeit = 1.00588
+u0 = 0.0701017

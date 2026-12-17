@@ -18,7 +18,8 @@ from . import heizkoerperpruefung as hp
 from . import kandidaten as kd
 from . import totbereichnachlauf as tn
 from .bewertung import pulsantwort as pa
-from .entitaeten import RAEUME, RAUMNAMEN
+from .entitaeten import RAEUME_MIT_VERLAUF as RAEUME
+from .entitaeten import RAUMNAMEN
 from .modell import profil
 from .modell.raumdaten import lade_raumdaten
 from .modell.rezept import BEGINN

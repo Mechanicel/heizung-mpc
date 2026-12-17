@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from ..entitaeten import RAUM_BEGINN
 from . import prior
 from . import raummodell as rm
 from .mehrschritt import kalibriere, mehrschritt_fit
@@ -21,6 +22,13 @@ from .raumdaten import TRAIN
 from .schaetzung import Modell, schaetze
 
 BEGINN = TRAIN[0]  # ab hier wird trainiert
+
+
+def beginn(kuerzel: str) -> pd.Timestamp:
+    """Trainingsbeginn eines Raums: `BEGINN`, für später dazugekommene Räume ihr eigener."""
+    return max(BEGINN, pd.Timestamp(RAUM_BEGINN.get(kuerzel, BEGINN)))
+
+
 # gemeinsame Größen der Hausheizung: kommen fest aus den Startwerten des Rezepts
 GEMEINSAM = (*rm.HAUSHEIZUNG, *rm.TAGESGANG)
 

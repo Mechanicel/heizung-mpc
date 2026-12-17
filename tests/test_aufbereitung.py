@@ -88,7 +88,7 @@ def test_ausschluesse_laden(tmp_path: Path) -> None:
     d.write_text('[[ausschluss]]\nraeume=["alle"]\nvon=2030-01-01T02:00:00\n'
                  'bis=2030-01-01T03:00:00\ngrund="Test"\n', encoding="utf-8")
     a = lade_ausschluesse(d)
-    assert a[0].raeume == ("WZ", "SZ", "KU", "AZ")
+    assert a[0].raeume == ("WZ", "SZ", "KU", "AZ", "BD")
     assert a[0].von == pd.Timestamp("2030-01-01 02:00", tz=TZ)
 
 

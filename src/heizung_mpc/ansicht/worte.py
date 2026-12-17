@@ -19,9 +19,9 @@ from ..konfig import TZ
 
 NBSP = " "
 MIT_ARTIKEL = {"WZ": "Das Wohnzimmer", "SZ": "Das Schlafzimmer", "KU": "Die Küche",
-               "AZ": "Das Arbeitszimmer"}
-KURZNAMEN = {"WZ": "Wohnen", "SZ": "Schlafen", "KU": "Küche", "AZ": "Arbeiten"}
-ZAHLWORT = {1: "Ein", 2: "Zwei", 3: "Drei", 4: "Vier"}
+               "AZ": "Das Arbeitszimmer", "BD": "Das Badezimmer"}
+KURZNAMEN = {"WZ": "Wohnen", "SZ": "Schlafen", "KU": "Küche", "AZ": "Arbeiten", "BD": "Bad"}
+ZAHLWORT = {1: "Ein", 2: "Zwei", 3: "Drei", 4: "Vier", 5: "Fünf"}
 
 
 def fehlt(wert) -> bool:

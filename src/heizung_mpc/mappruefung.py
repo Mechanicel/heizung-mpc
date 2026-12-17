@@ -20,9 +20,10 @@ from pathlib import Path
 import numpy as np
 
 from . import db
-from .aktive_modelle import lade_rezepte
+from .aktive_modelle import lade_rezepte_mit_verlauf as lade_rezepte
 from .bewertung import walkforward as wf
-from .entitaeten import RAEUME, RAUMNAMEN
+from .entitaeten import RAEUME_MIT_VERLAUF as RAEUME
+from .entitaeten import RAUMNAMEN
 from .konfig import modell_ordner
 from .modell import map_schaetzung as ms
 from .modell import prior

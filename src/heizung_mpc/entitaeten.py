@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import tomllib
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
-from .konfig import KONFIG_ORDNER
+from .konfig import KONFIG_ORDNER, TZ
 
 # Kürzel -> Raumname in den Entitäten (ohne Umlaut)
 RAEUME: dict[str, str] = {
@@ -18,13 +19,23 @@ RAEUME: dict[str, str] = {
     "SZ": "schlafzimmer",
     "KU": "kuche",
     "AZ": "arbeitszimmer",
+    "BD": "badezimmer",
 }
+# Räume, die später dazukamen: ab hier gibt es brauchbare Daten (Thermostat und Fühler
+# angelernt, Ventil kalibriert). Raster und Training beginnen dort, nicht am 28.11.
+RAUM_BEGINN: dict[str, datetime] = {
+    "BD": datetime(2026, 12, 16, 23, 15, tzinfo=TZ),
+}
+# Räume mit dem ganzen Verlauf: Auf ihnen rechnen die Auswertungen im Labor (Walk-Forward,
+# Kandidaten, Prüfungen), die alle Testtage seit dem 06.12. brauchen
+RAEUME_MIT_VERLAUF = {k: r for k, r in RAEUME.items() if k not in RAUM_BEGINN}
 # Kürzel -> Anzeigename (Plots, Berichte, Oberfläche)
 RAUMNAMEN: dict[str, str] = {
     "WZ": "Wohnzimmer",
     "SZ": "Schlafzimmer",
     "KU": "Küche",
     "AZ": "Arbeitszimmer",
+    "BD": "Badezimmer",
 }
 
 # Fenster je Raum: der Eingang, der gilt, solange ein Raum keinen eigenen Kontakt hat. Für
@@ -39,9 +50,10 @@ FENSTER: dict[str, str] = {
     "AZ": "binary_sensor.alle_fenster_offen",
     "SZ": "binary_sensor.fenstersensor_schlafzimmer_contact",
     "KU": "binary_sensor.fenstersensor_kuche_contact",
+    "BD": "binary_sensor.fenstersensor_badezimmer_contact",
 }
 # Räume, deren Eintrag in FENSTER der eigene Kontakt ist
-MIT_EIGENEM_KONTAKT = ("SZ", "KU")
+MIT_EIGENEM_KONTAKT = ("SZ", "KU", "BD")
 # Bezugsraum für Räume ohne eigenen Kontakt: „alle Fenster offen“ endet, sobald das erste der
 # drei Fenster zu ist. In der Variante „Lüften bis zum Schließen“ (Entscheidung des Nutzers
 # vom 12.12.) gilt das Fenster dort ab „alle Fenster offen“ als offen, bis der Kontakt dieses
@@ -112,7 +124,7 @@ def raeume_mit_kontakt() -> tuple[str, ...]:
 MIT_VERLUST_KORREKTUR = {"WZ", "SZ"}
 
 # Räume ohne Steigleitung (nur WZ und AZ haben je zwei Rohre) → k_steig dort fest 0
-OHNE_STEIGLEITUNG = {"SZ", "KU"}
+OHNE_STEIGLEITUNG = {"SZ", "KU", "BD"}
 
 # Domänen, bei denen die Attribute gebraucht werden (Soll, hvac_action, Sonnenhöhe ...)
 DOMAENEN_MIT_ATTRIBUTEN = {"climate", "weather", "sun"}

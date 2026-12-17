@@ -31,18 +31,22 @@ import pandas as pd
 
 from . import db
 from .db import modelle as dbm
-from .entitaeten import RAEUME
+from .entitaeten import RAEUME, RAEUME_MIT_VERLAUF, RAUM_BEGINN
 from .konfig import REPO_KONFIG, TZ
 from .modell import raummodell as rm
 from .modell.mehrschritt import situationen, startpunkte, ziele
 from .modell.modellbau import kalibrier_text
 from .modell.raumdaten import RaumDaten, lade_raumdaten, zwischenspeicher
-from .modell.rezept import BEGINN, GEMEINSAM, Rezept, trainiere_rezept
+from .modell.rezept import GEMEINSAM, Rezept, beginn, trainiere_rezept
 from .modell.schaetzung import Modell
 
 DATEI = REPO_KONFIG / "aktive_modelle.toml"
 RAND_K = 0.02  # so viel schlechter darf das neue Modell den Vortag höchstens vorhersagen (K)
 MIN_STARTS = 5  # weniger Starts am Vortag: kein Urteil
+# so viele Daten braucht ein Raum mindestens; ein eingemessener Raum (RAUM_BEGINN) kommt mit
+# den Pulsen seines Einmess-Tags aus (Entscheidung des Nutzers vom 17.12.)
+MIN_DATEN = pd.Timedelta(days=3)
+MIN_DATEN_EINGEMESSEN = pd.Timedelta(hours=18)
 SPRUNG_FAKTOR = 2.0  # Änderung einer Größe gegenüber dem bisherigen Modell, die gemeldet wird
 HORIZONT_SICHERUNG = 60  # Minuten
 
@@ -68,6 +72,11 @@ def lade_rezepte(datei: Path | None = None) -> dict[str, Rezept]:
                                  if r.get("grenzen") else None),
                         stoerprofil=str(r.get("stoerprofil", "")))
     return erg
+
+
+def lade_rezepte_mit_verlauf(datei: Path | None = None) -> dict[str, Rezept]:
+    """Die Rezepte der Räume mit dem ganzen Verlauf (für die Auswertungen im Labor)."""
+    return {k: r for k, r in lade_rezepte(datei).items() if k in RAEUME_MIT_VERLAUF}
 
 
 def schreibe_rezepte(rezepte: dict[str, Rezept], datei: Path | None = None) -> Path:
@@ -198,16 +207,18 @@ def nachtrainieren(eng, raeume: list[str] | None = None, ausgabe=print,
     aktiv wurde)."""
     rezepte = rezepte or lade_rezepte()
     raeume = [k for k in (raeume or list(RAEUME)) if k in rezepte]
-    train = (BEGINN, ende or trainingsende())
+    bis = ende or trainingsende()
     ids = {}
     abgelehnt, gesprungen = [], []
     # geladene Minuten behalten: jeder Raum braucht auch die Fühler der anderen Räume
-    with db.lauf(eng, "nachtraining", {"raeume": raeume, "bis": str(train[1])}) as lauf, \
+    with db.lauf(eng, "nachtraining", {"raeume": raeume, "bis": str(bis)}) as lauf, \
             zwischenspeicher():
         for k in raeume:
             r = rezepte[k]
+            train = (beginn(k), bis)
             d = lade_raumdaten(k, eng=eng)
-            if d.index[-1] < train[0] + pd.Timedelta(days=3):
+            genug = MIN_DATEN_EINGEMESSEN if k in RAUM_BEGINN else MIN_DATEN
+            if min(d.index[-1], bis) < train[0] + genug:
                 ausgabe(f"  {k}: zu wenig Daten für das Training, übersprungen")
                 continue
             bisher = dbm.lade_final(eng, k)
@@ -244,7 +255,7 @@ def nachtrainieren(eng, raeume: list[str] | None = None, ausgabe=print,
                 ausgabe(f"  {k}: Modell #{ids[k]} NICHT aktiviert, #{bisher['id']} bleibt aktiv "
                         f"– {zusatz['abgelehnt']}")
             ausgabe(kalibrier_text(k, c))
-        lauf.melde(f"{len(ids) - len(abgelehnt)} Räume nachtrainiert bis {train[1]:%d.%m.}"
+        lauf.melde(f"{len(ids) - len(abgelehnt)} Räume nachtrainiert bis {bis:%d.%m.}"
                    + ("; nicht aktiviert: " + "; ".join(abgelehnt) if abgelehnt else "")
                    + ("; Sprünge über Faktor 2: " + "; ".join(gesprungen) if gesprungen
                       else ""))

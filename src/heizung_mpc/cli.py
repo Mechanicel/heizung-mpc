@@ -133,7 +133,15 @@ def _bewerten(args) -> int:
 def _nachtraining(args) -> int:
     from .aktive_modelle import nachtrainieren
 
-    nachtrainieren(_engine(), args.raum, ausgabe=_ausgabe, sicherung=not args.ohne_sicherung)
+    ende = None
+    if args.bis_jetzt:
+        import pandas as pd
+
+        from .konfig import TZ
+
+        ende = pd.Timestamp.now(tz=TZ).floor("min")
+    nachtrainieren(_engine(), args.raum, ausgabe=_ausgabe, ende=ende,
+                   sicherung=not args.ohne_sicherung)
     return 0
 
 
@@ -605,6 +613,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--ohne-sicherung", action="store_true",
                    help="das neue Modell auch dann aktiv setzen, wenn es den Vortag schlechter "
                         "vorhersagt (nur nach Freigabe)")
+    p.add_argument("--bis-jetzt", action="store_true",
+                   help="auch mit den Daten des laufenden Tages (Standard: bis heute 00:00 "
+                        "Uhr), z. B. direkt nach einem Einmess-Tag")
     p = befehl("modelle-exportieren", _modelle_exportieren,
                "aktive Modelle als Rezepte nach config/aktive_modelle.toml (nur Entwicklung)")
     p.add_argument("--raum", nargs="+", default=raeume)

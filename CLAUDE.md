@@ -7,7 +7,7 @@ Einweisung für Claude Code. Bitte zu Beginn jeder Sitzung lesen, dazu `PLAN.md`
 @privat/KONTEXT.md
 
 ## Worum es geht
-- Der Nutzer (Informatiker, Softwareentwickler) hat in seiner Mietwohnung vier geregelte Räume: Wohnzimmer (WZ), Schlafzimmer (SZ), Küche (KU), Arbeitszimmer (AZ).
+- Der Nutzer (Informatiker, Softwareentwickler) hat in seiner Mietwohnung fünf geregelte Räume: Wohnzimmer (WZ), Schlafzimmer (SZ), Küche (KU), Arbeitszimmer (AZ) und seit dem 17.12.2026 das Badezimmer (BD; Daten erst ab 16.12. 23:15, noch ohne Blueprint als Rückfall, siehe `PLAN.md` „Einmess-Tag“).
 - Hardware: SONOFF TRVZB (Heizkörperthermostate) und SONOFF SNZB-02D (Raumfühler) über Zigbee2MQTT in Home Assistant (HA).
 - Seit 09.12.2026 steuert das Modell alle vier Räume direkt (Schalter „Modell steuert“ je Raum in HA). Der Blueprint ist der Rückfall: Er übernimmt, wenn ein Schalter aus ist, der Wächter auslöst oder ein Abbruch-Kriterium greift.
 - **Ziel dieses Projekts:** ein physikalisches Raummodell aus den HA-Daten schätzen und prüfen, ob es den Raumfühler besser vorhersagt als das heutige Modell. Wenn ja: ein MPC-Dienst in Python, dann Übernahme Raum für Raum (zuerst WZ), mit dem Blueprint als Rückfallebene. Kein Schattenbetrieb mehr: Änderungen am Regler gehen nach grüner CI und dem OK des Nutzers direkt in Prod; Versuche laufen im Labor oder als Probe im geschlossenen Kreis (Strecke = Modell). Mit Oberfläche (Kurven, Parameter, Vorhersage-Test, später Live-Ansicht).

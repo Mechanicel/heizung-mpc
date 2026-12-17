@@ -4,7 +4,7 @@
   --grund: #edf2f0; --flaeche: #ffffff; --tinte: #10302c; --tinte2: #47605b; --linie: #c6d2ce;
   --petrol: #0b5a52; --auf-petrol: #ffffff; --wahl: #10302c; --auf-wahl: #ffffff; --leise: #dce8e5;
   --glut: #c77700; --rot: #c0283c;
-  --wz: #2a7de1; --sz: #157a2b; --ku: #b92c6c; --az: #7e37b8;
+  --wz: #2a7de1; --sz: #157a2b; --ku: #b92c6c; --az: #7e37b8; --bd: #0e7c86;
   /* Barlow liegt unter schrift/ (lateinischer Teilsatz, OFL). Ihr fehlen √ ≤ ≥ ≈ → und griechische
      Buchstaben: Die kommen bewusst aus Segoe UI (Windows), Roboto (Android) oder Helvetica (Apple). */
   --schmal: "Barlow Semi Condensed", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -15,7 +15,7 @@ body.body--dark {
   --grund: #0e2a26; --flaeche: #173a34; --tinte: #e8f2ef; --tinte2: #a9c0ba; --linie: #2f524b;
   --petrol: #7ad3c3; --auf-petrol: #0e2a26; --wahl: #e8f2ef; --auf-wahl: #0e2a26; --leise: #234a43;
   --glut: #f6a821; --rot: #ff7d8a;
-  --wz: #2f8bea; --sz: #1fa838; --ku: #e24d8b; --az: #b07ce8;
+  --wz: #2f8bea; --sz: #1fa838; --ku: #e24d8b; --az: #b07ce8; --bd: #25b3bf;
 }
 body.hz { color-scheme: light; background: var(--grund); color: var(--tinte); font: 400 16px/1.4 var(--text); font-variant-numeric: tabular-nums; }
 body.hz .nicegui-content { padding: 0; gap: 0; display: block; width: 100%; }
@@ -113,7 +113,7 @@ details.hz-auf > div { padding-bottom: 12px; }
 .hz-stoer div { display: flex; gap: 10px; padding: 10px 0; font-size: 15px; line-height: 20px; box-shadow: 0 -1px 0 var(--linie); overflow-wrap: anywhere; }
 .hz-stoer svg { flex: none; margin-top: 2px; }
 .hz-stoer span span { color: var(--tinte2); }
-.hz-karten { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 28px; margin-top: 26px; }
+.hz-karten { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 24px; margin-top: 26px; }
 .hz-karte { display: flex; flex-direction: column; min-width: 0; color: var(--tinte); position: relative; }
 .hz-karte > a { position: absolute; inset: 0; z-index: 2; border-radius: 6px; }
 .hz-karte .hz-dia { z-index: 3; }

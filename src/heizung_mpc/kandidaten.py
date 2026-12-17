@@ -55,7 +55,8 @@ import pandas as pd
 from . import db
 from . import heizkoerperpruefung as hp
 from .bewertung import walkforward as wf
-from .entitaeten import RAEUME, raeume_mit_kontakt
+from .entitaeten import RAEUME_MIT_VERLAUF as RAEUME
+from .entitaeten import raeume_mit_kontakt
 from .konfig import modell_ordner
 from .modell.parallel import verteile
 
@@ -63,7 +64,7 @@ V_BASIS, V_B2 = hp.V_BASIS, hp.V_B2
 # Räume mit und ohne eigenen Fensterkontakt (WZ und AZ bekommen ihn über die private
 # Konfiguration, sobald Kontakte eingebunden sind; danach müssen die Kombinationen mit
 # Lüften neu geschätzt werden)
-MIT_KONTAKT = raeume_mit_kontakt()
+MIT_KONTAKT = tuple(k for k in raeume_mit_kontakt() if k in RAEUME)
 OHNE_KONTAKT = tuple(k for k in RAEUME if k not in MIT_KONTAKT)
 H = 60  # Horizont der Hauptkennzahl in Minuten
 # Regel 5 (berichtigt am 09.12.): obere 90-%-Grenze der Differenz zur besten in K
@@ -495,7 +496,7 @@ def stand(namen: list[str] | None = None) -> dict:
 def prod_rezepte() -> dict[str, str]:
     """Name des aktiven Rezepts je Raum in Prod (`config/aktive_modelle.toml`; im Walk-Forward
     ist das „Basis“)."""
-    from .aktive_modelle import lade_rezepte
+    from .aktive_modelle import lade_rezepte_mit_verlauf as lade_rezepte
 
     return {k: r.name for k, r in lade_rezepte().items()}
 
@@ -608,7 +609,8 @@ def aktiviere_labor(eng, wahl: dict[str, str] | None = None, ausgabe=print) -> d
     im Datenordner schreiben, darauf nachtrainieren und bewerten. `wahl`: Raum → Kombination
     (Standard: die Auswahl nach Regel 1). `config/aktive_modelle.toml` und damit die
     Vergleichsbasis „Basis“ bleiben unverändert; in Prod gesperrt."""
-    from .aktive_modelle import lade_rezepte, nachtrainieren, schreibe_rezepte
+    from .aktive_modelle import lade_rezepte_mit_verlauf as lade_rezepte
+    from .aktive_modelle import nachtrainieren, schreibe_rezepte
     from .bewertung.bewerten import bewerten
     from .konfig import nur_dev
 

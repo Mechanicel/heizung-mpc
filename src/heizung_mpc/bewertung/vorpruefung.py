@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 from .. import db
-from ..entitaeten import RAEUME
+from ..entitaeten import RAEUME_MIT_VERLAUF as RAEUME
 from ..konfig import modell_ordner
 from ..modell import raummodell as rm
 from ..modell.mehrschritt import startpunkte

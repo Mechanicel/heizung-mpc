@@ -15,7 +15,8 @@ import pandas as pd
 
 from ..konfig import TZ
 
-RAUMFARBE = {"WZ": "var(--wz)", "SZ": "var(--sz)", "KU": "var(--ku)", "AZ": "var(--az)"}
+RAUMFARBE = {"WZ": "var(--wz)", "SZ": "var(--sz)", "KU": "var(--ku)", "AZ": "var(--az)",
+             "BD": "var(--bd)"}
 
 
 def ms(zeit: pd.Timestamp) -> int:

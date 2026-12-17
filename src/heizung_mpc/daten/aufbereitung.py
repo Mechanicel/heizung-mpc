@@ -33,6 +33,7 @@ from ..entitaeten import (
     FENSTER,
     MIT_VERLUST_KORREKTUR,
     RAEUME,
+    RAUM_BEGINN,
     eigene_fensterkontakte,
     regler_schalter,
 )
@@ -62,6 +63,8 @@ class Regeln:
     kochen_fenster_min: int = 90  # Fenster für Spanne/Hub und „Fenster wird danach geöffnet“
     kochen_anstieg_30: float = 3.0  # Feuchte steigt um so viele Punkte in 30 min
     kochen_nachlauf_min: int = 30  # so lange danach gilt noch „Kochen“
+    duschen_anstieg_30: float = 5.0  # Bad: Feuchte steigt um so viele Punkte in 30 min
+    duschen_nach_fenster_min: int = 60  # so lange nach dem Lüften ist das nur Erholung
     # Neukalibrierung des Thermostats: Das Ventil fährt ganz auf, ohne dass die gemeldete
     # Öffnung das zeigt → von kurz davor bis 2 h danach nicht in den Fit
     kalibrier_vorlauf_min: int = 10
@@ -108,6 +111,18 @@ def kochen_erkennen(feuchte: pd.Series, fuehler: pd.Series, ventil: pd.Series,
          | (ohne_heizen & waermer & fenster_bald & (offen == 0)).fillna(False))
     k = k.astype(float).rolling(regeln.kochen_nachlauf_min, min_periods=1).max() > 0
     return k.astype(bool), spanne
+
+
+def duschen_erkennen(feuchte: pd.Series, fenster: pd.Series, regeln: Regeln) -> pd.Series:
+    """Duschen im Bad je Minute: Die Feuchte steigt in 30 min um mindestens 5 Punkte, ohne
+    dass in der Stunde davor das Fenster offen war (nach dem Lüften erholt sie sich von
+    selbst). Schaut nur zurück; die Markierung hält wie beim Kochen 30 min nach."""
+    f = feuchte.ffill(limit=30)
+    offen = fenster.fillna(False).astype(float)
+    gelueftet = offen.rolling(regeln.duschen_nach_fenster_min + 1, min_periods=1).max() > 0
+    sprung = (f - f.rolling(31, min_periods=1).min() >= regeln.duschen_anstieg_30) & ~gelueftet
+    return sprung.astype(float).rolling(
+        regeln.kochen_nachlauf_min + 1, min_periods=1).max() > 0
 
 
 @dataclass(frozen=True)
@@ -459,6 +474,10 @@ def bereite_raum_auf(
             df["feuchte"], df["fuehler_korr"], df["ventil"], df["heizt"], df["fenster_offen"],
             ha_spanne, regeln)
         df["feuchte_spanne"] = ha_spanne.fillna(eigen)
+    elif kuerzel == "BD":
+        # Duschen wirkt wie Kochen (Wärme und Feuchte von außen): dieselbe Spalte, damit es
+        # nicht in den Fit geht und nicht als Überschwingen zählt
+        df["kochen"] = duschen_erkennen(df["feuchte"], df["fenster_offen"], regeln)
     else:
         df["kochen"] = False
 
@@ -528,11 +547,11 @@ def bereite_auf(eng, voll: bool = False, ausgabe=print, aus_dateien: bool = True
     with db.lauf(eng, "aufbereiten", {"voll": voll}, warten=warten) as lauf:
         schreib: dict[str, pd.Timestamp] = {}
         for k in RAEUME:
+            beginn = max(start_daten, pd.Timestamp(RAUM_BEGINN.get(k, start_daten)))
             letzte = None if voll else rohwerte.letzte_minute(eng, k)
-            schreib[k] = start_daten if letzte is None else max(start_daten,
-                                                                 letzte - NEU_BERECHNEN)
+            schreib[k] = beginn if letzte is None else max(beginn, letzte - NEU_BERECHNEN)
             if ab is not None:
-                schreib[k] = max(start_daten, min(schreib[k], pd.Timestamp(ab)))
+                schreib[k] = max(beginn, min(schreib[k], pd.Timestamp(ab)))
         rechne_ab = max(start_daten, min(schreib.values()) - WARMUP)
         roh = rohwerte.lade_roh(eng, rechne_ab - LOOKBACK, ende + pd.Timedelta(minutes=1))
         gitter = raster(rechne_ab, ende)

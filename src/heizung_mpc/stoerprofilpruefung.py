@@ -36,7 +36,8 @@ import pandas as pd
 from . import db
 from . import heizkoerperpruefung as hp
 from . import kandidaten as kd
-from .aktive_modelle import lade_rezepte, trainingsende
+from .aktive_modelle import lade_rezepte_mit_verlauf as lade_rezepte
+from .aktive_modelle import trainingsende
 from .bewertung import walkforward as wf
 from .konfig import modell_ordner
 from .modell import raummodell as rm

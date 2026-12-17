@@ -36,7 +36,8 @@ from ..konfig import TZ, daten_ordner
 from .namen import Namen
 from .schreiben import Schreiber
 
-# Räume, die eingemessen werden können (noch ohne Modell, deshalb nicht in `entitaeten.RAEUME`)
+# Räume, die eingemessen werden können. Das Programm liest alles selbst aus Home Assistant und
+# braucht weder `entitaeten.RAEUME` noch ein Modell.
 RAEUME_NEU = {"BD": "badezimmer"}
 
 D_START_S = 240  # Dauer von Vorpuls und erstem Maßpuls

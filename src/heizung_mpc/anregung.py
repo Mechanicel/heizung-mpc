@@ -26,7 +26,8 @@ import pandas as pd
 
 from . import db
 from .db import modelle as dbm
-from .entitaeten import RAEUME, RAUMNAMEN
+from .entitaeten import RAEUME_MIT_VERLAUF as RAEUME
+from .entitaeten import RAUMNAMEN
 from .konfig import modell_ordner
 from .modell import profil as pf
 from .modell import raummodell as rm

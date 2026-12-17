@@ -45,10 +45,11 @@ import numpy as np
 import pandas as pd
 
 from . import db
-from .aktive_modelle import lade_rezepte
+from .aktive_modelle import lade_rezepte_mit_verlauf as lade_rezepte
 from .bewertung import pulsantwort as pa
 from .bewertung import walkforward as wf
-from .entitaeten import OHNE_STEIGLEITUNG, RAEUME
+from .entitaeten import OHNE_STEIGLEITUNG
+from .entitaeten import RAEUME_MIT_VERLAUF as RAEUME
 from .konfig import modell_ordner
 from .modell import diagnose as dg
 from .modell import map_schaetzung as ms

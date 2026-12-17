@@ -36,7 +36,8 @@ from scipy.stats import chi2
 from . import db
 from .bewertung import vorhersagetest as vt
 from .bewertung import walkforward as wf
-from .entitaeten import OHNE_STEIGLEITUNG, RAEUME, RAUMNAMEN
+from .entitaeten import OHNE_STEIGLEITUNG, RAUMNAMEN
+from .entitaeten import RAEUME_MIT_VERLAUF as RAEUME
 from .konfig import modell_ordner
 from .modell import diagnose as dg
 from .modell import map_schaetzung as ms
@@ -469,7 +470,7 @@ def rezepte() -> dict[str, Rezept]:
 
 
 def walkforward(eng, kerne: int = 4, ausgabe=print) -> Path:
-    from .aktive_modelle import lade_rezepte
+    from .aktive_modelle import lade_rezepte_mit_verlauf as lade_rezepte
     from .rezeptpruefung import urteil_tabelle
 
     if not (wf.ordner() / f"{wf._dateiname('Basis')}.parquet").exists():

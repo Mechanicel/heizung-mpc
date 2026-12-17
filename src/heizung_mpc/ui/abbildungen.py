@@ -101,7 +101,8 @@ def tag_figur(df: pd.DataFrame, raum: str, datum: date) -> go.Figure:
     return fig
 
 
-FARBEN = {"WZ": "#1f77b4", "SZ": "#2ca02c", "KU": "#ff7f0e", "AZ": "#9467bd", "alle": "#111111"}
+FARBEN = {"WZ": "#1f77b4", "SZ": "#2ca02c", "KU": "#ff7f0e", "AZ": "#9467bd", "BD": "#17a589",
+          "alle": "#111111"}
 
 
 def verlauf_figur(bew: pd.DataFrame) -> go.Figure:
@@ -217,7 +218,8 @@ def tagesgang_figur(faktor: pd.Series) -> go.Figure:
     return fig
 
 
-FARBEN_RAUM = {"WZ": "#1f77b4", "SZ": "#2ca02c", "KU": "#d62728", "AZ": "#9467bd"}
+FARBEN_RAUM = {"WZ": "#1f77b4", "SZ": "#2ca02c", "KU": "#d62728", "AZ": "#9467bd",
+               "BD": "#17a589"}
 SCHWELLE = 3.84  # 95 % (χ², 1 Freiheitsgrad)
 
 

@@ -37,7 +37,7 @@ def test_eigene_kontakte_werden_abgefragt_und_dem_raum_zugeordnet(monkeypatch) -
     from heizung_mpc.db import rohwerte
 
     vorher = entitaeten.alle_entitaeten()
-    assert entitaeten.raeume_mit_kontakt() == ("SZ", "KU")
+    assert entitaeten.raeume_mit_kontakt() == ("SZ", "KU", "BD")
     eigene = lambda datei=None: {"WZ": (A, B)}
     monkeypatch.setattr(entitaeten, "eigene_fensterkontakte", eigene)
     monkeypatch.setattr(rohwerte, "eigene_fensterkontakte", eigene)
@@ -45,7 +45,7 @@ def test_eigene_kontakte_werden_abgefragt_und_dem_raum_zugeordnet(monkeypatch) -
     assert set(alle) - set(vorher) == {A, B} and len(alle) == len(set(alle))
     in_gruppen = {e for g in entitaeten.abfrage_gruppen() for e in g.entitaeten}
     assert in_gruppen == set(alle)
-    assert entitaeten.raeume_mit_kontakt() == ("WZ", "SZ", "KU")
+    assert entitaeten.raeume_mit_kontakt() == ("WZ", "SZ", "KU", "BD")
     katalog = rohwerte.entitaeten_katalog().set_index("entity_id")
     assert katalog.loc[A, "raum"] == "WZ" and katalog.loc[A, "rolle"] == "fenster"
 

@@ -38,7 +38,7 @@ def test_namen_aus_der_datei(tmp_path) -> None:
     assert namen.lade(tmp_path / "fehlt.toml") is None
     n = _namen(tmp_path)
     assert n.schalter["WZ"] == "input_boolean.beispiel_steuert_wohnzimmer"
-    assert n.soll["KU"] == "input_number.beispiel_soll_kuche" and len(n.lesend()) == 12
+    assert n.soll["KU"] == "input_number.beispiel_soll_kuche" and len(n.lesend()) == 15
     datei = tmp_path / "regler.toml"
     datei.write_text(BEISPIEL.replace("script.beispiel_puls", "switch.irgendwas"),
                      encoding="utf-8")

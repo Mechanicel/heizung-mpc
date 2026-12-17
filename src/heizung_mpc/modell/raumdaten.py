@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from ..entitaeten import LUEFTEN_BEZUG, RAEUME, raeume_mit_kontakt
+from ..entitaeten import LUEFTEN_BEZUG, RAEUME, RAUM_BEGINN, raeume_mit_kontakt
 from ..konfig import TZ
 
 FILTER_START = pd.Timestamp("2026-11-27 12:00", tz=TZ)
@@ -450,10 +450,11 @@ def _lade_minuten(kuerzel: str, eng) -> pd.DataFrame | None:
 def nachbar_temperatur(kuerzel: str, index: pd.DatetimeIndex, eigene: pd.Series,
                        eng=None) -> np.ndarray:
     """Mittel der gemessenen Temperaturen der anderen Räume (fehlende Werte: eigener Raum,
-    dann wirkt der Austausch nicht)."""
+    dann wirkt der Austausch nicht). Später dazugekommene Räume zählen nicht mit: Sonst
+    änderte sich der Eingang der übrigen Räume mitten im Verlauf."""
     andere = []
     for k in RAEUME:
-        if k == kuerzel:
+        if k == kuerzel or k in RAUM_BEGINN:
             continue
         m = _minuten(k, eng)
         if m is not None:

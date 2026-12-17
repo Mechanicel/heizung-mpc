@@ -48,7 +48,7 @@ def test_datei_im_repo_bleibt_beim_schreiben_unveraendert(tmp_path) -> None:
 
 def test_datei_im_repo_ist_lesbar_und_vollstaendig() -> None:
     rezepte = am.lade_rezepte()
-    assert set(rezepte) == {"WZ", "SZ", "KU", "AZ"}
+    assert set(rezepte) == {"WZ", "SZ", "KU", "AZ", "BD"}
     for r in rezepte.values():
         assert r.struktur in rm.STRUKTUREN
         assert all(n in r.start for n in rm.HAUSHEIZUNG)  # gemeinsame Hausheizung steht drin

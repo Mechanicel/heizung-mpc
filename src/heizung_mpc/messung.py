@@ -38,7 +38,7 @@ import pandas as pd
 
 from . import db
 from .db import datenstand
-from .entitaeten import RAEUME
+from .entitaeten import RAEUME_MIT_VERLAUF as RAEUME
 from .jsonwerte import json_sicher
 from .konfig import TZ, daten_ordner
 
@@ -146,7 +146,7 @@ def _training(ausgabe) -> dict:
     """Alle Räume mit ihrem aktiven Rezept trainieren (ein Prozess, ein Rechenfaden, keine
     Datenbank). Vorab wird jeder Kern einmal aufgerufen, damit seine Übersetzung nicht in die
     Zeit fällt."""
-    from .aktive_modelle import lade_rezepte
+    from .aktive_modelle import lade_rezepte_mit_verlauf as lade_rezepte
     from .modell import raummodell as rm
     from .modell.raumdaten import lade_raumdaten, zwischenspeicher
     from .modell.rezept import BEGINN, trainiere_rezept
@@ -208,7 +208,7 @@ def _nachtraining_auswerten(roh: dict) -> dict:
 
 
 def _walkforward(eng, kerne: int | None, ausgabe) -> dict:
-    from .aktive_modelle import lade_rezepte
+    from .aktive_modelle import lade_rezepte_mit_verlauf as lade_rezepte
     from .bewertung import walkforward as wf
 
     rezepte = lade_rezepte()
