@@ -159,3 +159,18 @@ def test_versuch_steht_getrennt_nach_arm_im_bericht(tmp_path, monkeypatch) -> No
     # „voll“ steht vor „teil“; je Arm ein gewerteter Puls
     assert text.index("| WZ | voll | 1 |") < text.index("| WZ | teil | 1 |")
     assert "| WZ | 07.01. | voll | 1 |" in text
+
+
+def test_im_puls_nachgestellte_pulse_werden_nicht_gewertet() -> None:
+    m = raster()
+    z = ep.werte_puls(m, puls(30, nachgestellt_s=45.0))
+    assert not z["gewertet"] and z["grund"] == "im Puls nachgestellt (120 → 45 s)"
+    assert z["nachgestellt_s"] == 45.0
+    assert ep.werte_puls(m, puls(30, nachgestellt_s=float("nan")))["gewertet"]  # wie geplant
+    # Zuordnung aus dem Protokoll: der letzte Eintrag je Puls, nur innerhalb von 31 min
+    pulse = pd.DataFrame([puls(30), puls(90), puls(30, raum="KU")])
+    zeit = lambda minute: T0 + pd.Timedelta(minutes=minute, seconds=40)
+    erg = ep.nachgestellt(pulse, [("WZ", zeit(92), 300.0), ("WZ", zeit(95), 240.0),
+                                  ("KU", zeit(70), 60.0), ("SZ", zeit(31), 50.0),
+                                  ("WZ", zeit(33), None)])
+    assert np.isnan(erg[0]) and erg[1] == 240.0 and np.isnan(erg[2])

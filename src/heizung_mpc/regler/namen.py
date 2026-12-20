@@ -20,6 +20,9 @@ DOMAENEN = {"puls_skript": "script", "lebenszeichen": "input_button",
             "schalter": "input_boolean", "soll": "input_number", "puls": "input_boolean",
             "grund": "input_text"}
 JE_RAUM = ("schalter", "soll", "puls", "grund")
+# Darf fehlen: Helfer mit dem Ende des laufenden Pulses (Datum und Uhrzeit). Ohne ihn stellt
+# der Dienst einen laufenden Puls nicht nach (PLAN.md „Der Regler führt den Puls“).
+WAHLWEISE = {"puls_ende": "input_datetime"}
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,7 @@ class Namen:
     soll: dict[str, str]
     puls: dict[str, str]
     grund: dict[str, str]
+    puls_ende: dict[str, str] | None = None
 
     def lesend(self) -> list[str]:
         """Entitäten, deren Verlauf mit abgerufen wird (wer hat wann gesteuert)."""
@@ -43,11 +47,14 @@ def lade(datei: Path | None = None, raeume: dict[str, str] = RAEUME) -> Namen | 
     if not datei.exists():
         return None
     daten = tomllib.loads(datei.read_text(encoding="utf-8"))
-    for schluessel, domaene in DOMAENEN.items():
+    for schluessel, domaene in (DOMAENEN | WAHLWEISE).items():
+        if schluessel in WAHLWEISE and schluessel not in daten:
+            continue
         wert = str(daten.get(schluessel, ""))
         if not wert.startswith(domaene + "."):
             raise ValueError(f"{datei.name}: `{schluessel}` muss eine {domaene}-Entität sein")
-        if schluessel in JE_RAUM and "{raum}" not in wert:
+        if (schluessel in JE_RAUM or schluessel in WAHLWEISE) and "{raum}" not in wert:
             raise ValueError(f"{datei.name}: `{schluessel}` braucht den Platzhalter {{raum}}")
-    je_raum = {s: {k: daten[s].format(raum=r) for k, r in raeume.items()} for s in JE_RAUM}
+    je_raum = {s: {k: daten[s].format(raum=r) for k, r in raeume.items()}
+               for s in (*JE_RAUM, *WAHLWEISE) if s in daten}
     return Namen(daten["puls_skript"], daten["lebenszeichen"], **je_raum)

@@ -1,7 +1,8 @@
 """Warten nach einem Puls: wann der Dienst gar nicht erst plant.
 
-Nach einem Puls wird erst neu geplant, wenn die vorhergesagte Spitze vorbei ist (kein
-Nachstellen). Ein deutlich höheres Soll hebt das Warten auf, sobald kein Puls mehr läuft: Das ist
+Nach einem Puls wird erst neu geplant, wenn die vorhergesagte Spitze vorbei ist (kein neuer
+Puls; einen noch laufenden stellt der Dienst nach, `dienst._fuehre`). Ein deutlich höheres Soll
+hebt das Warten auf, sobald kein Puls mehr läuft: Das ist
 ein neuer Auftrag, und die Wärme des alten Pulses kennt das Modell. Der Dienst
 (`regler.dienst`) und das Urteil der Oberfläche („Puls durchrechnen“) nutzen dieselben
 Funktionen.

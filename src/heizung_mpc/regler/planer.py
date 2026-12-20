@@ -134,6 +134,20 @@ class Vorgaben:
     # gelten sie in allen Räumen. Standard aus = Verhalten wie bisher; einschalten nur mit
     # dem OK des Nutzers (ändert die Zustandsschätzung in WZ und SZ).
     gehalten_immer: bool = False
+    # Der Regler führt den Puls (Entscheidung des Nutzers vom 20.12., PLAN.md): Solange ein
+    # Puls läuft, rechnet der Dienst jede Minute die beste Restdauer neu (`fuehre`) und
+    # verschiebt das Ende. Raster der Restdauer; Änderungen unter `fuehren_schritt_s` werden
+    # nicht gesendet (kein Hin und Her um wenige Sekunden).
+    fuehren: bool = True
+    fuehren_raster_s: int = 15
+    fuehren_schritt_s: int = 30
+    # „Puls ohne Wirkung“: Die Vorhersage vom Pulsbeginn erwartet schon so viel Anstieg, der
+    # Fühler hat aber noch keine steigende Meldung geschickt (keine Zufuhr der Hausheizung).
+    # Dann schließt der Dienst und plant nach `ohne_wirkung_sperre_min` neu, statt bis zur
+    # vorhergesagten Spitze zu warten. Verlängert wird ein Puls nur nach einer steigenden
+    # Meldung: Ohne sie ist nicht belegt, dass überhaupt Wärme ankommt.
+    ohne_wirkung_k: float = 0.4
+    ohne_wirkung_sperre_min: int = 10
     auskuehlschutz: float = 1.5  # K unter Soll: heizen auch in der Nachtpause
     pause_a: float = 0.1  # a(t) darunter: Nachtpause der Hausheizung laut Modell
     rueckblick_stunden: float = 36.0  # so weit zurück läuft der Filter vor dem Planen
@@ -640,3 +654,56 @@ def beurteile(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float,
     return Urteil(regel == "passt", regel, grund, soll, r.temperatur, float(spitze[0]),
                   int(k_spitze[0]), float(hoechste[0]), r.grenze, int(zyklus[0]),
                   float(kosten[0]), round(100 * r.u_min), 100.0 * r.u0, planer, mu[0], mu0, halb)
+
+
+@dataclass
+class Fuehrung:
+    """Beste Restdauer eines laufenden Pulses (`fuehre`)."""
+
+    rest_s: int  # so lange bleibt das Ventil ab jetzt am besten noch offen
+    spitze: float  # vorhergesagte Spitze damit
+    spitze_min: int  # Minuten bis dahin
+    oben: float  # höchste obere Grenze (80 %) im Zyklus
+    temperatur: float  # geschätzter Fühlerwert jetzt
+    spitze_sofort: float  # Spitze, wenn das Ventil jetzt schließt
+    # mittlere Kosten je Minute; unendlich: auch sofortiges Schließen verletzt die obere Grenze
+    kosten: float
+
+
+def offen_ab_jetzt(v: Vorgaben, versatz_s: float, offen_seit_s: float, rest_s: float) -> np.ndarray:
+    """Öffnungsanteil je Minute für einen laufenden Puls, der noch `rest_s` Sekunden offen
+    bleibt. Das erste Feld gehört zur letzten Minute der Daten; „jetzt“ liegt `versatz_s`
+    Sekunden nach deren Beginn, geöffnet wurde vor `offen_seit_s` Sekunden. Seit dem Öffnen
+    gilt das Ventil als durchgehend offen – auch für Minuten, die das Raster noch nicht kennt."""
+    beginn = max(versatz_s - offen_seit_s, 0.0)
+    ende = max(versatz_s + rest_s + v.verzug_zu_s, beginn)
+    return puls_je_minute(beginn, ende - beginn)
+
+
+def fuehre(d: RaumDaten, m: Modell, c: dict[str, list[float]], soll: float, oeffnung: float,
+           offen_seit_s: float, v: Vorgaben | None = None, versatz_s: float = 60.0,
+           max_rest_s: float | None = None) -> Fuehrung:
+    """Einen laufenden Puls nachstellen: Welche Restdauer ist jetzt die beste? `d` reicht bis
+    zur laufenden Minute und enthält die Meldungen des Fühlers seit dem Öffnen; `oeffnung`
+    (0 … 1) ist die Öffnung des Pulses, `offen_seit_s` die Zeit seit dem Öffnen. Verglichen
+    werden Restdauern von 0 („jetzt schließen“) bis `max_rest_s` im Raster
+    `Vorgaben.fuehren_raster_s`, mit derselben Rechnung, denselben Kosten und derselben oberen
+    Grenze wie beim Planen (`Rechnung`, `zyklus_kosten`). Verletzt auch das sofortige
+    Schließen die Grenze, ist die Restdauer 0."""
+    v = v or Vorgaben()
+    r = Rechnung(d, m, c, soll, v, versatz_s)
+    hoechstens = v.dauer_max_s - offen_seit_s if max_rest_s is None else max_rest_s
+    rest = np.arange(0.0, max(hoechstens, 0.0) + 1e-9, v.fuehren_raster_s)
+    wirksam = np.tile(r.wirksam0, (len(rest), 1))
+    for i, s in enumerate(rest):
+        teil = m.wirksam(float(oeffnung), r.u0,
+                         offen_ab_jetzt(v, versatz_s, offen_seit_s, float(s)))[:r.h]
+        wirksam[i, r.vor:r.vor + len(teil)] = teil
+    mu, var = r.befehle(wirksam)
+    oben = mu + v.anteil_oben * r.halb95(var)
+    zusatz = 0.0 if r.arm == "voll" else oeffnungskosten(np.full(len(rest), oeffnung), rest, v)
+    kosten, _zyklus, k_spitze, spitze, hoechste = zyklus_kosten(
+        mu, oben, np.zeros(len(rest), dtype=np.int64), r.ziel, r.grenze, v, None, zusatz)
+    i = int(np.argmin(kosten)) if np.isfinite(kosten).any() else 0
+    return Fuehrung(int(rest[i]), float(spitze[i]), int(k_spitze[i]), float(hoechste[i]),
+                    r.temperatur, float(spitze[0]), float(kosten[i]))

@@ -9,3 +9,8 @@ schalter = "input_boolean.beispiel_steuert_{raum}"
 soll = "input_number.beispiel_soll_{raum}"
 puls = "input_boolean.beispiel_puls_{raum}"
 grund = "input_text.beispiel_rueckschaltung_{raum}"
+# Wahlweise: Helfer mit dem Ende des laufenden Pulses (Datum und Uhrzeit). Das Puls-Skript setzt
+# ihn beim Start auf Beginn + Dauer und schließt zu dieser Zeit; der Regler darf ihn während
+# des Pulses verschieben (5 s bis 30 min nach dem Beginn). Ohne diese Zeile stellt der Regler
+# einen laufenden Puls nicht nach.
+# puls_ende = "input_datetime.beispiel_puls_ende_{raum}"

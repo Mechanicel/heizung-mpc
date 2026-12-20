@@ -80,10 +80,35 @@ def lade_pulse(eng, ab: pd.Timestamp | None = None) -> pd.DataFrame:
     with eng.connect() as c:
         zeilen = c.execute(text(sql), {} if ab is None else
                            {"a": ab.tz_convert("UTC").to_pydatetime()}).all()
-    return pd.DataFrame(
+    pulse = pd.DataFrame(
         [{"raum": z.raum, "beginn": pd.Timestamp(z.ts).tz_convert(TZ),
           **{f: z.daten.get(f) for f in FELDER}} for z in zeilen],
         columns=["raum", "beginn", *FELDER])
+    # im Puls nachgestellt (regler.dienst, Art „fuehren“): die Dauer, mit der er dann lief
+    with eng.connect() as c:
+        gefuehrt = c.execute(text(
+            "SELECT ts, raum, daten FROM regler_protokoll WHERE art = 'fuehren'"
+            + (" AND ts >= :a" if ab is not None else "") + " ORDER BY ts"),
+            {} if ab is None else {"a": ab.tz_convert("UTC").to_pydatetime()}).all()
+    pulse["nachgestellt_s"] = nachgestellt(
+        pulse, [(z.raum, pd.Timestamp(z.ts).tz_convert(TZ), z.daten.get("neu_s"))
+                for z in gefuehrt])
+    return pulse
+
+
+def nachgestellt(pulse: pd.DataFrame, gefuehrt: list[tuple]) -> list[float]:
+    """Je Puls die Dauer nach dem letzten Nachstellen (NaN: lief wie geplant). `gefuehrt`:
+    (Raum, Zeit, neue Dauer in s) aus dem Protokoll; ein Eintrag gehört zum letzten Puls des
+    Raums, der höchstens 31 min vor ihm begann."""
+    erg = [float("nan")] * len(pulse)
+    for raum, zeit, neu in gefuehrt:
+        if neu is None:
+            continue
+        passend = [i for i, (r, b) in enumerate(zip(pulse["raum"], pulse["beginn"], strict=True))
+                   if r == raum and b <= zeit <= b + pd.Timedelta(minutes=31)]
+        if passend:
+            erg[passend[-1]] = float(neu)
+    return erg
 
 
 def auf_raster(wert: float) -> float:
@@ -105,7 +130,11 @@ def werte_puls(m: pd.DataFrame, p: dict, naechster: pd.Timestamp | None = None,
     beginn = p["beginn"]
     start = beginn.floor("min")
     dauer_s = int(p["dauer_s"])
-    ende_puls = beginn + pd.Timedelta(seconds=dauer_s)
+    # im Puls nachgestellt: Er lief kürzer oder länger als geplant. Die Vorhersage vom
+    # Pulsbeginn gilt dann für einen anderen Puls – er wird nicht gewertet.
+    nach = p.get("nachgestellt_s")
+    nach = float(nach) if nach is not None and pd.notna(nach) else None
+    ende_puls = beginn + pd.Timedelta(seconds=dauer_s if nach is None else nach)
     soll, temperatur, spitze = float(p["soll"]), float(p["temperatur"]), float(p["spitze"])
     spitze_min = int(p["spitze_min"])
     z = {
@@ -139,6 +168,9 @@ def werte_puls(m: pd.DataFrame, p: dict, naechster: pd.Timestamp | None = None,
     if "offen_anteil" in bis_ende and len(bis_ende) and bis_ende["offen_anteil"].notna().all():
         z["offen_s"] = float(60.0 * bis_ende["offen_anteil"].sum())
     gruende = [name for spalte, name in STOERUNGEN if _spalte(w, spalte).any()]
+    if nach is not None:
+        z["nachgestellt_s"] = nach
+        gruende.append(f"im Puls nachgestellt ({dauer_s} → {nach:.0f} s)")
     f = w["fuehler_korr"].to_numpy(dtype=float)[1:]
     if np.isnan(f).all():
         gruende.append("Fühler fehlt")

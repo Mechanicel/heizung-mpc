@@ -13,12 +13,15 @@ Ablauf einer Runde:
    Runde überschrieben): Die Seite „Regler“ zeigt daraus den Stand von jetzt, das Protokoll
    in der Datenbank hält weiter nur Änderungen fest.
 4. Je Raum mit dem aktiven Modell planen. Nur wenn der Schalter des Raums an ist, wird das
-   Puls-Skript gestartet; sonst wird nur protokolliert („Probe“).
+   Puls-Skript gestartet; sonst wird nur protokolliert („Probe“). Läuft in einem gesteuerten
+   Raum schon ein Puls, wird stattdessen sein Ende nachgestellt (`_fuehre`): kürzen oder
+   verlängern nach dem, was der Fühler seit dem Öffnen zeigt, und schließen, wenn gar keine
+   Wirkung ankommt.
 5. Für gesteuerte Räume die Abbruch-Kriterien prüfen; bei einem Treffer den Raum zurückgeben.
 
 Ohne private Konfiguration der Helfer (`regler.toml`) läuft der Dienst nur als Probe und
 schreibt nichts nach Home Assistant. Geöffnet und geschlossen wird das Ventil ausschließlich
-vom Puls-Skript in Home Assistant.
+vom Puls-Skript in Home Assistant; der Dienst verschiebt höchstens die Zeit, zu der es schließt.
 """
 
 from __future__ import annotations
@@ -44,7 +47,7 @@ from ..konfig import TZ, daten_ordner, modell_ordner
 from ..modell.raumdaten import lade_raumdaten, zwischenspeicher
 from . import abbruch
 from .namen import Namen
-from .planer import Entscheidung, Vorgaben, plane
+from .planer import Entscheidung, Vorgaben, fuehre, plane
 from .schreiben import Schreiber
 from .sperre import SOLL_SPRUNG, soll_hebt_auf, sperre_bis, wartegrund  # noqa: F401
 
@@ -513,8 +516,13 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
                 f"bis {z.gesperrt_bis:%H:%M} aufgehoben")
         z.gesperrt_bis = None
     if warten := wartegrund(jetzt, z.gesperrt_bis, puls_laeuft):
-        # ein Puls läuft oder wirkt nach: nicht nachstellen
+        # ein Puls läuft oder wirkt nach: nicht neu planen. Läuft er noch, sein Ende nachstellen
         z.takt |= {"art": "warten", "grund": warten}
+        if puls_laeuft and steuert and schreiber is not None and namen is not None:
+            try:
+                _fuehre(eng, k, z, d, m, c, soll, zustaende, schreiber, namen, jetzt, ausgabe)
+            except Exception as e:  # noqa: BLE001 – dann endet der Puls, wie er geplant war
+                ausgabe(f"{k}: Nachstellen im Puls fehlgeschlagen ({type(e).__name__}: {e})")
         return None
     seit_puls = (_minuten(jetzt, z.pulse[-1][0] + pd.Timedelta(seconds=z.pulse[-1][1]))
                  if z.pulse else None)
@@ -536,7 +544,11 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
     if steuert and schreiber is not None:
         schreiber.puls(k, e.oeffnung, e.dauer_s)
         z.pulse.append((jetzt, e.dauer_s))
-        z.kontrolle = {"start": jetzt, "dauer_s": e.dauer_s}
+        # für die Kontrolle danach und fürs Nachstellen im Puls (`_fuehre`): was geplant war
+        # und was die Vorhersage vom Pulsbeginn je Minute erwartet
+        z.kontrolle = {"start": jetzt, "dauer_s": e.dauer_s, "plan_s": e.dauer_s,
+                       "oeffnung": e.oeffnung, "temperatur": e.temperatur,
+                       "verlauf": list(e.verlauf), "start_ha": None}
     protokolliere(eng, k, "puls", steuert, daten)
     z.gesperrt_bis = sperre_bis(jetzt, e.spitze_min)
     z.soll_bei_puls = soll if np.isfinite(soll) else None
@@ -548,6 +560,100 @@ def _raum(eng, k: str, z: RaumZustand, steuert: bool, puls_laeuft: bool, zustaen
             f"(jetzt {e.temperatur:.2f}, Soll {soll:.1f}, Spitze {e.spitze:.2f} in "
             f"{e.spitze_min} min, obere Grenze {e.oben:.2f})")
     return e
+
+
+FUEHREN_FRUEHESTENS_S = 45  # so kurz nach dem Auslösen wird noch nicht nachgestellt
+SOFORT_S = 3.0  # „jetzt schließen“: Ende so viele Sekunden nach dem Zeitpunkt der Rechnung
+# So weit darf der Beginn des Pulses laut Home Assistant von dem des Dienstes abweichen. Weicht
+# er weiter ab, gehört das Ende im Helfer nicht zu diesem Puls (z. B. Skript ohne den Helfer).
+UHR_TOLERANZ_S = 90.0
+
+
+def gestiegen_seit(d, start: pd.Timestamp) -> bool:
+    """Hat der Fühler seit dem Beginn des Pulses (ab dessen Minute) eine steigende Meldung
+    geschickt – einen Wert über dem letzten davor?"""
+    ab = int(d.index.searchsorted(start.floor("min")))
+    vorher = d.fuehler[:ab]
+    vorher = vorher[np.isfinite(vorher)]
+    seitdem = d.fuehler[ab:]
+    seitdem = seitdem[np.isfinite(seitdem)]
+    return bool(len(vorher) and len(seitdem) and float(seitdem.max()) > float(vorher[-1]) + 0.05)
+
+
+def _fuehre(eng, k: str, z: RaumZustand, d, m, c: dict, soll: float, zustaende: dict,
+            schreiber: Schreiber, namen: Namen, jetzt: pd.Timestamp, ausgabe,
+            v: Vorgaben | None = None) -> None:
+    """Den laufenden Puls nachstellen (PLAN.md „Der Regler führt den Puls“).
+
+    Jede Runde, in der der Puls noch läuft: mit den Meldungen des Fühlers seit dem Öffnen die
+    beste Restdauer rechnen (`planer.fuehre`) und das Ende im Helfer von Home Assistant neu
+    setzen, wenn es sich um mindestens `fuehren_schritt_s` verschiebt. Das Puls-Skript
+    schließt zu der Zeit im Helfer; ohne Nachricht des Dienstes bleibt es beim geplanten Ende.
+    - Kürzen geht immer. Verlängern nur, wenn der Fühler seit dem Öffnen gestiegen ist.
+    - „Ohne Wirkung“: Die Vorhersage vom Pulsbeginn erwartet schon `ohne_wirkung_k`, der
+      Fühler ist aber nicht gestiegen. Dann schließen und nach `ohne_wirkung_sperre_min`
+      neu planen (statt bis zur vorhergesagten Spitze zu warten).
+    Der Beginn des Pulses nach der Uhr von Home Assistant ergibt sich aus dem Ende, das das
+    Skript beim Start selbst gesetzt hat (Ende − geplante Dauer); das neue Ende wird von dort
+    aus gezählt, die Uhren von Dienst und Home Assistant müssen also nicht gleich gehen."""
+    v = v or Vorgaben()
+    lauf = z.kontrolle
+    if (not v.fuehren or lauf is None or "oeffnung" not in lauf or not namen.puls_ende
+            or not np.isfinite(soll)):
+        return
+    ende_ha = _zahl(zustaende, namen.puls_ende[k], "timestamp")
+    if not np.isfinite(ende_ha):
+        return
+    start = lauf["start"]
+    if lauf.get("start_ha") is None:
+        start_ha = ende_ha - float(lauf["dauer_s"])
+        if abs(start_ha - start.timestamp()) > UHR_TOLERANZ_S:
+            return
+        lauf["start_ha"] = start_ha
+    offen_s = (jetzt - start).total_seconds()
+    alt = float(lauf["dauer_s"])
+    if offen_s < FUEHREN_FRUEHESTENS_S or offen_s >= alt - 5.0:
+        return
+    gestiegen = gestiegen_seit(d, start)
+    verlauf = lauf.get("verlauf") or []
+    erwartet = (float(verlauf[min(int(offen_s // 60), len(verlauf) - 1)] - lauf["temperatur"])
+                if verlauf else 0.0)
+
+    def setze(neu: float, art: str, daten: dict, text_: str) -> None:
+        schreiber.puls_ende(k, lauf["start_ha"], neu)
+        lauf["dauer_s"] = neu
+        if z.pulse and z.pulse[-1][0] == start:
+            z.pulse[-1] = (start, round(neu))
+        protokolliere(eng, k, "fuehren", True, {
+            "art": art, "alt_s": alt, "neu_s": neu, "plan_s": lauf.get("plan_s"),
+            "offen_s": offen_s, "soll": soll, "gestiegen": gestiegen, "erwartet": erwartet,
+            **daten})
+        z.takt |= {"grund": f"Puls läuft – {text_}"}
+        ausgabe(f"{k}: {text_}")
+
+    if not gestiegen and erwartet >= v.ohne_wirkung_k:
+        neu = max(offen_s + SOFORT_S, 5.0)
+        setze(neu, "ohne_wirkung", {},
+              f"Puls ohne Wirkung – Ventil zu nach {neu:.0f} s statt {alt:.0f} s (erwartet "
+              f"+{erwartet:.1f} K, keine steigende Meldung)")
+        z.gesperrt_bis = jetzt + pd.Timedelta(minutes=v.ohne_wirkung_sperre_min)
+        return
+    versatz = max((jetzt - d.index[-1]).total_seconds() + RUNDE_BIS_PULS_S, 0.0)
+    f = fuehre(d, m, c, soll, lauf["oeffnung"] / 100.0, offen_s, v, versatz,
+               max_rest_s=v.dauer_max_s - offen_s)
+    neu = offen_s + (f.rest_s if f.rest_s >= v.fuehren_raster_s else SOFORT_S)
+    neu = float(min(max(neu, 5.0), v.dauer_max_s))
+    z.takt |= {"fuehren": {"rest_s": f.rest_s, "spitze": f.spitze, "dauer_s": alt,
+                           "spitze_sofort": f.spitze_sofort}}
+    if abs(neu - alt) < v.fuehren_schritt_s or (neu > alt and not gestiegen):
+        return
+    setze(neu, "kuerzen" if neu < alt else "verlaengern", {
+        "rest_s": f.rest_s, "temperatur": f.temperatur, "spitze": f.spitze,
+        "spitze_min": f.spitze_min, "oben": f.oben, "spitze_sofort": f.spitze_sofort},
+        f"Puls {'verkürzt' if neu < alt else 'verlängert'}: {alt:.0f} → {neu:.0f} s (jetzt "
+        f"{f.temperatur:.2f}, Soll {soll:.1f}, Spitze {f.spitze:.2f} in {f.spitze_min} min, "
+        f"obere Grenze {f.oben:.2f})")
+    z.gesperrt_bis = sperre_bis(jetzt, f.spitze_min)
 
 
 def _warten(eng, k: str, z: RaumZustand, steuert: bool, jetzt: pd.Timestamp, grund: str,

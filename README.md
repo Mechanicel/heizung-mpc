@@ -164,11 +164,13 @@ src/heizung_mpc/
     diagramm.py       Bausteine der Diagrammdaten (Treppen, Bänder, Pulse, Achsen)
     daten.py          Raumdaten aller Räume, einmal je Datenstand geladen
   regler/           direkte Steuerung mit dem Modell
-    dienst.py         der Dienst: jede Minute Daten holen, je Raum planen, Puls auslösen,
+    dienst.py         der Dienst: jede Minute Daten holen, je Raum planen, Puls auslösen, einen
+                      laufenden Puls nachstellen (Ende verschieben, „ohne Wirkung“ schließen),
                       Abbruch-Kriterien prüfen, alles protokollieren
     planer.py         Wahl des Heizpulses (Öffnung, Dauer) aus der Vorhersage des aktiven
                       Modells; rein rechnerisch. `beurteile` prüft einen vorgegebenen Puls
-                      mit denselben Regeln („Puls durchrechnen“)
+                      mit denselben Regeln („Puls durchrechnen“), `fuehre` rechnet die beste
+                      Restdauer eines laufenden Pulses
     sperre.py         Warten nach einem Puls bis zur Spitze (Dienst und Oberfläche)
     abbruch.py        Abbruch-Kriterien (Raum zurück an den Blueprint) und der Hinweis
                       „Steigt ohne Puls“

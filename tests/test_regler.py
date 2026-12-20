@@ -1303,3 +1303,219 @@ def test_vorhersage_figur_zeigt_den_simulierten_puls() -> None:
                                       "steigt_am_ende": True}, d.index[s])
     assert len(hinweise) == 3 and "Totbereich des Ventils (laut Modell bis 12 %)" in hinweise[1]
     assert "Nachtpause" in hinweise[2] and "steigt dort noch" in hinweise[0]
+
+
+# ---------------------------------------------------------------- Der Regler führt den Puls
+
+MIT_ENDE = BEISPIEL + 'puls_ende = "input_datetime.beispiel_puls_ende_{raum}"\n'
+
+
+def _namen_mit_ende(tmp_path) -> namen.Namen:
+    datei = tmp_path / "regler_ende.toml"
+    datei.write_text(MIT_ENDE, encoding="utf-8")
+    return namen.lade(datei)
+
+
+def _laufend(minuten: int, anstieg: float = 0.0, oeffnung: float = 0.6) -> RaumDaten:
+    """Wie `_daten`, aber das Ventil ist seit `minuten` Minuten offen; mit `anstieg` hat der
+    Fühler in der letzten Minute einen höheren Wert gemeldet."""
+    import dataclasses
+
+    d = _daten(19.0)
+    d = planer.mit_puls(d, len(d.u) - minuten, oeffnung, 1800.0)
+    if anstieg:
+        fuehler = d.fuehler.copy()
+        fuehler[-1] += anstieg
+        df = d.df.assign(fuehler_korr=fuehler)
+        y, sigma, richtung = messungen(df["fuehler_korr"], pd.Series(d.fit_ok, index=d.index),
+                                       True)
+        d = dataclasses.replace(d, fuehler=fuehler, df=df, y=y, sigma=sigma, richtung=richtung)
+    return d
+
+
+def test_namen_und_erlaubnis_fuer_das_pulsende(tmp_path) -> None:
+    assert _namen(tmp_path).puls_ende is None  # der Helfer darf fehlen
+    n = _namen_mit_ende(tmp_path)
+    assert n.puls_ende["KU"] == "input_datetime.beispiel_puls_ende_kuche"
+    assert len(n.lesend()) == 15  # sein Verlauf wird nicht mit abgerufen
+    datei = tmp_path / "falsch.toml"
+    datei.write_text(BEISPIEL + 'puls_ende = "input_number.ende_{raum}"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="puls_ende"):
+        namen.lade(datei)
+    datei.write_text(BEISPIEL + 'puls_ende = "input_datetime.ende"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="Platzhalter"):
+        namen.lade(datei)
+    aufrufe = []
+
+    def antworte(anfrage: httpx.Request) -> httpx.Response:
+        aufrufe.append((anfrage.url.path, json.loads(anfrage.content)))
+        return httpx.Response(200, json=[])
+
+    klient = lambda: httpx.Client(base_url="http://ha.invalid",
+                                  transport=httpx.MockTransport(antworte))
+    s = Schreiber(n, klient())
+    s.puls_ende("KU", 1_900_000_000.0, 480)
+    assert aufrufe == [("/api/services/input_datetime/set_datetime", {
+        "entity_id": "input_datetime.beispiel_puls_ende_kuche", "timestamp": 1_900_000_480.0})]
+    for dauer in (2, 1801):  # nur 5 s bis 30 min nach dem Beginn
+        with pytest.raises(NichtErlaubt):
+            s.puls_ende("KU", 1_900_000_000.0, dauer)
+    with pytest.raises(NichtErlaubt):  # ein anderer Helfer derselben Art
+        s._rufe("input_datetime", "set_datetime", "input_datetime.etwas_anderes")
+    ohne = Schreiber(_namen(tmp_path), klient())
+    with pytest.raises(NichtErlaubt):  # ohne den Helfer in der Konfiguration gar nicht
+        ohne.puls_ende("KU", 1_900_000_000.0, 480)
+    assert len(aufrufe) == 1
+
+
+def test_offen_ab_jetzt_legt_den_rest_des_pulses_auf_die_minuten() -> None:
+    ohne = planer.Vorgaben(verzug_auf_s=0.0, verzug_zu_s=0.0)
+    # vor 100 s geöffnet, jetzt 15 s in der letzten Datenminute, noch 60 s offen: die Minute
+    # ist von Beginn an offen, die nächste noch 15 s
+    assert planer.offen_ab_jetzt(ohne, 15.0, 100.0, 60.0).tolist() == pytest.approx([1.0, 0.25])
+    # vor 5 s geöffnet und sofort schließen: nur diese 5 s
+    assert planer.offen_ab_jetzt(ohne, 15.0, 5.0, 0.0).tolist() == pytest.approx([5 / 60])
+    # das Schließen kommt etwas später an als befohlen
+    v = planer.Vorgaben()
+    assert 60 * planer.offen_ab_jetzt(v, 15.0, 100.0, 0.0).sum() == pytest.approx(
+        15 + v.verzug_zu_s)
+
+
+def test_fuehre_waehlt_die_restdauer_nach_dem_was_der_fuehler_zeigt() -> None:
+    m = _modell()
+    ruhig = planer.fuehre(_laufend(3), m, C, 20.0, 0.6, 130.0, versatz_s=10.0)
+    assert 0 < ruhig.rest_s <= 1800 - 130 and ruhig.rest_s % 15 == 0
+    assert ruhig.oben <= 20.3 + 1e-9 and ruhig.spitze > ruhig.spitze_sofort
+    assert ruhig.spitze_min >= 1 and np.isfinite(ruhig.kosten)
+    # der Fühler ist während des Pulses schon deutlich gestiegen: weniger Rest
+    warm = planer.fuehre(_laufend(3, anstieg=0.6), m, C, 20.0, 0.6, 130.0, versatz_s=10.0)
+    assert warm.rest_s < ruhig.rest_s and warm.temperatur > ruhig.temperatur
+    # Soll schon erreicht: jetzt schließen
+    assert planer.fuehre(_laufend(3), m, C, 19.0, 0.6, 130.0, versatz_s=10.0).rest_s == 0
+    # die Obergrenze der Restdauer gilt
+    kurz = planer.fuehre(_laufend(3), m, C, 23.0, 0.6, 130.0, versatz_s=10.0, max_rest_s=60.0)
+    assert kurz.rest_s == 60
+    # ohne Angabe: höchstens bis 30 min nach dem Öffnen
+    lang = planer.fuehre(_laufend(3), m, C, 26.0, 0.6, 130.0, versatz_s=10.0)
+    assert lang.rest_s <= 1800 - 130
+
+
+class _SchreiberEnde(_Schreiber):
+    def puls_ende(self, k, start_ts, dauer_s) -> None:
+        self.aufrufe.append(("puls_ende", k, start_ts, dauer_s))
+
+
+def _lauf(tmp_path, monkeypatch, dauer: float, d: RaumDaten, verlauf: list | None = None,
+          uhr: float = 0.4):
+    """Ein Puls mit 60 %, vor 130 s ausgelöst und für `dauer` Sekunden geplant."""
+    n = _namen_mit_ende(tmp_path)
+    protokoll: list[tuple] = []
+    monkeypatch.setattr(dienst, "protokolliere",
+                        lambda eng, raum, art, steuert, daten: protokoll.append(
+                            (raum, art, daten)))
+    jetzt = d.index[-1] + pd.Timedelta(seconds=10)
+    start = jetzt - pd.Timedelta(seconds=130)
+    z = dienst.RaumZustand(pulse=[(start, int(dauer))])
+    z.kontrolle = {"start": start, "dauer_s": dauer, "plan_s": dauer, "oeffnung": 60,
+                   "temperatur": 19.0, "verlauf": verlauf or [19.0] * 60, "start_ha": None}
+    zustaende = {n.puls_ende["WZ"]: {"state": "x", "attributes": {
+        "timestamp": start.timestamp() + uhr + dauer}}}
+    return n, z, zustaende, _SchreiberEnde(), protokoll, jetzt, start
+
+
+def test_dienst_kuerzt_den_laufenden_puls(monkeypatch, tmp_path) -> None:
+    d, m = _laufend(3), _modell()
+    n, z, zustaende, s, protokoll, jetzt, start = _lauf(tmp_path, monkeypatch, 1700.0, d)
+    dienst._fuehre(None, "WZ", z, d, m, C, 20.0, zustaende, s, n, jetzt, lambda t: None)
+    assert len(s.aufrufe) == 1 and s.aufrufe[0][:2] == ("puls_ende", "WZ")
+    # gezählt wird ab dem Beginn nach der Uhr von Home Assistant (Ende im Helfer − Dauer)
+    assert s.aufrufe[0][2] == pytest.approx(start.timestamp() + 0.4)
+    neu = s.aufrufe[0][3]
+    assert 130 < neu < 1700 - 30 and z.kontrolle["dauer_s"] == neu
+    assert z.pulse == [(start, round(neu))] and z.gesperrt_bis > jetzt
+    assert protokoll[-1][1] == "fuehren" and protokoll[-1][2]["art"] == "kuerzen"
+    assert protokoll[-1][2]["alt_s"] == 1700.0 and protokoll[-1][2]["plan_s"] == 1700.0
+    # nächste Runde, gleiche Lage: das Ende steht schon richtig, kein Hin und Her
+    zustaende[n.puls_ende["WZ"]]["attributes"]["timestamp"] = start.timestamp() + 0.4 + neu
+    dienst._fuehre(None, "WZ", z, d, m, C, 20.0, zustaende, s, n, jetzt, lambda t: None)
+    assert len(s.aufrufe) == 1
+
+
+def test_dienst_verlaengert_nur_nach_einer_steigenden_meldung(monkeypatch, tmp_path) -> None:
+    m = _modell()
+    d = _laufend(3)
+    n, z, zustaende, s, protokoll, jetzt, _start = _lauf(tmp_path, monkeypatch, 150.0, d)
+    dienst._fuehre(None, "WZ", z, d, m, C, 22.0, zustaende, s, n, jetzt, lambda t: None)
+    assert s.aufrufe == [] and z.kontrolle["dauer_s"] == 150.0  # Fühler noch nicht gestiegen
+    assert z.takt["fuehren"]["rest_s"] > 60  # gerechnet wurde, gesendet nicht
+    d = _laufend(3, anstieg=0.2)
+    n, z, zustaende, s, protokoll, jetzt, _start = _lauf(tmp_path, monkeypatch, 150.0, d)
+    dienst._fuehre(None, "WZ", z, d, m, C, 22.0, zustaende, s, n, jetzt, lambda t: None)
+    assert len(s.aufrufe) == 1 and s.aufrufe[0][3] > 150 + 30
+    assert protokoll[-1][2]["art"] == "verlaengern" and protokoll[-1][2]["gestiegen"]
+    assert dienst.gestiegen_seit(d, jetzt - pd.Timedelta(seconds=130))
+    assert not dienst.gestiegen_seit(_laufend(3), jetzt - pd.Timedelta(seconds=130))
+
+
+def test_dienst_schliesst_einen_puls_ohne_wirkung(monkeypatch, tmp_path) -> None:
+    d, m = _laufend(3), _modell()
+    erwartet = [19.0, 19.2, 19.5, 19.8] + [20.0] * 56  # die Vorhersage vom Pulsbeginn
+    n, z, zustaende, s, protokoll, jetzt, start = _lauf(tmp_path, monkeypatch, 900.0, d, erwartet)
+    meldungen = []
+    dienst._fuehre(None, "WZ", z, d, m, C, 20.0, zustaende, s, n, jetzt, meldungen.append)
+    assert s.aufrufe == [("puls_ende", "WZ", pytest.approx(start.timestamp() + 0.4),
+                          pytest.approx(133.0))]
+    assert protokoll[-1][2]["art"] == "ohne_wirkung" and "ohne Wirkung" in meldungen[0]
+    assert z.gesperrt_bis == jetzt + pd.Timedelta(minutes=10)  # bald neu planen
+    # ist der Fühler gestiegen, gilt das nicht
+    d = _laufend(3, anstieg=0.2)
+    n, z, zustaende, s, protokoll, jetzt, start = _lauf(tmp_path, monkeypatch, 900.0, d, erwartet)
+    dienst._fuehre(None, "WZ", z, d, m, C, 20.0, zustaende, s, n, jetzt, lambda t: None)
+    assert not protokoll or protokoll[-1][2]["art"] != "ohne_wirkung"
+
+
+def test_dienst_stellt_nur_nach_was_er_sicher_kennt(monkeypatch, tmp_path) -> None:
+    d, m = _laufend(3), _modell()
+    still = lambda t: None
+    # das Ende im Helfer passt nicht zu diesem Puls (z. B. Skript ohne den Helfer)
+    n, z, zustaende, s, _p, jetzt, _start = _lauf(tmp_path, monkeypatch, 1700.0, d, uhr=400.0)
+    dienst._fuehre(None, "WZ", z, d, m, C, 20.0, zustaende, s, n, jetzt, still)
+    assert s.aufrufe == [] and z.kontrolle["start_ha"] is None
+    # Helfer nicht lesbar
+    n, z, zustaende, s, _p, jetzt, _start = _lauf(tmp_path, monkeypatch, 1700.0, d)
+    dienst._fuehre(None, "WZ", z, d, m, C, 20.0, {}, s, n, jetzt, still)
+    assert s.aufrufe == []
+    # ohne den Helfer in der Konfiguration, ohne Soll, abgeschaltet
+    dienst._fuehre(None, "WZ", z, d, m, C, 20.0, zustaende, s, _namen(tmp_path), jetzt, still)
+    dienst._fuehre(None, "WZ", z, d, m, C, float("nan"), zustaende, s, n, jetzt, still)
+    dienst._fuehre(None, "WZ", z, d, m, C, 20.0, zustaende, s, n, jetzt, still,
+                   planer.Vorgaben(fuehren=False))
+    assert s.aufrufe == []
+    # gerade erst ausgelöst oder gleich zu Ende: nichts mehr ändern
+    dienst._fuehre(None, "WZ", z, d, m, C, 20.0, zustaende, s, n,
+                   jetzt - pd.Timedelta(seconds=100), still)
+    n, z, zustaende, s, _p, jetzt, _start = _lauf(tmp_path, monkeypatch, 133.0, d)
+    dienst._fuehre(None, "WZ", z, d, m, C, 20.0, zustaende, s, n, jetzt, still)
+    assert s.aufrufe == []
+
+
+def test_runde_ruft_das_nachstellen_nur_bei_laufendem_puls(monkeypatch, tmp_path) -> None:
+    d = _daten(19.0)
+    n, ha, _s, _protokoll = _dienst(monkeypatch, tmp_path, d, "on")
+    n = _namen_mit_ende(tmp_path)
+    s = _SchreiberEnde()
+    jetzt = d.index[-1] + pd.Timedelta(seconds=10)
+    zustand: dict = {}
+    erg = dienst.runde(None, ha, s, n, zustand, jetzt, lambda t: None, daten_holen=False)
+    e = erg["WZ"]
+    lauf = zustand["WZ"].kontrolle
+    assert lauf["oeffnung"] == e.oeffnung and lauf["plan_s"] == e.dauer_s
+    assert lauf["verlauf"] == e.verlauf and lauf["start_ha"] is None
+    gerufen = []
+    monkeypatch.setattr(dienst, "_fuehre", lambda *a, **kw: gerufen.append(a[1]))
+    spaeter = jetzt + pd.Timedelta(minutes=1)
+    dienst.runde(None, ha, s, n, zustand, spaeter, lambda t: None, daten_holen=False)
+    assert gerufen == []  # „Puls läuft“ ist aus: der Puls ist schon zu Ende
+    ha.zustaende[n.puls["WZ"]] = {"state": "on"}
+    dienst.runde(None, ha, s, n, zustand, spaeter, lambda t: None, daten_holen=False)
+    assert gerufen == ["WZ"] and zustand["WZ"].takt["grund"] == "Puls läuft"
